@@ -1,0 +1,340 @@
+// Package relay keeps the bridge's one outbound connection to Ask Chief's
+// relay: enrollment, the websocket, heartbeats, and reconnecting.
+//
+// The bridge only ever connects out (HTTPS/WSS on port 443, through a proxy if
+// HTTPS_PROXY is set). It never listens for connections from the internet.
+package relay
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/lateralus-ai/askchief-local/internal/mcp"
+)
+
+// Limits and timings of the connection.
+const (
+	MaxFrameBytes     = 16 << 20
+	HeartbeatEvery    = 30 * time.Second
+	PingEvery         = 20 * time.Second
+	ReadDeadline      = 60 * time.Second
+	DigestEvery       = 5 * time.Minute
+	MaxConcurrentCall = 4
+)
+
+// Credentials is where the bridge keeps its credential (the config file).
+type Credentials interface {
+	// Current returns the enrollment token (before enrollment) and the bridge
+	// token (after).
+	Current() (enrollment, token string)
+	// Enrolled saves the bridge's id and token and forgets the enrollment token.
+	Enrolled(bridgeID, token string) error
+	// Rotated saves a new bridge token sent by the relay.
+	Rotated(token string) error
+}
+
+// Client is the bridge's side of the relay connection.
+type Client struct {
+	RelayURL    string
+	Version     string
+	Server      *mcp.Server
+	Credentials Credentials
+	Log         *slog.Logger
+	// HTTP and Dialer default to ones honouring HTTPS_PROXY.
+	HTTP   *http.Client
+	Dialer *websocket.Dialer
+	// Timings; zero means the package defaults (tests shorten them).
+	HeartbeatEvery time.Duration
+	PingEvery      time.Duration
+	MaxBackoff     time.Duration
+}
+
+// ErrRejected means the relay refused the bridge's credential: revoked, or an
+// enrollment token already used.
+var ErrRejected = errors.New("the relay rejected this bridge's credential")
+
+func (c *Client) defaults() {
+	if c.Log == nil {
+		c.Log = slog.Default()
+	}
+	if c.HTTP == nil {
+		c.HTTP = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
+	}
+	if c.Dialer == nil {
+		c.Dialer = &websocket.Dialer{Proxy: http.ProxyFromEnvironment, HandshakeTimeout: 30 * time.Second}
+	}
+	if c.HeartbeatEvery == 0 {
+		c.HeartbeatEvery = HeartbeatEvery
+	}
+	if c.PingEvery == 0 {
+		c.PingEvery = PingEvery
+	}
+	if c.MaxBackoff == 0 {
+		c.MaxBackoff = 5 * time.Minute
+	}
+	c.Server.OnRotateToken = func(tok string) error {
+		if err := c.Credentials.Rotated(tok); err != nil {
+			c.Log.Error("saving the rotated token failed", "err", err)
+			return err
+		}
+		c.Log.Info("bridge token rotated; used from the next connection")
+		return nil
+	}
+}
+
+// Run connects and stays connected until ctx ends, reconnecting with backoff.
+func (c *Client) Run(ctx context.Context) error {
+	c.defaults()
+	attempt := 0
+	for ctx.Err() == nil {
+		started := time.Now()
+		err := c.once(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if time.Since(started) > time.Minute {
+			attempt = 0 // a session that lasted resets the backoff
+		}
+		attempt++
+		wait := c.backoff(attempt, errors.Is(err, ErrRejected))
+		c.Log.Warn("disconnected from the relay; reconnecting", "err", err, "in", wait.Round(time.Second))
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(wait):
+		}
+	}
+	return nil
+}
+
+func (c *Client) backoff(attempt int, rejected bool) time.Duration {
+	d := time.Second << min(attempt, 9)
+	if rejected {
+		d = c.MaxBackoff // a revoked bridge should not hammer the relay
+	}
+	if d > c.MaxBackoff {
+		d = c.MaxBackoff
+	}
+	return d/2 + rand.N(d/2+1)
+}
+
+// once enrolls if needed, connects, and serves until the connection drops.
+func (c *Client) once(ctx context.Context) error {
+	enrollment, token := c.Credentials.Current()
+	if token == "" {
+		if enrollment == "" {
+			return fmt.Errorf("%w: no credential configured", ErrRejected)
+		}
+		id, tok, err := c.enroll(ctx, enrollment)
+		if err != nil {
+			return err
+		}
+		if err := c.Credentials.Enrolled(id, tok); err != nil {
+			return fmt.Errorf("saving the bridge token: %w", err)
+		}
+		c.Log.Info("enrolled with the relay", "bridge_id", id)
+		token = tok
+	}
+	return c.serve(ctx, token)
+}
+
+func (c *Client) enroll(ctx context.Context, enrollment string) (string, string, error) {
+	body, _ := json.Marshal(map[string]string{"enrollment_token": enrollment})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.RelayURL, "/")+"/bridges/enroll", bytes.NewReader(body))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Bridge-Version", c.Version)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", "", fmt.Errorf("enrolling: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
+		resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound {
+		return "", "", fmt.Errorf("%w: enrollment refused (%d); download the bridge again from the Connectors page", ErrRejected, resp.StatusCode)
+	}
+	if resp.StatusCode/100 != 2 {
+		return "", "", fmt.Errorf("enrolling: relay answered %d", resp.StatusCode)
+	}
+	var out struct {
+		BridgeID string `json:"bridge_id"`
+		Token    string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil || out.Token == "" || out.BridgeID == "" {
+		return "", "", errors.New("enrolling: the relay's answer had no bridge token")
+	}
+	return out.BridgeID, out.Token, nil
+}
+
+func wsURL(relay string) (string, error) {
+	u, err := url.Parse(strings.TrimRight(relay, "/") + "/bridges/connect")
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "https":
+		u.Scheme = "wss"
+	case "http":
+		u.Scheme = "ws"
+	default:
+		return "", fmt.Errorf("relay_url scheme %q", u.Scheme)
+	}
+	return u.String(), nil
+}
+
+func (c *Client) serve(ctx context.Context, token string) error {
+	target, err := wsURL(c.RelayURL)
+	if err != nil {
+		return err
+	}
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+token)
+	h.Set("X-Bridge-Version", c.Version)
+	conn, resp, err := c.Dialer.DialContext(ctx, target, h)
+	if err != nil {
+		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+			return fmt.Errorf("%w (%d): revoked, or rotated without this bridge saving the new token", ErrRejected, resp.StatusCode)
+		}
+		return fmt.Errorf("connecting: %w", err)
+	}
+	defer conn.Close()
+	c.Log.Info("connected to the relay")
+	conn.SetReadLimit(MaxFrameBytes)
+	_ = conn.SetReadDeadline(time.Now().Add(ReadDeadline))
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(ReadDeadline)) })
+
+	var calls sync.WaitGroup
+	defer calls.Wait() // after cancel below has stopped the calls in flight
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wmu sync.Mutex
+	send := func(b []byte) error {
+		wmu.Lock()
+		defer wmu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		return conn.WriteMessage(websocket.TextMessage, b)
+	}
+
+	go c.keepAlive(ctx, conn, send)
+
+	sem := make(chan struct{}, MaxConcurrentCall)
+	for {
+		typ, msg, err := conn.ReadMessage()
+		if err != nil {
+			return err
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(ReadDeadline))
+		if typ != websocket.TextMessage {
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		calls.Add(1)
+		go func() {
+			defer calls.Done()
+			defer func() { <-sem }()
+			out := c.Server.Handle(ctx, msg)
+			if out == nil {
+				return
+			}
+			if len(out) > MaxFrameBytes {
+				out = tooLarge(msg)
+			}
+			if err := send(out); err != nil {
+				c.Log.Warn("sending a response failed", "err", err)
+			}
+		}()
+	}
+}
+
+func tooLarge(req []byte) []byte {
+	var m struct {
+		ID json.RawMessage `json:"id"`
+	}
+	_ = json.Unmarshal(req, &m)
+	b, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": m.ID,
+		"result": map[string]any{"isError": true, "content": []any{map[string]any{"type": "text", "text": "the result is too large; select fewer columns or rows"}}},
+	})
+	return b
+}
+
+// keepAlive sends pings and heartbeats until ctx ends.
+func (c *Client) keepAlive(ctx context.Context, conn *websocket.Conn, send func([]byte) error) {
+	ping := time.NewTicker(c.PingEvery)
+	defer ping.Stop()
+	beat := time.NewTicker(c.HeartbeatEvery)
+	defer beat.Stop()
+	digests := &digestCache{}
+	c.heartbeat(ctx, send, digests) // one at once, so the page shows the bridge immediately
+	for {
+		select {
+		case <-ctx.Done():
+			conn.Close() // unblocks the read loop at once on shutdown
+			return
+		case <-ping.C:
+			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)); err != nil {
+				conn.Close()
+				return
+			}
+		case <-beat.C:
+			c.heartbeat(ctx, send, digests)
+		}
+	}
+}
+
+type digestCache struct {
+	at     time.Time
+	values map[string]string
+}
+
+func (c *Client) heartbeat(ctx context.Context, send func([]byte) error, cache *digestCache) {
+	refresh := time.Since(cache.at) > DigestEvery
+	if refresh {
+		cache.values = map[string]string{}
+		cache.at = time.Now()
+	}
+	conns := []map[string]any{}
+	for _, s := range c.Server.Sources() {
+		if refresh {
+			dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			d, err := s.GrantsDigest(dctx)
+			cancel()
+			if err != nil {
+				c.Log.Warn("reading a connection's grants failed", "connection", s.Name(), "err", err)
+				d = ""
+			}
+			cache.values[s.Name()] = d
+		}
+		conns = append(conns, map[string]any{
+			"name": s.Name(), "type": s.Type(), "database": s.Database(),
+			"detected_product": "", "grants_digest": cache.values[s.Name()],
+		})
+	}
+	b, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "method": "bridge/heartbeat",
+		"params": map[string]any{"version": c.Version, "connections": conns},
+	})
+	if err := send(b); err != nil {
+		c.Log.Warn("sending a heartbeat failed", "err", err)
+	}
+}

@@ -1,0 +1,218 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/lateralus-ai/askchief-local/internal/db"
+	"github.com/lateralus-ai/askchief-local/internal/mcp"
+	"github.com/lateralus-ai/askchief-local/internal/sqlguard"
+)
+
+type memCreds struct {
+	mu                sync.Mutex
+	enrollment, token string
+	id                string
+	enrolled, rotated chan struct{}
+}
+
+func (m *memCreds) Current() (string, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.enrollment, m.token
+}
+func (m *memCreds) Enrolled(id, tok string) error {
+	m.mu.Lock()
+	m.id, m.token, m.enrollment = id, tok, ""
+	m.mu.Unlock()
+	close(m.enrolled)
+	return nil
+}
+func (m *memCreds) Rotated(tok string) error {
+	m.mu.Lock()
+	m.token = tok
+	m.mu.Unlock()
+	close(m.rotated)
+	return nil
+}
+
+type src struct{}
+
+func (src) Name() string                                                  { return "erp" }
+func (src) Type() string                                                  { return "mssql" }
+func (src) Database() string                                              { return "ERP" }
+func (src) Close() error                                                  { return nil }
+func (src) ListTables(context.Context) ([]db.Table, error)                { return nil, nil }
+func (src) Describe(context.Context, string, string) ([]db.Column, error) { return nil, nil }
+func (src) GrantsDigest(context.Context) (string, error)                  { return "digest1", nil }
+func (src) Query(_ context.Context, q string, _ map[string]any) (*db.Result, error) {
+	if err := sqlguard.Check(q); err != nil {
+		return nil, err
+	}
+	return &db.Result{Columns: []db.Column{{Name: "ID"}}, Rows: [][]any{{7}}, RowCount: 1}, nil
+}
+
+// fakeRelay plays the relay's side of the protocol.
+type fakeRelay struct {
+	t        *testing.T
+	used     bool
+	mu       sync.Mutex
+	got      chan map[string]any // every message the bridge sends
+	upgrader websocket.Upgrader
+}
+
+func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/bridges/enroll":
+		var body struct {
+			EnrollmentToken string `json:"enrollment_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if body.EnrollmentToken != "enr-1" || f.used {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		f.used = true
+		_ = json.NewEncoder(w).Encode(map[string]string{"bridge_id": "br_1", "token": "tok-1"})
+	case "/bridges/connect":
+		if r.Header.Get("Authorization") != "Bearer tok-1" || r.Header.Get("X-Bridge-Version") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		conn, err := f.upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		send := func(v any) { b, _ := json.Marshal(v); _ = conn.WriteMessage(websocket.TextMessage, b) }
+		go func() {
+			send(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "initialize", "params": map[string]any{"protocolVersion": "2025-06-18"}})
+			send(map[string]any{"jsonrpc": "2.0", "id": "2", "method": "tools/call",
+				"params": map[string]any{"name": "query", "arguments": map[string]any{"connection": "erp", "sql": "SELECT TOP 5 ID FROM work_orders"}}})
+			send(map[string]any{"jsonrpc": "2.0", "id": "3", "method": "tools/call",
+				"params": map[string]any{"name": "query", "arguments": map[string]any{"connection": "erp", "sql": "DELETE FROM work_orders"}}})
+			send(map[string]any{"jsonrpc": "2.0", "method": "bridge/rotate_token", "params": map[string]any{"token": "tok-2"}})
+		}()
+		for {
+			_, msg, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var m map[string]any
+			_ = json.Unmarshal(msg, &m)
+			f.got <- m
+		}
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func TestEnrollConnectServe(t *testing.T) {
+	relay := &fakeRelay{t: t, got: make(chan map[string]any, 16)}
+	srv := httptest.NewServer(relay)
+	defer srv.Close()
+	creds := &memCreds{enrollment: "enr-1", enrolled: make(chan struct{}), rotated: make(chan struct{})}
+	c := &Client{
+		RelayURL: srv.URL, Version: "test", Credentials: creds,
+		Server: mcp.NewServer("test", []db.Source{src{}}),
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { _ = c.Run(ctx); close(done) }()
+
+	<-creds.enrolled
+	if _, tok := creds.Current(); tok != "tok-1" {
+		t.Fatalf("token after enrollment %q", tok)
+	}
+	seen := map[string]map[string]any{}
+	for len(seen) < 4 {
+		select {
+		case m := <-relay.got:
+			if m["method"] == "bridge/heartbeat" {
+				seen["heartbeat"] = m
+			} else if id, ok := m["id"].(string); ok {
+				seen[id] = m
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out; got %v", seen)
+		}
+	}
+	hb := seen["heartbeat"]["params"].(map[string]any)
+	conn := hb["connections"].([]any)[0].(map[string]any)
+	if conn["name"] != "erp" || conn["grants_digest"] != "digest1" {
+		t.Fatalf("heartbeat %v", hb)
+	}
+	if seen["1"]["result"].(map[string]any)["protocolVersion"] != "2025-06-18" {
+		t.Fatalf("initialize %v", seen["1"])
+	}
+	q := seen["2"]["result"].(map[string]any)
+	if q["isError"] == true || q["structuredContent"].(map[string]any)["row_count"].(float64) != 1 {
+		t.Fatalf("query %v", q)
+	}
+	if seen["3"]["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("DELETE was not refused: %v", seen["3"])
+	}
+	select {
+	case <-creds.rotated:
+	case <-ctx.Done():
+		t.Fatal("token not rotated")
+	}
+	if _, tok := creds.Current(); tok != "tok-2" {
+		t.Fatalf("rotated token %q", tok)
+	}
+	cancel()
+	<-done
+}
+
+func TestRejectedEnrollment(t *testing.T) {
+	relay := &fakeRelay{t: t, got: make(chan map[string]any, 1)}
+	srv := httptest.NewServer(relay)
+	defer srv.Close()
+	c := &Client{RelayURL: srv.URL, Version: "t", Server: mcp.NewServer("t", nil),
+		Credentials: &memCreds{enrollment: "wrong"}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	c.defaults()
+	_, _, err := c.enroll(context.Background(), "wrong")
+	if err == nil || !isRejected(err) {
+		t.Fatalf("err %v, want rejected", err)
+	}
+}
+
+func isRejected(err error) bool { return errors.Is(err, ErrRejected) }
+
+func TestWSURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://relay.askchief.ai":  "wss://relay.askchief.ai/bridges/connect",
+		"https://relay.askchief.ai/": "wss://relay.askchief.ai/bridges/connect",
+		"http://localhost:8080":      "ws://localhost:8080/bridges/connect",
+	} {
+		if got, _ := wsURL(in); got != want {
+			t.Errorf("wsURL(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBackoff(t *testing.T) {
+	c := &Client{MaxBackoff: time.Minute}
+	for a := 1; a < 20; a++ {
+		if d := c.backoff(a, false); d <= 0 || d > time.Minute {
+			t.Fatalf("attempt %d: %v", a, d)
+		}
+	}
+	if d := c.backoff(1, true); d < 30*time.Second {
+		t.Fatalf("rejected backoff %v, want near the max", d)
+	}
+}
