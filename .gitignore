@@ -1,0 +1,5 @@
+/askchief-bridge
+/askchief-bridge.exe
+/dist/
+config.json
+!examples/config.json
