@@ -1,0 +1,254 @@
+// Package mcp is the bridge's MCP server: the JSON-RPC 2.0 messages the relay
+// sends over the tunnel (initialize, tools/list, tools/call) and the bridge's
+// own notifications (bridge/rotate_token, bridge/set_writes).
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync/atomic"
+
+	"github.com/lateralus-ai/askchief-local/internal/db"
+	"github.com/lateralus-ai/askchief-local/internal/sqlguard"
+)
+
+// Protocol versions the bridge speaks, newest first.
+var protocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
+
+// Server answers MCP requests for a set of local connections.
+type Server struct {
+	Version string
+	sources map[string]db.Source
+	order   []string
+	writes  atomic.Bool
+	// OnRotateToken is called with a new bridge token the relay sent.
+	OnRotateToken func(token string) error
+}
+
+// NewServer makes a server over the given connections.
+func NewServer(version string, sources []db.Source) *Server {
+	s := &Server{Version: version, sources: map[string]db.Source{}}
+	for _, src := range sources {
+		s.sources[src.Name()] = src
+		s.order = append(s.order, src.Name())
+	}
+	return s
+}
+
+// WritesEnabled reports whether the relay enabled writes (never persisted).
+func (s *Server) WritesEnabled() bool { return s.writes.Load() }
+
+// Sources lists the connections, in configuration order.
+func (s *Server) Sources() []db.Source {
+	out := make([]db.Source, 0, len(s.order))
+	for _, n := range s.order {
+		out = append(out, s.sources[n])
+	}
+	return out
+}
+
+type message struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type response struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+// Handle answers one message. It returns the response to send, or nil for a
+// notification or a response (the bridge sends no requests of its own).
+func (s *Server) Handle(ctx context.Context, raw []byte) []byte {
+	var m message
+	if err := json.Unmarshal(raw, &m); err != nil || m.JSONRPC != "2.0" {
+		return encode(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error"}})
+	}
+	if m.Method == "" {
+		return nil // a response to nothing we asked; ignore
+	}
+	if len(m.ID) == 0 || string(m.ID) == "null" {
+		s.notification(m)
+		return nil
+	}
+	result, rerr := s.request(ctx, m)
+	if rerr != nil {
+		return encode(response{JSONRPC: "2.0", ID: m.ID, Error: rerr})
+	}
+	return encode(response{JSONRPC: "2.0", ID: m.ID, Result: result})
+}
+
+func encode(r response) []byte {
+	b, _ := json.Marshal(r)
+	return b
+}
+
+func (s *Server) notification(m message) {
+	switch m.Method {
+	case "bridge/rotate_token":
+		var p struct {
+			Token string `json:"token"`
+		}
+		if json.Unmarshal(m.Params, &p) == nil && p.Token != "" && s.OnRotateToken != nil {
+			_ = s.OnRotateToken(p.Token)
+		}
+	case "bridge/set_writes":
+		var p struct {
+			Enabled bool `json:"enabled"`
+		}
+		if json.Unmarshal(m.Params, &p) == nil {
+			s.writes.Store(p.Enabled)
+		}
+	}
+}
+
+func (s *Server) request(ctx context.Context, m message) (any, *rpcError) {
+	switch m.Method {
+	case "initialize":
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(m.Params, &p)
+		version := protocolVersions[len(protocolVersions)-2] // 2025-06-18 unless asked for another we speak
+		for _, v := range protocolVersions {
+			if v == p.ProtocolVersion {
+				version = v
+			}
+		}
+		return map[string]any{
+			"protocolVersion": version,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "askchief-bridge", "version": s.Version},
+		}, nil
+	case "ping":
+		return map[string]any{}, nil
+	case "tools/list":
+		return map[string]any{"tools": s.tools()}, nil
+	case "tools/call":
+		var p struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(m.Params, &p); err != nil {
+			return nil, &rpcError{-32602, "invalid params"}
+		}
+		out, err := s.call(ctx, p.Name, p.Arguments)
+		if err != nil {
+			return toolError(err), nil
+		}
+		text, _ := json.Marshal(out)
+		return map[string]any{
+			"content":           []any{map[string]any{"type": "text", "text": string(text)}},
+			"structuredContent": out,
+		}, nil
+	default:
+		return nil, &rpcError{-32601, "method not found: " + m.Method}
+	}
+}
+
+func toolError(err error) map[string]any {
+	return map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": err.Error()}},
+		"isError": true,
+	}
+}
+
+var errUnknownTool = errors.New("unknown tool")
+
+type args struct {
+	Connection string         `json:"connection"`
+	Schema     string         `json:"schema"`
+	Table      string         `json:"table"`
+	SQL        string         `json:"sql"`
+	Params     map[string]any `json:"params"`
+}
+
+func (s *Server) call(ctx context.Context, name string, raw json.RawMessage) (any, error) {
+	var a args
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, fmt.Errorf("bad arguments: %w", err)
+		}
+	}
+	if name == "execute" {
+		if !s.writes.Load() {
+			return nil, errors.New("writes are off for this bridge")
+		}
+		return nil, errors.New("this bridge version has no write operations")
+	}
+	src, ok := s.sources[a.Connection]
+	if !ok {
+		return nil, fmt.Errorf("no connection named %q on this bridge", a.Connection)
+	}
+	switch name {
+	case "list_tables":
+		tables, err := src.ListTables(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"tables": tables}, nil
+	case "describe":
+		if a.Table == "" {
+			return nil, errors.New("table is required")
+		}
+		cols, err := src.Describe(ctx, a.Schema, a.Table)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"columns": cols}, nil
+	case "query":
+		if a.SQL == "" {
+			return nil, errors.New("sql is required")
+		}
+		res, err := src.Query(ctx, a.SQL, a.Params)
+		if err != nil {
+			if errors.Is(err, sqlguard.ErrRefused) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("database error: %w", err)
+		}
+		return res, nil
+	}
+	return nil, fmt.Errorf("%w: %s", errUnknownTool, name)
+}
+
+func (s *Server) tools() []any {
+	conn := map[string]any{"type": "string", "description": "The connection's name on this bridge.", "enum": s.order}
+	return []any{
+		tool("list_tables", "The tables, views and functions this connection's login can read (only what the customer granted), with approximate row counts.",
+			map[string]any{"connection": conn}, "connection"),
+		tool("describe", "The readable columns of one table or view.",
+			map[string]any{
+				"connection": conn,
+				"schema":     map[string]any{"type": "string", "description": "Schema, dbo by default."},
+				"table":      map[string]any{"type": "string"},
+			}, "connection", "table"),
+		tool("query", fmt.Sprintf("Run one read-only SELECT (or WITH … SELECT) query. Parameters are bound by name (@name). Nothing is ever written: the query runs in a transaction that is rolled back. At most %d rows; %s timeout.", db.MaxRows, db.QueryTimeout),
+			map[string]any{
+				"connection": conn,
+				"sql":        map[string]any{"type": "string"},
+				"params":     map[string]any{"type": "object", "description": "Values for @name parameters: strings, numbers, booleans or null."},
+			}, "connection", "sql"),
+		tool("execute", "Writes. Off on this bridge: always refused.",
+			map[string]any{"connection": conn}, "connection"),
+	}
+}
+
+func tool(name, desc string, props map[string]any, required ...string) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"description": desc,
+		"inputSchema": map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false},
+	}
+}

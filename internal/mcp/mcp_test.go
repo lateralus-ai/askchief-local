@@ -1,0 +1,131 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/lateralus-ai/askchief-local/internal/db"
+	"github.com/lateralus-ai/askchief-local/internal/sqlguard"
+)
+
+// fakeSource stands in for a database.
+type fakeSource struct {
+	queries []string
+}
+
+func (f *fakeSource) Name() string     { return "erp" }
+func (f *fakeSource) Type() string     { return "mssql" }
+func (f *fakeSource) Database() string { return "ERP" }
+func (f *fakeSource) Close() error     { return nil }
+func (f *fakeSource) ListTables(context.Context) ([]db.Table, error) {
+	return []db.Table{{Schema: "dbo", Name: "work_orders", Kind: "table", AllColumns: true}}, nil
+}
+func (f *fakeSource) Describe(_ context.Context, _, name string) ([]db.Column, error) {
+	return []db.Column{{Name: "ID", Type: "int"}}, nil
+}
+func (f *fakeSource) Query(_ context.Context, q string, _ map[string]any) (*db.Result, error) {
+	if err := sqlguard.Check(q); err != nil {
+		return nil, err
+	}
+	f.queries = append(f.queries, q)
+	return &db.Result{Columns: []db.Column{{Name: "ID", Type: "int"}}, Rows: [][]any{{1}}, RowCount: 1}, nil
+}
+func (f *fakeSource) GrantsDigest(context.Context) (string, error) { return "d", nil }
+
+func call(t *testing.T, s *Server, msg string) map[string]any {
+	t.Helper()
+	out := s.Handle(context.Background(), []byte(msg))
+	if out == nil {
+		t.Fatalf("no response to %s", msg)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestInitializeAndList(t *testing.T) {
+	s := NewServer("1.0.0", []db.Source{&fakeSource{}})
+	init := call(t, s, `{"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":"2025-11-25"}}`)
+	res := init["result"].(map[string]any)
+	if res["protocolVersion"] != "2025-11-25" || init["id"] != "1" {
+		t.Fatalf("initialize %v", init)
+	}
+	list := call(t, s, `{"jsonrpc":"2.0","id":"2","method":"tools/list"}`)
+	tools := list["result"].(map[string]any)["tools"].([]any)
+	var names []string
+	for _, tl := range tools {
+		names = append(names, tl.(map[string]any)["name"].(string))
+	}
+	if strings.Join(names, ",") != "list_tables,describe,query,execute" {
+		t.Fatalf("tools %v", names)
+	}
+}
+
+func TestQuery(t *testing.T) {
+	src := &fakeSource{}
+	s := NewServer("1.0.0", []db.Source{src})
+	r := call(t, s, `{"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"name":"query","arguments":{"connection":"erp","sql":"SELECT TOP 5 ID FROM work_orders"}}}`)
+	res := r["result"].(map[string]any)
+	if res["isError"] == true || res["structuredContent"].(map[string]any)["row_count"].(float64) != 1 {
+		t.Fatalf("query %v", r)
+	}
+	if len(src.queries) != 1 {
+		t.Fatalf("queries %v", src.queries)
+	}
+}
+
+func TestRefusalsAreToolErrors(t *testing.T) {
+	s := NewServer("1.0.0", []db.Source{&fakeSource{}})
+	for _, msg := range []string{
+		`{"jsonrpc":"2.0","id":"4","method":"tools/call","params":{"name":"query","arguments":{"connection":"erp","sql":"DELETE FROM work_orders"}}}`,
+		`{"jsonrpc":"2.0","id":"5","method":"tools/call","params":{"name":"query","arguments":{"connection":"other","sql":"SELECT 1"}}}`,
+		`{"jsonrpc":"2.0","id":"6","method":"tools/call","params":{"name":"execute","arguments":{"connection":"erp"}}}`,
+		`{"jsonrpc":"2.0","id":"7","method":"tools/call","params":{"name":"nope","arguments":{"connection":"erp"}}}`,
+	} {
+		r := call(t, s, msg)
+		if r["result"].(map[string]any)["isError"] != true {
+			t.Errorf("%s: %v, want a tool error", msg, r)
+		}
+	}
+}
+
+func TestWritesStayRefusedEvenWhenEnabled(t *testing.T) {
+	s := NewServer("1.0.0", []db.Source{&fakeSource{}})
+	if s.Handle(context.Background(), []byte(`{"jsonrpc":"2.0","method":"bridge/set_writes","params":{"enabled":true}}`)) != nil {
+		t.Fatal("a notification got a response")
+	}
+	if !s.WritesEnabled() {
+		t.Fatal("writes flag not set")
+	}
+	r := call(t, s, `{"jsonrpc":"2.0","id":"8","method":"tools/call","params":{"name":"execute","arguments":{"connection":"erp"}}}`)
+	if r["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("execute %v", r)
+	}
+}
+
+func TestRotateToken(t *testing.T) {
+	s := NewServer("1.0.0", nil)
+	var got string
+	s.OnRotateToken = func(tok string) error { got = tok; return nil }
+	s.Handle(context.Background(), []byte(`{"jsonrpc":"2.0","method":"bridge/rotate_token","params":{"token":"new"}}`))
+	if got != "new" {
+		t.Fatalf("token %q", got)
+	}
+}
+
+func TestProtocolErrors(t *testing.T) {
+	s := NewServer("1.0.0", nil)
+	if r := call(t, s, `not json`); r["error"].(map[string]any)["code"].(float64) != -32700 {
+		t.Fatalf("%v", r)
+	}
+	if r := call(t, s, `{"jsonrpc":"2.0","id":"9","method":"nope"}`); r["error"].(map[string]any)["code"].(float64) != -32601 {
+		t.Fatalf("%v", r)
+	}
+	if s.Handle(context.Background(), []byte(`{"jsonrpc":"2.0","id":"10","result":{}}`)) != nil {
+		t.Fatal("answered a response")
+	}
+}
