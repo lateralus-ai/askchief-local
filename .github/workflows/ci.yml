@@ -1,8 +1,17 @@
 name: CI
+# Pull requests get the fast checks only (a few minutes): unit tests, a few
+# seconds of each fuzz target, one SQL Server job. The install end to end
+# tests (Windows and Linux) run nightly, on release tags and on demand, like
+# the compatibility matrix (compat.yml), the chaos harness (chaos.yml) and
+# the long fuzzing (fuzz-nightly.yml).
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+  schedule:
+    - cron: "11 3 * * *"
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -18,7 +27,7 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
   fuzz:
-    # Every fuzz target for 30 s on each change, one after another in one
+    # Every fuzz target for 5 s on each change, one after another in one
     # job; a crash fails the check and prints the input (go test writes it
     # under testdata/fuzz). The nightly workflow runs them for longer.
     runs-on: ubuntu-latest
@@ -27,12 +36,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: fuzz each target 30 s
+      - name: fuzz each target 5 s
         run: |
           status=0
           while read -r pkg target; do
             echo "::group::$target"
-            go test -run='^$' -fuzz="^$target\$" -fuzztime=30s "$pkg" || status=1
+            go test -run='^$' -fuzz="^$target\$" -fuzztime=5s "$pkg" || status=1
             echo "::endgroup::"
           done <<'TARGETS'
           ./internal/sqlguard FuzzCheck
@@ -70,8 +79,8 @@ jobs:
         run: for i in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/1433) 2>/dev/null && sleep 10 && exit 0; sleep 2; done; exit 1
       - name: guard corpus against SQL Server
         run: go test -count=1 -run=FuzzCheck ./internal/sqlguard
-      - name: guard fuzz against SQL Server (60 s)
-        run: go test -run='^$' -fuzz='^FuzzCheck$' -fuzztime=60s -parallel=1 ./internal/sqlguard
+      - name: guard fuzz against SQL Server (15 s)
+        run: go test -run='^$' -fuzz='^FuzzCheck$' -fuzztime=15s -parallel=1 ./internal/sqlguard
       - name: grants round trip (default collation)
         run: go test -count=1 -run=TestGrantsRoundTripOnSQLServer ./internal/db
       - name: grants round trip (Greek_CI_AS)
@@ -89,6 +98,7 @@ jobs:
     # end to end with SQL Server Express: setup as the user, install as the
     # service NT SERVICE\askchief-bridge, a Windows-authentication and a
     # SQL-login connection, a repair, uninstall --database.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -117,6 +127,7 @@ jobs:
   linux-install:
     # Linux: the same end to end as a systemd service under its own user,
     # with SQL Server in a container.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     services:
       mssql:
