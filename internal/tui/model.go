@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -524,9 +525,28 @@ func (m *Model) focusServer() {
 // toSignin moves from the server screen to sign-in, starting a new draft.
 func (m *Model) toSignin() {
 	dbn := strings.TrimSpace(m.database.Value())
-	m.draft = configure.Draft{Name: connectionName(dbn), Server: strings.TrimSpace(m.server.Value()), Database: dbn,
+	srv := strings.TrimSpace(m.server.Value())
+	m.draft = configure.Draft{Name: m.newName(connectionName(dbn), srv, dbn), Server: srv, Database: dbn,
 		TrustServerCertificate: m.trustCert}
 	m.toSigninKeep()
+}
+
+// newName is a new connection's name: the database's, unless another
+// connection (a database of that name on another server) has it, then with
+// -2, -3, …: the same database on the same server keeps its connection's.
+func (m *Model) newName(base, server, database string) string {
+	taken := map[string]bool{}
+	for _, c := range m.be.Connections() {
+		if strings.EqualFold(c.Server, server) && strings.EqualFold(c.Database, database) {
+			return c.Name
+		}
+		taken[strings.ToLower(c.Name)] = true
+	}
+	name := base
+	for i := 2; taken[strings.ToLower(name)]; i++ {
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+	return name
 }
 
 func (m *Model) toSigninKeep() {
