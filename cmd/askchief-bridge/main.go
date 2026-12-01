@@ -3,6 +3,7 @@
 //
 //	askchief-bridge [-config FILE]              run the bridge (the service)
 //	askchief-bridge configure [-config FILE] …  the configuration screen
+//	askchief-bridge status [-config FILE]       is the running bridge connected? (exit 0 if so)
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/db"
 	"github.com/lateralus-ai/askchief-local/internal/mcp"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
+	"github.com/lateralus-ai/askchief-local/internal/status"
 )
 
 // version is set at build time (-ldflags "-X main.version=…").
@@ -45,6 +47,9 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "status" {
+		os.Exit(statusCmd(os.Args[2:]))
+	}
 	path := flag.String("config", defaultConfigPath(), "path to the configuration file")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -65,7 +70,17 @@ func configureCmd(args []string, log *slog.Logger) error {
 	catalogFile := fs.String("catalog", "", "a signed catalog file to use instead of fetching it from the relay")
 	port := fs.Int("port", 0, "local port for the screen (default: a random free port)")
 	noBrowser := fs.Bool("no-browser", false, "don't open a browser; print the address")
+	listen := fs.String("listen", "127.0.0.1", "address to listen on; anything but 127.0.0.1 needs -in-container")
+	inContainer := fs.Bool("in-container", false, "running in a container whose port is published on the host's 127.0.0.1 only (lets -listen 0.0.0.0)")
 	fs.Parse(args) //nolint:errcheck
+	if *listen != "127.0.0.1" && *listen != "localhost" {
+		if !*inContainer {
+			return errors.New("-listen other than 127.0.0.1 is only allowed with -in-container, where the container's port is published on the host's 127.0.0.1 alone")
+		}
+		if *port == 0 {
+			return errors.New("-listen in a container needs a fixed -port (the one published on the host)")
+		}
+	}
 	cfg, err := config.Load(*path)
 	if err != nil {
 		return fmt.Errorf("%w (install the bridge first: its configuration file holds the relay's address and the bridge's credential)", err)
@@ -84,7 +99,7 @@ func configureCmd(args []string, log *slog.Logger) error {
 		return configure.RunUnattended(ctx, s, *selection, os.Stdout)
 	}
 	srv := &configure.Server{
-		Session: s, Port: *port, OpenBrowser: !*noBrowser,
+		Session: s, Port: *port, OpenBrowser: !*noBrowser && !*inContainer, Listen: *listen,
 		Ready: func(url string) {
 			fmt.Println("The configuration screen is open at:")
 			fmt.Println("  " + url)
@@ -126,6 +141,7 @@ func run(path string, log *slog.Logger) error {
 	}
 	log.Info("starting", "version", version, "relay", cfg.RelayURL, "connections", len(sources))
 	creds := &fileCredentials{path: path, cfg: cfg}
+	statusPath := status.PathFor(path)
 	go maintain(ctx, log, cfg, mssql, creds)
 	client := &relay.Client{
 		RelayURL:    cfg.RelayURL,
@@ -133,6 +149,15 @@ func run(path string, log *slog.Logger) error {
 		Server:      mcp.NewServer(version, sources),
 		Credentials: creds,
 		Log:         log,
+		State: func(connected bool, err error) {
+			st := status.State{Connected: connected, Version: version, At: time.Now().UTC()}
+			if err != nil {
+				st.Error = err.Error()
+			}
+			if werr := status.Write(statusPath, st); werr != nil {
+				log.Warn("writing the status file failed", "err", werr)
+			}
+		},
 	}
 	return client.Run(ctx)
 }
@@ -204,4 +229,24 @@ func (f *fileCredentials) Rotated(token string) error {
 	defer f.mu.Unlock()
 	f.cfg.BridgeToken = token
 	return f.cfg.Save(f.path)
+}
+
+// statusCmd prints whether the running bridge is connected to the relay
+// (from the status file it keeps beside its configuration) and returns the
+// exit code: 0 connected, 1 not.
+func statusCmd(args []string) int {
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	path := fs.String("config", defaultConfigPath(), "path to the configuration file")
+	fs.Parse(args) //nolint:errcheck
+	st, err := status.Read(status.PathFor(*path))
+	if err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	ok, why := status.Healthy(st, time.Now().UTC())
+	fmt.Println(why)
+	if ok {
+		return 0
+	}
+	return 1
 }

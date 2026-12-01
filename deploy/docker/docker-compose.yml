@@ -1,0 +1,42 @@
+# The Ask Chief bridge (open source: https://github.com/lateralus-ai/askchief-local).
+# Run ./install.sh; it uses the two services below.
+#
+# Until the first signed release, the image is built from this repository's
+# source (ASKCHIEF_BRIDGE_REF picks the branch or tag). After it, this file
+# names the released image by digest instead.
+x-bridge: &bridge
+  build: https://github.com/lateralus-ai/askchief-local.git#${ASKCHIEF_BRIDGE_REF:-main}
+  image: askchief-bridge:local
+  # The image's own unprivileged user; it owns ./config (install.sh).
+  user: "65532:65532"
+  entrypoint: ["/askchief-bridge"]
+  volumes:
+    - ./config:/config
+  # A database on this same server is reachable as host.docker.internal.
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+services:
+  # The bridge itself: one outbound connection to Ask Chief, no open port.
+  askchief-bridge:
+    <<: *bridge
+    container_name: askchief-bridge
+    command: ["--config", "/config/config.json"]
+    restart: always
+
+  # The configuration screen, run by install.sh (or by you, to change what
+  # Ask Chief may read): published on this server's 127.0.0.1 only.
+  configure:
+    <<: *bridge
+    profiles: ["configure"]
+    command:
+      - configure
+      - --config
+      - /config/config.json
+      - --in-container
+      - --listen
+      - 0.0.0.0
+      - --port
+      - "${ASKCHIEF_CONFIGURE_PORT:-8765}"
+    ports:
+      - "127.0.0.1:${ASKCHIEF_CONFIGURE_PORT:-8765}:${ASKCHIEF_CONFIGURE_PORT:-8765}"
