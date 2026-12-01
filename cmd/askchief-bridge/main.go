@@ -9,14 +9,18 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -132,6 +136,8 @@ func configureCmd(args []string, log *slog.Logger) error {
 	noBrowser := fs.Bool("no-browser", false, "don't open a browser; print the address")
 	listen := fs.String("listen", "127.0.0.1", "address to listen on; anything but 127.0.0.1 needs -in-container")
 	inContainer := fs.Bool("in-container", false, "running in a container whose port is published on the host's 127.0.0.1 only (lets -listen 0.0.0.0)")
+	code := fs.String("code", "", "the bridge's one-time setup code, from Ask Chief's Connectors page (asked for when there is no configuration yet)")
+	relayURL := fs.String("relay", "", "the relay's address (default "+config.DefaultRelayURL+")")
 	fs.Parse(args) //nolint:errcheck
 	if *listen != "127.0.0.1" && *listen != "localhost" {
 		if !*inContainer {
@@ -141,9 +147,9 @@ func configureCmd(args []string, log *slog.Logger) error {
 			return errors.New("-listen in a container needs a fixed -port (the one published on the host)")
 		}
 	}
-	cfg, err := config.Load(*path)
+	cfg, err := setupConfig(*path, *code, *relayURL, os.Stdin, os.Stdout)
 	if err != nil {
-		return fmt.Errorf("%w (install the bridge first: its configuration file holds the relay's address and the bridge's credential)", err)
+		return err
 	}
 	// On a fresh install the file holds only the one-time enrollment token:
 	// enroll now (as the service would on its first connection) so the
@@ -184,6 +190,53 @@ func configureCmd(args []string, log *slog.Logger) error {
 		},
 	}
 	return srv.Run(ctx)
+}
+
+// setupConfig loads the configuration, or creates it from the bridge's
+// one-time setup code (from Ask Chief's Connectors page; asked for on the
+// console when not given). A new code given for an existing configuration
+// replaces its credential: the bridge enrolls again as the bridge that code
+// belongs to.
+func setupConfig(path, code, relayURL string, in io.Reader, out io.Writer) (*config.Config, error) {
+	code = strings.TrimSpace(code)
+	cfg, err := config.Load(path)
+	switch {
+	case err == nil:
+		if code != "" {
+			cfg.EnrollmentToken, cfg.BridgeID, cfg.BridgeToken = code, "", ""
+		}
+		if relayURL != "" {
+			cfg.RelayURL = relayURL
+		}
+		if code == "" && relayURL == "" {
+			return cfg, nil
+		}
+	case errors.Is(err, os.ErrNotExist):
+		if code == "" {
+			fmt.Fprint(out, "Setup code (shown once when the bridge was created on Ask Chief's Connectors page): ")
+			line, _ := bufio.NewReader(in).ReadString('\n')
+			code = strings.TrimSpace(line)
+		}
+		if code == "" {
+			return nil, errors.New("no configuration yet: give the bridge's setup code (-code) from Ask Chief's Connectors page")
+		}
+		if relayURL == "" {
+			relayURL = config.DefaultRelayURL
+		}
+		cfg = &config.Config{RelayURL: relayURL, EnrollmentToken: code, Connections: []config.Connection{}}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Save(path); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 func run(ctx context.Context, path string, log *slog.Logger) error {

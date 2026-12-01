@@ -158,8 +158,7 @@ func TestInstallOnWindows(t *testing.T) {
 	}
 	go http.Serve(ln, r) //nolint:errcheck
 	bundle := t.TempDir()
-	cfg := map[string]any{"relay_url": "http://" + ln.Addr().String(), "enrollment_token": "enr-it", "connections": []any{}}
-	write(t, filepath.Join(bundle, "config.json"), cfg)
+	relayURL := "http://" + ln.Addr().String()
 	for _, f := range []string{"install.ps1", "uninstall.ps1"} {
 		b, err := os.ReadFile(filepath.Join("..", f))
 		if err != nil {
@@ -188,7 +187,8 @@ func TestInstallOnWindows(t *testing.T) {
 	})
 
 	// Install.
-	out := ps(t, bundle, "install.ps1", "-ExePath", exe, "-ExpectedSha256", hash, "-Selection", sel)
+	out := ps(t, bundle, "install.ps1", "-ExePath", exe, "-ExpectedSha256", hash,
+		"-Code", "enr-it", "-Relay", relayURL, "-Selection", sel)
 	t.Log(out)
 	select {
 	case <-r.ready:
