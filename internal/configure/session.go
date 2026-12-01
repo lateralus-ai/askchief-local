@@ -567,6 +567,9 @@ type DatabaseChoice struct {
 	System bool
 	// Product names the product its tables look like ("Benefit ERP"), or "".
 	Product string
+	// Unread: the login can see it but not read inside, so it couldn't be
+	// recognised.
+	Unread bool
 }
 
 // Databases lists the server's databases for the pick-list, signing in as
@@ -605,7 +608,7 @@ func (s *Session) Databases(ctx context.Context, d Draft) ([]DatabaseChoice, err
 	cat, _, cerr := s.Catalog(ctx) // without a catalog, nothing is recognised
 	var out []DatabaseChoice
 	for _, x := range dbs {
-		ch := DatabaseChoice{Name: x.Name, System: x.System}
+		ch := DatabaseChoice{Name: x.Name, System: x.System, Unread: x.Unread}
 		if cerr == nil && cat != nil && len(x.Tables) > 0 {
 			if m := cat.Detect(x.Tables); m != nil {
 				ch.Product = m.Product.Name

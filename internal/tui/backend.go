@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,6 +49,11 @@ type Backend interface {
 	// hands it the terminal while it runs; its failure (a declined prompt
 	// among them) is shown, and the other choices stay open.
 	Install() error
+	// ContinueElevated saves r and runs the setup again as an administrator
+	// (Windows: a window of its own, after the UAC prompt; Linux: sudo in
+	// this terminal), which resumes at r. It returns once that run has ended;
+	// ErrDeclined when the prompt was declined and nothing ran.
+	ContinueElevated(r Resume) error
 	// LocalServers are the SQL Server instances found on this machine, to
 	// suggest on the server screen ("localhost", `localhost\SQLEXPRESS`).
 	LocalServers(ctx context.Context) []string
@@ -97,6 +103,10 @@ type Live struct {
 	// Uninstall stops and uninstalls the service as an administrator; nil:
 	// no service here.
 	Uninstall func() error
+	// Relaunch starts the setup elevated, resuming from the file it names,
+	// and waits for it (install.Elevate); nil: not offered here. Declined
+	// is told apart by the file: the resumed run deletes it first.
+	Relaunch func(resumeFile string) error
 	// FindLocal finds this machine's SQL Server instances; nil: sqllocal.Here.
 	FindLocal func(ctx context.Context) []string
 }
@@ -248,6 +258,50 @@ func (l *Live) Install() error {
 		return fmt.Errorf("installing as a service isn't available here: run the bridge in this window, or install it later with askchief-bridge install")
 	}
 	return l.InstallService()
+}
+
+// ResumePath is where an elevated run's state waits, next to the setup's
+// configuration (the same user's profile).
+func ResumePath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "resume.json")
+}
+
+func (l *Live) ContinueElevated(r Resume) error {
+	if l.Relaunch == nil {
+		return errors.New("not available here")
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	path := ResumePath(l.Path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return err
+	}
+	err = l.Relaunch(path)
+	if _, serr := os.Stat(path); serr == nil {
+		// Never started: declined (or sudo refused).
+		os.Remove(path) //nolint:errcheck
+		if err == nil {
+			err = ErrDeclined
+		}
+		return err
+	}
+	return nil
+}
+
+// ReadResume reads and deletes an elevated run's state.
+func ReadResume(path string) (*Resume, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	os.Remove(path) //nolint:errcheck
+	var r Resume
+	return &r, json.Unmarshal(b, &r)
 }
 
 // execFunc runs a function while the app has handed over the terminal

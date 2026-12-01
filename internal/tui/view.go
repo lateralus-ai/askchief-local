@@ -33,6 +33,9 @@ func (m *Model) View() string {
 	}
 	if m.err != "" {
 		b.WriteString("\n\n" + indent(sErr.Render(wrap(m.err, m.textWidth()-4)), 2))
+		if m.errRaw != "" && m.errFor == m.err {
+			b.WriteString("\n" + indent(sDim.Render(wrap("Details: "+m.errRaw, m.textWidth()-4)), 2))
+		}
 	}
 	if m.notice != "" {
 		b.WriteString("\n\n  " + sOK.Render(m.notice))
@@ -100,6 +103,12 @@ func (m *Model) body() string {
 		return m.viewFindLogin()
 	case scrFound:
 		return m.viewFound()
+	case scrElevate:
+		return m.viewElevate()
+	case scrCheck:
+		return m.viewCheck()
+	case scrContinued:
+		return m.viewContinued()
 	case scrServer:
 		return m.viewServer()
 	case scrSignin:
@@ -208,8 +217,14 @@ func (m *Model) help() string {
 		return "Enter next · Esc back · q quit"
 	case scrFindLogin:
 		return "Tab next field · Enter look · Esc set it up by hand"
+	case scrElevate:
+		return "↑↓ choose · Enter continue · Esc back"
+	case scrCheck:
+		return "↑↓ choose · Tab next field · Enter continue · Esc back"
+	case scrContinued:
+		return ""
 	case scrFound:
-		if len(m.remaining()) > 1 {
+		if m.knownCount() > 1 {
 			return "Space tick · Enter set up the ticked ones · ↑↓ choose · Esc back"
 		}
 		return "Enter set it up · ↑↓ choose · Esc back"
@@ -300,6 +315,9 @@ func (m *Model) viewHome() string {
 	rem := m.remaining()
 	for k, f := range rem {
 		line := fmt.Sprintf("+ %s found in %s: add it", f.Product, f.Database)
+		if f.Unread {
+			line = fmt.Sprintf("+ %s on %s: check what it is", f.Database, f.Server)
+		}
 		b.WriteString(m.item(m.homeCursor == len(conns)+k, line) + "\n")
 	}
 	b.WriteString(m.item(m.homeCursor == len(conns)+len(rem), "+ Add a database"))
@@ -464,6 +482,9 @@ func (m *Model) viewDatabase() string {
 	b.WriteString(m.step(m.databaseStep(), "Which database") + "\n\n")
 	if m.dbListErr != "" {
 		b.WriteString("  " + sWarn.Render(wrap("The databases couldn't be listed: "+m.dbListErr, m.textWidth()-4)) + "\n")
+		if m.dbListRaw != "" {
+			b.WriteString("  " + sDim.Render(wrap("Details: "+m.dbListRaw, m.textWidth()-4)) + "\n")
+		}
 		b.WriteString("  Type its name below.\n\n")
 	} else {
 		b.WriteString("  Databases on " + strings.TrimSpace(m.server.Value()) + ":\n\n")
