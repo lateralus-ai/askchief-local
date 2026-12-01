@@ -143,9 +143,10 @@ docker compose exec askchief-bridge /askchief-bridge status --config /config/con
 
 ### Installing on Windows
 
-For a Windows server, usually the one running SQL Server: unzip the bridge's
-download (choose Windows on the Connectors page) and, in an elevated
-PowerShell in that folder, run:
+For a Windows server, usually the one running SQL Server: create the bridge
+on Ask Chief's Connectors page (it shows a one-time setup code), download
+`install.ps1` from this repository's latest release and, in an elevated
+PowerShell, run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -162,7 +163,8 @@ It:
 3. keeps its configuration in `C:\ProgramData\AskChief\Bridge`, readable only
    by SYSTEM, Administrators and that account; a SQL login's password in it is
    encrypted with Windows DPAPI;
-4. runs the configuration screen. With **Windows authentication**, the login
+4. runs the configuration: it asks for the setup code (or `-Code`), then
+   shows the screen. With **Windows authentication**, the login
    it grants the tables to is `NT SERVICE\askchief-bridge` (created from the
    service's account); with a SQL login, as on Linux;
 5. starts the service and waits until it is connected.

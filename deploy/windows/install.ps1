@@ -1,18 +1,20 @@
 # Installs (or repairs, or updates) the Ask Chief bridge on Windows.
 #
-# Run in an elevated PowerShell, in the folder of the download (it holds
-# config.json with this bridge's one-time token):
+# Run in an elevated PowerShell:
 #
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
 #
 # It downloads the bridge's release for this machine, checks its SHA-256,
 # installs it as the Windows service "askchief-bridge" running as its own
-# account NT SERVICE\askchief-bridge, opens the configuration screen (where
-# you choose the database and what Ask Chief may read), then starts the
-# service and waits until it is connected. Running it again keeps your
-# configuration and repairs or updates the rest.
+# account NT SERVICE\askchief-bridge, runs the configuration (it asks for the
+# bridge's one-time setup code from Ask Chief's Connectors page, then you
+# choose the database and what Ask Chief may read), then starts the service
+# and waits until it is connected. Running it again keeps your configuration
+# and repairs or updates the rest.
 #
 # Options:
+#   -Code CODE        the setup code (else asked for, the first time)
+#   -Relay URL        the relay's address (default https://relay.askchief.ai)
 #   -Selection FILE   apply a selection file instead of opening the screen
 #   -SkipConfigure    don't open the screen (keep the current configuration)
 #   -ExePath FILE     install this askchief-bridge.exe instead of downloading
@@ -22,6 +24,8 @@
 
 [CmdletBinding()]
 param(
+    [string]$Code = "",
+    [string]$Relay = "",
     [string]$Selection = "",
     [switch]$SkipConfigure,
     [string]$ExePath = "",
@@ -45,7 +49,6 @@ $InstallDir = Join-Path $env:ProgramFiles "AskChief\Bridge"
 $DataDir = Join-Path $env:ProgramData "AskChief\Bridge"
 $Exe = Join-Path $InstallDir "askchief-bridge.exe"
 $Config = Join-Path $DataDir "config.json"
-$Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Say($msg) { Write-Host "==> $msg" }
 function Die($msg) { Write-Host "error: $msg" -ForegroundColor Red; exit 1 }
@@ -61,18 +64,9 @@ $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
     default { Die "unsupported processor architecture $($env:PROCESSOR_ARCHITECTURE)" }
 }
 
-# 1. The configuration: the download's config.json, the first time only.
+# 1. The folders.
 New-Item -ItemType Directory -Force -Path $InstallDir, $DataDir | Out-Null
-if (-not (Test-Path $Config)) {
-    $bundled = Join-Path $Here "config.json"
-    if (-not (Test-Path $bundled)) {
-        Die "no config.json here or in $DataDir: run this from the folder of the bridge's download."
-    }
-    Copy-Item $bundled $Config
-    Say "Configuration copied to $Config"
-} else {
-    Say "Keeping the existing configuration in $Config"
-}
+if (Test-Path $Config) { Say "Keeping the existing configuration in $Config" }
 
 # 2. The program: the release for this machine, checked.
 function Get-Sha256($path) { (Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant() }
@@ -123,14 +117,19 @@ if ($LASTEXITCODE -ne 0) { Die "installing the service failed" }
 if ($LASTEXITCODE -ne 0) { Die "setting the data folder's access failed" }
 & icacls "$DataDir\*" /reset /T /C /Q | Out-Null
 
-# 4. The configuration screen: what Ask Chief may read.
+# 4. The configuration: the setup code, then what Ask Chief may read.
+$extra = @()
+if ($Code) { $extra += @("-code", $Code) }
+if ($Relay) { $extra += @("-relay", $Relay) }
 if ($Selection) {
-    & $Exe configure -config $Config -selection $Selection
+    & $Exe configure -config $Config -selection $Selection @extra
     if ($LASTEXITCODE -ne 0) { Die "applying the selection failed" }
 } elseif (-not $SkipConfigure) {
-    Say "Opening the configuration screen. For Windows authentication, the login is $Account."
-    & $Exe configure -config $Config
-    if ($LASTEXITCODE -ne 0) { Die "the configuration screen failed" }
+    Say "Configuring. For Windows authentication, the login is $Account."
+    & $Exe configure -config $Config @extra
+    if ($LASTEXITCODE -ne 0) { Die "the configuration failed" }
+} elseif (-not (Test-Path $Config)) {
+    Die "no configuration yet: run without -SkipConfigure (with the setup code)"
 }
 
 # 5. Start, and wait until connected.
