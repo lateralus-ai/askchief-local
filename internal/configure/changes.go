@@ -3,6 +3,7 @@ package configure
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -29,10 +30,27 @@ type Changes struct {
 	Statements []string
 	// FirstTime: the login holds no permissions in the database yet.
 	FirstTime bool
+	// Others are the changes in other databases on the server (a product's
+	// file store): each gets the login's user and only its own grants.
+	Others []OtherChanges
+}
+
+// OtherChanges is what applying does in another database on the server.
+type OtherChanges struct {
+	Database string
+	// CreateUser: the login's user there is created.
+	CreateUser bool
+	// Tables read there.
+	Tables int
 }
 
 // None reports that applying changes nothing.
 func (c *Changes) None() bool {
+	for _, o := range c.Others {
+		if o.CreateUser {
+			return false
+		}
+	}
 	return !c.CreateLogin && !c.CreateUser && !c.ResetPassword && len(c.Statements) == 0
 }
 
@@ -50,6 +68,8 @@ func (s *Session) Changes(d Draft, choices []Choice) (*Changes, error) {
 		return nil, err
 	}
 	c := &Changes{Server: d.Server, Database: d.Database, Login: d.Login, User: in.user, Windows: d.Auth == "windows"}
+	all := objs
+	objs, _, _ = splitByDatabase(objs)
 	for _, o := range objs {
 		switch o.Kind {
 		case "function":
@@ -72,7 +92,17 @@ func (s *Session) Changes(d Draft, choices []Choice) (*Changes, error) {
 	c.CreateUser = !in.userExists
 	c.FirstTime = len(in.current) == 0
 	c.Statements = grants.Script(in.user, in.current, grants.Desired(objs))
+	for _, ot := range in.otherScripts(all) {
+		c.Others = append(c.Others, OtherChanges{Database: ot.name, CreateUser: ot.tables > 0 && !ot.db.userExists, Tables: ot.tables})
+		if len(ot.statements) > 0 {
+			c.Statements = append(c.Statements, "USE "+grants.Quote(ot.name)+";")
+			c.Statements = append(c.Statements, ot.statements...)
+		}
+	}
 	for _, st := range c.Statements {
+		if strings.HasPrefix(st, "USE ") {
+			continue
+		}
 		if strings.HasPrefix(st, "REVOKE") {
 			c.Revokes++
 		} else {
@@ -115,9 +145,25 @@ func (s *Session) DBAScript(d Draft, choices []Choice, now time.Time) (string, e
 	}
 	fmt.Fprintf(&b, "-- 2. Its user in %s.\nUSE %s;\nGO\nCREATE USER %s FOR LOGIN %s;\nGO\n\n", d.Database, grants.Quote(d.Database), login, login)
 	b.WriteString("-- 3. What it may read (and, where ticked, write). Nothing else is granted.\n")
-	for _, st := range grants.Script(d.Login, nil, grants.Desired(objs)) {
+	own, other, names := splitByDatabase(objs)
+	for _, st := range grants.Script(d.Login, nil, grants.Desired(own)) {
 		b.WriteString(st + "\n")
 	}
-	b.WriteString("GO\n\n-- To undo: DROP USER " + login + "; then DROP LOGIN " + login + ";\n")
+	b.WriteString("GO\n\n")
+	var keys []string
+	for k := range other {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	undo := "DROP USER " + login + ";"
+	for i, k := range keys {
+		fmt.Fprintf(&b, "-- %d. Its user in %s, the same server's other database, and what it may read there.\nUSE %s;\nGO\nCREATE USER %s FOR LOGIN %s;\nGO\n", 4+i, names[k], grants.Quote(names[k]), login, login)
+		for _, st := range grants.Script(d.Login, nil, grants.Desired(other[k])) {
+			b.WriteString(st + "\n")
+		}
+		b.WriteString("GO\n\n")
+		undo += " in " + names[k] + " too;"
+	}
+	b.WriteString("-- To undo: " + undo + " then DROP LOGIN " + login + ";\n")
 	return b.String(), nil
 }

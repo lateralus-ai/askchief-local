@@ -77,6 +77,12 @@ jobs:
         env:
           ASKCHIEF_FUZZ_COLLATION: Greek_CI_AS
         run: go test -count=1 -run=TestGrantsRoundTripOnSQLServer ./internal/db
+      - name: files in another database, end to end
+        env:
+          ASKCHIEF_FILES_IT: "1"
+          ASKCHIEF_IT_SERVER: localhost
+          ASKCHIEF_IT_SA_PASSWORD: Fuzz-Pass-1!Aa
+        run: go test -count=1 -v -timeout 5m -run TestFilesInAnotherDatabaseIT ./internal/configure
   windows:
     # Windows: unit tests (DPAPI included), then the self-installing bridge
     # end to end with SQL Server Express: setup as the user, install as the

@@ -72,12 +72,14 @@ The signing key never leaves Ask Chief.
 | `type` | The bridge type (`mssql`). |
 | `technical` | SQL `LIKE` patterns of tables hidden behind "Show technical tables" (catalog-wide, and per product). |
 | `products[].fingerprint`, `min_match` | The product is detected when at least `min_match` of these tables exist (any schema, case-insensitive). The best ratio wins. |
-| `modules` | Groups on the screen, in order. Objects without a known module go under "Other (not used by Ask Chief)". |
+| `modules` | Groups on the screen, in order. Objects without a known module go under "Other (not used by Ask Chief)". A module's `description` is shown beside it, as plain text. |
+| `objects[].database` | The object is in this other database on the same server (default: the connection's own). It is granted to the login's own user there, created when first needed, and listed in the same review with a `USE` line. |
 | `objects[].schema` | Default `dbo`. |
 | `objects[].pretick` | Ticked (Read) the first time. Never on later runs: objects the saved selection didn't know are shown as **new**, unticked. |
 | `objects[].columns` | Only these columns are pre-ticked (a column-level grant). |
 | `objects[].exclude_columns` | Every column but these, each shown with its reason. |
 | `objects[].sensitive` | Shown unticked, with this reason. |
+| `products[].files` | Where the product keeps attached files: `database` (optional), `schema` (default `dbo`), `table`, `key_column`, `data_column` (a `varbinary(max)`). When that table is ticked, the bridge offers `fetch_file` on the connection. |
 | functions | List a scalar function like a table; ticked means `EXECUTE` on it, a table-valued one `SELECT`. |
 
 Views are never listed or granted.

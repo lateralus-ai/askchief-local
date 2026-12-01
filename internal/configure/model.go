@@ -49,6 +49,8 @@ type Column struct {
 type Module struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Description is what the module holds, from the catalog.
+	Description string `json:"description,omitempty"`
 }
 
 const otherModule = "other"
@@ -64,7 +66,7 @@ func BuildRows(inv []db.Object, cat *catalog.Catalog, prod *catalog.Product, sav
 	if prod != nil {
 		for _, m := range prod.Modules {
 			moduleNames[m.ID] = m.Name
-			modules = append(modules, Module{ID: m.ID, Name: m.Name})
+			modules = append(modules, Module{ID: m.ID, Name: m.Name, Description: m.Description})
 		}
 		for _, o := range prod.Objects {
 			proposals[strings.ToLower(o.Key())] = o
@@ -198,7 +200,7 @@ func ToGrants(inv []db.Object, choices []Choice) ([]config.Grant, error) {
 			return nil, fmt.Errorf("%s: chosen twice", c.Key)
 		}
 		seen[k] = true
-		g := config.Grant{Schema: o.Schema, Name: o.Name, Kind: o.Kind, Read: true}
+		g := config.Grant{Database: o.Database, Schema: o.Schema, Name: o.Name, Kind: o.Kind, Read: true}
 		if c.Write {
 			if o.Kind != "table" {
 				return nil, fmt.Errorf("%s: only tables can be written to", c.Key)

@@ -191,12 +191,28 @@ type Selection struct {
 	// a newer catalog adds are shown as new, never ticked silently.
 	Known     []string  `json:"known,omitempty"`
 	AppliedAt time.Time `json:"applied_at"`
+	// Files is where the product keeps attached files' contents, set when
+	// its table was granted: the bridge's fetch_file reads only there.
+	Files *Files `json:"files,omitempty"`
+}
+
+// Files names the table holding attached files' contents: one file is the
+// row whose KeyColumn equals its key, its bytes in DataColumn.
+type Files struct {
+	Database   string `json:"database,omitempty"` // empty: the connection's own
+	Schema     string `json:"schema"`
+	Table      string `json:"table"`
+	KeyColumn  string `json:"key_column"`
+	DataColumn string `json:"data_column"`
 }
 
 // Grant is one object of a selection.
 type Grant struct {
-	Schema string `json:"schema"`
-	Name   string `json:"name"`
+	// Database, when set, is another database on the same server (the
+	// grant is made to the login's user there).
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema"`
+	Name     string `json:"name"`
 	// Kind is "table", "function" (scalar: EXECUTE) or "table_function"
 	// (SELECT).
 	Kind  string `json:"kind"`
@@ -206,8 +222,14 @@ type Grant struct {
 	Columns []string `json:"columns,omitempty"`
 }
 
-// Key names an object as schema.name.
-func (g Grant) Key() string { return g.Schema + "." + g.Name }
+// Key names an object as schema.name, or database.schema.name for one in
+// another database.
+func (g Grant) Key() string {
+	if g.Database != "" {
+		return g.Database + "." + g.Schema + "." + g.Name
+	}
+	return g.Schema + "." + g.Name
+}
 
 // SetPassword stores the login's password, protected where the platform can.
 func (c *Connection) SetPassword(p string) error {

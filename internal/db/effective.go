@@ -184,7 +184,12 @@ func Compare(sel *config.Selection, eff *Effective) Report {
 	r := Report{CheckedAt: time.Now().UTC(), Roles: eff.Roles, Sysadmin: eff.Sysadmin, DatabaseWide: eff.DatabaseWide}
 	var objects []config.Grant
 	if sel != nil {
-		objects = sel.Objects
+		for _, g := range sel.Objects {
+			// Objects in other databases are checked there (OtherMissing).
+			if g.Database == "" {
+				objects = append(objects, g)
+			}
+		}
 	}
 	want := grants.Desired(objects)
 	have := map[string]bool{}
@@ -214,6 +219,38 @@ func Compare(sel *config.Selection, eff *Effective) Report {
 	return r
 }
 
+// OtherMissing checks, as the login, the selection's objects in other
+// databases on the server: each it can't read is returned as
+// "database.schema.object SELECT" (or EXECUTE for a function).
+func OtherMissing(ctx context.Context, q *sql.DB, sel *config.Selection) ([]string, error) {
+	if sel == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
+	defer cancel()
+	var out []string
+	for _, g := range sel.Objects {
+		if g.Database == "" || !g.Read {
+			continue
+		}
+		perm := "SELECT"
+		if g.Kind == "function" {
+			perm = "EXECUTE"
+		}
+		name := grants.Quote(g.Database) + "." + grants.Quote(g.Schema) + "." + grants.Quote(g.Name)
+		var ok sql.NullInt64
+		if err := q.QueryRowContext(ctx, "SELECT HAS_PERMS_BY_NAME(@n, 'OBJECT', @p)",
+			sql.Named("n", name), sql.Named("p", perm)).Scan(&ok); err != nil {
+			return out, err
+		}
+		if !ok.Valid || ok.Int64 != 1 {
+			out = append(out, g.Key()+" "+perm)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // SelfCheck compares the login's effective permissions with its selection
 // and keeps the result for the heartbeat.
 func (m *MSSQL) SelfCheck(ctx context.Context) Report {
@@ -223,6 +260,12 @@ func (m *MSSQL) SelfCheck(ctx context.Context) Report {
 		r = Report{CheckedAt: time.Now().UTC(), Error: err.Error()}
 	} else {
 		r = Compare(m.selection, eff)
+		if more, err := OtherMissing(ctx, m.pool(), m.selection); err != nil {
+			r.Error = err.Error()
+		} else if len(more) > 0 {
+			r.Missing = append(r.Missing, more...)
+			r.OK = false
+		}
 	}
 	m.check.Store(&r)
 	return r

@@ -43,16 +43,24 @@ func (a *Admin) Close() error { return a.db.Close() }
 
 // Object is a table or function in the database, for the screen.
 type Object struct {
-	Schema string `json:"schema"`
-	Name   string `json:"name"`
+	// Database is set for an object in another database on the same server.
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema"`
+	Name     string `json:"name"`
 	// Kind is "table", "function" (scalar) or "table_function".
 	Kind    string   `json:"kind"`
 	Rows    *int64   `json:"rows,omitempty"`
 	Columns []string `json:"columns,omitempty"`
 }
 
-// Key names the object as schema.name.
-func (o Object) Key() string { return o.Schema + "." + o.Name }
+// Key names the object as schema.name, or database.schema.name for one in
+// another database.
+func (o Object) Key() string {
+	if o.Database != "" {
+		return o.Database + "." + o.Schema + "." + o.Name
+	}
+	return o.Schema + "." + o.Name
+}
 
 const inventorySQL = `
 SELECT s.name, o.name, RTRIM(o.type),
