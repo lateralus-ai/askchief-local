@@ -60,6 +60,15 @@ type Client struct {
 	HeartbeatEvery time.Duration
 	PingEvery      time.Duration
 	MaxBackoff     time.Duration
+	// State, if set, is told when the bridge connects, sends a heartbeat,
+	// and disconnects (err is why), for `askchief-bridge status`.
+	State func(connected bool, err error)
+}
+
+func (c *Client) state(connected bool, err error) {
+	if c.State != nil {
+		c.State(connected, err)
+	}
 }
 
 // ErrRejected means the relay refused the bridge's credential: revoked, or an
@@ -109,6 +118,7 @@ func (c *Client) Run(ctx context.Context) error {
 			attempt = 0 // a session that lasted resets the backoff
 		}
 		attempt++
+		c.state(false, err)
 		wait := c.backoff(attempt, errors.Is(err, ErrRejected))
 		c.Log.Warn("disconnected from the relay; reconnecting", "err", err, "in", wait.Round(time.Second))
 		select {
@@ -215,6 +225,7 @@ func (c *Client) serve(ctx context.Context, token string) error {
 	}
 	defer conn.Close()
 	c.Log.Info("connected to the relay")
+	c.state(true, nil)
 	conn.SetReadLimit(MaxFrameBytes)
 	_ = conn.SetReadDeadline(time.Now().Add(ReadDeadline))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(ReadDeadline)) })
@@ -353,5 +364,7 @@ func (c *Client) heartbeat(ctx context.Context, send func([]byte) error, cache *
 	})
 	if err := send(b); err != nil {
 		c.Log.Warn("sending a heartbeat failed", "err", err)
+		return
 	}
+	c.state(true, nil)
 }

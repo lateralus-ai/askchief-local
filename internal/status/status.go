@@ -1,0 +1,77 @@
+// Package status keeps the running bridge's connection state in a small file
+// beside its configuration, so `askchief-bridge status` (and an installer
+// waiting for the first connection) can tell whether it is connected.
+package status
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// FreshFor is how recent a "connected" record must be to count: a connected
+// bridge refreshes it with every heartbeat (30 s).
+const FreshFor = 90 * time.Second
+
+// State is what the file holds.
+type State struct {
+	Connected bool      `json:"connected"`
+	Error     string    `json:"error,omitempty"`
+	Version   string    `json:"version,omitempty"`
+	At        time.Time `json:"at"`
+}
+
+// PathFor is the status file for a configuration file: status.json beside it.
+func PathFor(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "status.json")
+}
+
+// Write records the state (atomically, readable by the owner only).
+func Write(path string, s State) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// Read reads the state; a missing file means the bridge never ran.
+func Read(path string) (State, error) {
+	var s State
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, fmt.Errorf("not running yet: no status at %s", path)
+	}
+	if err != nil {
+		return s, err
+	}
+	if err := json.Unmarshal(b, &s); err != nil {
+		return s, fmt.Errorf("unreadable status file: %w", err)
+	}
+	return s, nil
+}
+
+// Healthy says whether the state shows a connected bridge as of now, and if
+// not, why.
+func Healthy(s State, now time.Time) (bool, string) {
+	age := now.Sub(s.At).Round(time.Second)
+	switch {
+	case s.At.IsZero():
+		return false, "not running yet"
+	case !s.Connected && s.Error != "":
+		return false, fmt.Sprintf("not connected (%s ago): %s", age, s.Error)
+	case !s.Connected:
+		return false, fmt.Sprintf("not connected (%s ago)", age)
+	case age > FreshFor:
+		return false, fmt.Sprintf("last connected %s ago: is the bridge running?", age)
+	default:
+		return true, fmt.Sprintf("connected (last heartbeat %s ago)", age)
+	}
+}
