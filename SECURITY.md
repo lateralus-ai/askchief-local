@@ -54,8 +54,10 @@ may read, add a database connection, or make the bridge write: writes are
 refused by this version regardless of any setting. The detection catalog it
 serves only proposes what to tick on the screen, and it is checked against a
 signing key built into the bridge. It can offer the bridge a new version, but
-the bridge installs only a release of this repository whose `SHA256SUMS` is
-signed by the release key built into it, a key the relay does not hold. It can
+the bridge installs only a release of this repository whose `SHA256SUMS` and
+version are signed by the release key built into it, a key the relay does not
+hold. It can choose an older signed release (pinning is how Ask Chief holds a
+bridge back), never a binary that was not released. It can
 restart the service, and ask for its logs, which the bridge sends with
 credentials removed.
 
@@ -63,7 +65,9 @@ credentials removed.
 change (`C:\ProgramData\AskChief\Bridge\bin`, `/var/lib/askchief-bridge/bin`),
 so that it can replace itself with a verified release. That account can
 therefore change its own program, as it can its configuration; nothing else
-on the server can. A bridge in a window or in Docker never replaces itself.
+on the server can. That copy never runs as an administrator (it refuses to),
+so the account cannot gain an administrator's rights through it: the
+administrator's commands are the downloaded release's. A bridge in a window or in Docker never replaces itself.
 
 **What this bridge does not protect against.** Someone with administrator
 access to the server it runs on can read its configuration file, including

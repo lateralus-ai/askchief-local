@@ -42,6 +42,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -155,6 +156,9 @@ type State struct {
 	Error     string    `json:"error,omitempty"`
 	At        time.Time `json:"at"`
 	SwappedAt time.Time `json:"swapped_at,omitzero"`
+	// The new version's first start: its probation runs from here (a
+	// machine off after the swap does not use it up).
+	StartedAt time.Time `json:"started_at,omitzero"`
 	// Starts of the new version while on probation.
 	Starts int `json:"starts,omitempty"`
 	// Versions rolled back from: never taken again unless offered another.
@@ -177,7 +181,18 @@ func LoadState(p string) State {
 func saveState(p string, s State) error {
 	b, _ := json.MarshalIndent(s, "", "  ")
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync() // a probation must survive a power cut
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return err
 	}
 	return os.Rename(tmp, p)
@@ -258,8 +273,10 @@ type Updater struct {
 	GOOS   string // runtime.GOOS by default
 	GOARCH string // runtime.GOARCH by default
 	Now    func() time.Time
-	// Drain stops new tool calls and waits for those in flight.
-	Drain func()
+	// Drain stops new tool calls and waits for those in flight; Undrain
+	// takes them again (the update failed after draining).
+	Drain   func()
+	Undrain func()
 	// Restart ends this run so the service manager starts the binary again.
 	Restart func(reason string)
 	Log     *slog.Logger
@@ -303,6 +320,9 @@ func (u *Updater) defaults() {
 	if u.Drain == nil {
 		u.Drain = func() {}
 	}
+	if u.Undrain == nil {
+		u.Undrain = func() {}
+	}
 	if u.Restart == nil {
 		u.Restart = func(string) {}
 	}
@@ -330,13 +350,11 @@ func (u *Updater) Start() error {
 		return nil
 	}
 	u.state.Starts++
-	deadline := u.state.SwappedAt.Add(u.ProbationFor)
-	if u.state.Starts >= 3 || u.Now().After(deadline) {
-		why := fmt.Sprintf("%s did not connect to Ask Chief", u.Current)
-		if u.state.Starts >= 3 {
-			why = fmt.Sprintf("%s stopped %d times after starting", u.Current, u.state.Starts-1)
-		}
-		return u.rollbackLocked(why)
+	if u.state.StartedAt.IsZero() {
+		u.state.StartedAt = u.Now().UTC()
+	}
+	if u.state.Starts >= 3 {
+		return u.rollbackLocked(fmt.Sprintf("%s stopped %d times after starting", u.Current, u.state.Starts-1))
 	}
 	return saveState(u.StatePath, u.state)
 }
@@ -404,7 +422,7 @@ func (u *Updater) Watch(ctx context.Context, every time.Duration) {
 func (u *Updater) tick(ctx context.Context) {
 	u.mu.Lock()
 	if u.state.State == StateProbation && u.state.Version == u.Current &&
-		u.Now().After(u.state.SwappedAt.Add(u.ProbationFor)) {
+		!u.state.StartedAt.IsZero() && u.Now().After(u.state.StartedAt.Add(u.ProbationFor)) {
 		err := u.rollbackLocked(fmt.Sprintf("%s did not connect to Ask Chief within %s", u.Current, u.ProbationFor))
 		u.mu.Unlock()
 		if errors.Is(err, ErrRollback) {
@@ -426,6 +444,8 @@ func (u *Updater) tick(ctx context.Context) {
 func (u *Updater) Offer(ctx context.Context, o Offer) {
 	u.defaults()
 	u.mu.Lock()
+	// One update at a time: an offer while one downloads, drains or swaps
+	// is ignored (busy stays set until it failed or the bridge restarts).
 	if o.Version == "" || o.Version == u.Current || u.busy || u.state.State == StateProbation {
 		u.mu.Unlock()
 		return
@@ -459,8 +479,8 @@ func (u *Updater) Offer(ctx context.Context, o Offer) {
 	staged, err := u.download(ctx, o)
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.busy = false
 	if err != nil {
+		u.busy = false
 		u.setLocked(StateFailed, o.Version, err.Error())
 		u.Log.Error("update failed before installing", "version", o.Version, "err", err)
 		return
@@ -470,12 +490,15 @@ func (u *Updater) Offer(ctx context.Context, o Offer) {
 	u.Drain()
 	u.mu.Lock()
 	if err := u.swapLocked(staged, o.Version); err != nil {
+		os.Remove(staged) //nolint:errcheck
+		u.busy = false
 		u.setLocked(StateFailed, o.Version, err.Error())
 		u.Log.Error("installing the update failed", "version", o.Version, "err", err)
+		u.Undrain()
 		return
 	}
 	u.Log.Info("update installed; restarting into it", "from", u.Current, "to", o.Version)
-	u.Restart("updating to " + o.Version)
+	u.Restart("updating to " + o.Version) // busy stays set: this run ends
 }
 
 func (u *Updater) setLocked(state, version, errText string) {
@@ -492,13 +515,16 @@ func (u *Updater) setLocked(state, version, errText string) {
 // installed one (<binary>.new). It returns that path.
 func (u *Updater) download(ctx context.Context, o Offer) (string, error) {
 	want := AssetName(u.GOOS, u.GOARCH)
-	if err := u.checkURL(o.URL, want); err != nil {
+	if !validVersion(o.Version) {
+		return "", fmt.Errorf("refusing version %q", o.Version)
+	}
+	if err := u.checkURL(o.URL, o.Version, want); err != nil {
 		return "", err
 	}
-	if err := u.checkURL(o.SumsURL, "SHA256SUMS"); err != nil {
+	if err := u.checkURL(o.SumsURL, o.Version, "SHA256SUMS"); err != nil {
 		return "", err
 	}
-	if err := u.checkURL(o.SumsSigURL, "SHA256SUMS.sig"); err != nil {
+	if err := u.checkURL(o.SumsSigURL, o.Version, "SHA256SUMS.sig"); err != nil {
 		return "", err
 	}
 	sums, err := u.Fetch.Fetch(ctx, o.SumsURL, maxSums)
@@ -509,7 +535,7 @@ func (u *Updater) download(ctx context.Context, o Offer) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := VerifySums(u.Key, sums, sig); err != nil {
+	if err := VerifySums(u.Key, o.Version, sums, sig); err != nil {
 		return "", err
 	}
 	listed, err := SumFor(sums, want)
@@ -527,14 +553,29 @@ func (u *Updater) download(ctx context.Context, o Offer) (string, error) {
 	if hex.EncodeToString(got[:]) != strings.ToLower(listed) {
 		return "", fmt.Errorf("the downloaded %s does not match its signed SHA-256", want)
 	}
-	staged := u.BinaryPath + ".new"
-	if err := os.WriteFile(staged, bin, 0o755); err != nil {
+	// A file of its own (never a path another offer could write).
+	f, err := os.CreateTemp(filepath.Dir(u.BinaryPath), ".askchief-bridge-new-*")
+	if err != nil {
 		return "", err
 	}
-	return staged, nil
+	_, err = f.Write(bin)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o755)
+	}
+	if err != nil {
+		os.Remove(f.Name()) //nolint:errcheck
+		return "", err
+	}
+	return f.Name(), nil
 }
 
-func (u *Updater) checkURL(raw, wantName string) error {
+func (u *Updater) checkURL(raw, version, wantName string) error {
 	if !strings.HasPrefix(raw, u.Prefix) {
 		return fmt.Errorf("refusing %q: not a release download of this project", raw)
 	}
@@ -542,15 +583,26 @@ func (u *Updater) checkURL(raw, wantName string) error {
 	if err != nil || parsed.RawQuery != "" || parsed.Fragment != "" || strings.Contains(parsed.Path, "..") {
 		return fmt.Errorf("refusing %q", raw)
 	}
-	if path.Base(parsed.Path) != wantName {
-		return fmt.Errorf("refusing %q: expected %s", raw, wantName)
+	if path.Base(parsed.Path) != wantName || path.Base(path.Dir(parsed.Path)) != version {
+		return fmt.Errorf("refusing %q: expected %s of %s", raw, wantName, version)
 	}
 	return nil
 }
 
-// VerifySums checks SHA256SUMS against its signature (base64 of the 64-byte
-// ed25519 signature, surrounding space ignored).
-func VerifySums(key ed25519.PublicKey, sums, sig []byte) error {
+var versionPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`)
+
+func validVersion(v string) bool { return len(v) <= 50 && versionPattern.MatchString(v) }
+
+// SignedMessage is what a release's SHA256SUMS.sig signs: its tag and its
+// SHA256SUMS, so a signature vouches for which version those binaries are.
+func SignedMessage(version string, sums []byte) []byte {
+	return append([]byte("askchief-bridge release "+version+"\n"), sums...)
+}
+
+// VerifySums checks a release's SHA256SUMS and its version against its
+// signature (base64 of the 64-byte ed25519 signature over SignedMessage,
+// surrounding space ignored).
+func VerifySums(key ed25519.PublicKey, version string, sums, sig []byte) error {
 	if len(key) != ed25519.PublicKeySize {
 		return errors.New("no release key")
 	}
@@ -558,8 +610,8 @@ func VerifySums(key ed25519.PublicKey, sums, sig []byte) error {
 	if err != nil || len(raw) != ed25519.SignatureSize {
 		return errors.New("SHA256SUMS.sig is not a signature")
 	}
-	if !ed25519.Verify(key, sums, raw) {
-		return errors.New("SHA256SUMS is not signed by the release key")
+	if !ed25519.Verify(key, SignedMessage(version, sums), raw) {
+		return fmt.Errorf("SHA256SUMS is not signed by the release key as %s", version)
 	}
 	return nil
 }
@@ -583,13 +635,24 @@ func SumFor(sums []byte, name string) (string, error) {
 func (u *Updater) swapLocked(staged, version string) error {
 	prev := u.BinaryPath + ".prev"
 	os.Remove(prev) //nolint:errcheck
-	if err := os.Rename(u.BinaryPath, prev); err != nil {
-		os.Remove(staged) //nolint:errcheck
-		return fmt.Errorf("keeping the current version: %w", err)
-	}
-	if err := os.Rename(staged, u.BinaryPath); err != nil {
-		os.Rename(prev, u.BinaryPath) //nolint:errcheck // put it back
-		return fmt.Errorf("installing the new version: %w", err)
+	if u.GOOS != "windows" {
+		// A second name for the running binary, then one atomic rename: the
+		// installed path always holds a whole binary.
+		if err := os.Link(u.BinaryPath, prev); err != nil {
+			return fmt.Errorf("keeping the current version: %w", err)
+		}
+		if err := os.Rename(staged, u.BinaryPath); err != nil {
+			return fmt.Errorf("installing the new version: %w", err)
+		}
+	} else {
+		// Windows renames a running program but never replaces it.
+		if err := os.Rename(u.BinaryPath, prev); err != nil {
+			return fmt.Errorf("keeping the current version: %w", err)
+		}
+		if err := os.Rename(staged, u.BinaryPath); err != nil {
+			os.Rename(prev, u.BinaryPath) //nolint:errcheck // put it back
+			return fmt.Errorf("installing the new version: %w", err)
+		}
 	}
 	u.state = State{
 		State:     StateProbation,

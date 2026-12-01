@@ -71,6 +71,11 @@ func (windowsPlatform) Installed() bool { st, err := winsvc.State(); return err 
 func (windowsPlatform) Running() bool { st, _ := winsvc.State(); return st == "running" }
 
 func (w windowsPlatform) PlaceBinary() (bool, error) {
+	// Its folder secured first (owner and access): the binary is never
+	// written into a folder someone else made or may change.
+	if err := w.SecureData(); err != nil {
+		return false, err
+	}
 	changed, err := placeBinary(w.BinaryPath())
 	if err == nil {
 		removeAll(legacyBinaryDir()) //nolint:errcheck // an older install's, best effort
@@ -94,6 +99,11 @@ func (w windowsPlatform) SecureData() error {
 	}
 	if out, err := exec.Command("icacls", dir, "/inheritance:r", "/grant:r",
 		"*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", winsvc.Account+":(OI)(CI)M").CombinedOutput(); err != nil {
+		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	// Administrators own all of it (a folder made before by someone else
+	// keeps its owner otherwise).
+	if out, err := exec.Command("icacls", dir, "/setowner", "*S-1-5-32-544", "/T", "/C", "/Q").CombinedOutput(); err != nil {
 		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	entries, _ := os.ReadDir(dir)

@@ -17,11 +17,13 @@ import (
 
 const (
 	linuxUser = "askchief-bridge"
-	// The binary lives where the service's own user can replace it (updates);
-	// /usr/local/bin/askchief-bridge points at it for the command line.
+	// The binary lives where the service's own user can replace it
+	// (updates). That copy is never run as root (see cmd's refusal): the
+	// administrator's commands are the downloaded release's.
 	linuxState  = "/var/lib/askchief-bridge"
 	linuxBinary = linuxState + "/bin/askchief-bridge"
-	linuxLink   = "/usr/local/bin/askchief-bridge"
+	// Where versions without automatic updates put the program.
+	linuxLegacy = "/usr/local/bin/askchief-bridge"
 	linuxConfig = "/etc/askchief-bridge/config.json"
 	linuxUnit   = "/etc/systemd/system/askchief-bridge.service"
 )
@@ -62,19 +64,56 @@ func (l linuxPlatform) Running() bool {
 }
 
 func (linuxPlatform) PlaceBinary() (bool, error) {
-	changed, err := placeBinary(linuxBinary)
-	if err != nil {
+	// The folders are root's while the binary is written (the service's
+	// user, which owns them otherwise, cannot swap one for a link meanwhile);
+	// SecureData gives them back.
+	if err := rootDir(linuxState); err != nil {
 		return false, err
 	}
-	// The command line's name for it: a link (replacing a binary an older
-	// version installed there).
-	if target, err := os.Readlink(linuxLink); err != nil || target != linuxBinary {
-		os.Remove(linuxLink) //nolint:errcheck
-		if err := os.Symlink(linuxBinary, linuxLink); err != nil {
-			return changed, err
+	if err := rootDir(filepath.Dir(linuxBinary)); err != nil {
+		return false, err
+	}
+	changed, err := placeBinary(linuxBinary)
+	if err == nil {
+		os.Remove(linuxLegacy) //nolint:errcheck // an older install's
+	}
+	return changed, err
+}
+
+// rootDir makes d a real folder owned by root, replacing a link or file.
+// Its parent must be root's (then nothing else can change d meanwhile).
+func rootDir(d string) error {
+	if fi, err := os.Lstat(d); err == nil && !fi.IsDir() {
+		if err := os.Remove(d); err != nil {
+			return err
 		}
 	}
-	return changed, nil
+	if err := os.Mkdir(d, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	fi, err := os.Lstat(d)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a folder", d)
+	}
+	if err := os.Lchown(d, 0, 0); err != nil {
+		return err
+	}
+	return os.Chmod(d, 0o755)
+}
+
+// giveTo hands p to the service's user, refusing a link (never followed).
+func giveTo(p string, uid, gid int, dir bool) error {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() != dir {
+		return fmt.Errorf("%s is not what was installed there", p)
+	}
+	return os.Lchown(p, uid, gid)
 }
 
 // PrepareAccount creates the system user the service runs as: no home, no
@@ -139,14 +178,15 @@ func (linuxPlatform) SecureData() error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
-	// Its binary's folder: the service's user replaces the binary on updates.
-	if err := filepath.Walk(linuxState, func(p string, info os.FileInfo, err error) error {
-		if err != nil {
+	// Its binary and folders (root's while it was placed), innermost
+	// first: the service's user replaces the binary on updates.
+	for _, p := range []struct {
+		path string
+		dir  bool
+	}{{linuxBinary, false}, {filepath.Dir(linuxBinary), true}, {linuxState, true}} {
+		if err := giveTo(p.path, uid, gid, p.dir); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		return os.Lchown(p, uid, gid)
-	}); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	return filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -177,8 +217,8 @@ func (l linuxPlatform) RemoveService() error {
 }
 
 func (linuxPlatform) RemoveFiles(keepConfig bool) error {
-	if target, err := os.Readlink(linuxLink); err == nil && target == linuxBinary {
-		os.Remove(linuxLink) //nolint:errcheck
+	if target, err := os.Readlink(linuxLegacy); err == nil && target == linuxBinary {
+		os.Remove(linuxLegacy) //nolint:errcheck // a link an earlier build of this branch made
 	}
 	if err := os.RemoveAll(linuxState); err != nil {
 		return err

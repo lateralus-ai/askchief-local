@@ -82,6 +82,13 @@ func (s *Server) Drain(ctx context.Context) {
 	}
 }
 
+// Undrain takes tool calls again (an update that drained, then failed).
+func (s *Server) Undrain() {
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	s.draining = false
+}
+
 // enter counts a tool call in flight, unless draining.
 func (s *Server) enter() bool {
 	s.callMu.Lock()

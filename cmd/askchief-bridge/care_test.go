@@ -97,3 +97,13 @@ func TestTimezoneFallsBackToTheOffset(t *testing.T) {
 		t.Fatalf("TZ: %q", got)
 	}
 }
+
+func TestTheServiceCopyNeverRunsAsAnAdministrator(t *testing.T) {
+	self, _ := os.Executable()
+	if !serviceCopyElevated(true, self) {
+		t.Fatal("an administrator's run of the installed binary was allowed")
+	}
+	if serviceCopyElevated(false, self) || serviceCopyElevated(true, filepath.Join(t.TempDir(), "other")) || serviceCopyElevated(true, "") {
+		t.Fatal("refused a run that is not an administrator's of the installed binary")
+	}
+}

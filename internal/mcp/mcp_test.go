@@ -202,3 +202,16 @@ func TestCareNotificationsReachTheirHooks(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestUndrainTakesCallsAgain(t *testing.T) {
+	s := NewServer("1.0.0", []db.Source{&fakeSource{}})
+	s.Drain(context.Background())
+	q := `{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"query","arguments":{"connection":"erp","sql":"SELECT TOP 5 ID FROM work_orders"}}}`
+	if call(t, s, q)["result"].(map[string]any)["isError"] != true {
+		t.Fatal("answered while draining")
+	}
+	s.Undrain()
+	if r := call(t, s, q)["result"].(map[string]any); r["isError"] == true {
+		t.Fatalf("still refused after Undrain: %v", r)
+	}
+}

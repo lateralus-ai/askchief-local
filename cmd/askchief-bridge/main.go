@@ -89,6 +89,10 @@ func main() {
 		}
 		return
 	}
+	if p := install.System(); serviceCopyElevated(p.Elevated(), p.BinaryPath()) {
+		fmt.Fprintln(os.Stderr, "error: "+errServiceCopy)
+		os.Exit(1)
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	cmd, args := "", []string(nil)
 	if len(os.Args) > 1 {
@@ -514,6 +518,11 @@ func runAs(ctx context.Context, path string, log *slog.Logger, kind string) erro
 				server.DrainFor(2 * time.Minute)
 			}
 		},
+		Undrain: func() {
+			if server != nil {
+				server.Undrain()
+			}
+		},
 		Restart: func(reason string) {
 			clean()
 			cancel(errRestart{reason})
@@ -721,6 +730,9 @@ func (f *fileCredentials) secrets() []string {
 	for i := range f.cfg.Connections {
 		if pw, err := f.cfg.Connections[i].Secret(); err == nil {
 			out = append(out, pw)
+		}
+		if next, err := f.cfg.Connections[i].NextSecret(); err == nil {
+			out = append(out, next) // a rotation under way
 		}
 	}
 	return out

@@ -189,8 +189,8 @@ func publish(t *testing.T, dir, prefix, version, binary string, priv ed25519.Pri
 	os.WriteFile(filepath.Join(rel, name), b, 0o644) //nolint:errcheck
 	sum := sha256.Sum256(b)
 	sums := []byte(hex.EncodeToString(sum[:]) + "  " + name + "\n")
-	os.WriteFile(filepath.Join(rel, "SHA256SUMS"), sums, 0o644)                                                                    //nolint:errcheck
-	os.WriteFile(filepath.Join(rel, "SHA256SUMS.sig"), []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, sums))), 0o644) //nolint:errcheck
+	os.WriteFile(filepath.Join(rel, "SHA256SUMS"), sums, 0o644)                                                                                                                                //nolint:errcheck
+	os.WriteFile(filepath.Join(rel, "SHA256SUMS.sig"), []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, append([]byte("askchief-bridge release "+version+"\n"), sums...)))), 0o644) //nolint:errcheck
 	base := prefix + version + "/"
 	return map[string]any{
 		"version": version, "url": base + name, "sha256": hex.EncodeToString(sum[:]),
@@ -250,8 +250,8 @@ func TestUpdatesAndRemoteCare(t *testing.T) {
 	// v1, installed as a service with no databases.
 	v1 := exe("v9.0.1")
 	t.Cleanup(func() {
-		exec.Command("sudo", installedBinary(), "uninstall").Run() //nolint:errcheck // Linux
-		exec.Command(installedBinary(), "uninstall").Run()         //nolint:errcheck // Windows
+		exec.Command("sudo", v1, "uninstall").Run() //nolint:errcheck // Linux
+		exec.Command(v1, "uninstall").Run()         //nolint:errcheck // Windows
 	})
 	work := t.TempDir()
 	setup := filepath.Join(work, "user", "config.json")
@@ -306,14 +306,49 @@ func TestUpdatesAndRemoteCare(t *testing.T) {
 		u := updateOf(hb)
 		return hb["version"] == "v9.0.2" && u["state"] == "rolled_back" && u["version"] == "v9.0.3"
 	})
-	if v := strings.TrimSpace(bridge(t, installedBinary(), true, "version")); v != "v9.0.2" {
-		t.Fatalf("installed: %q", v)
+	if !sameBytes(t, installedBinary(), exe("v9.0.2")) {
+		t.Fatal("the installed binary is not v2's")
+	}
+	// The service's own copy refuses to run as an administrator.
+	if out, err := adminRun(installedBinary(), "version"); err == nil || !strings.Contains(out, "never runs as an administrator") {
+		t.Fatalf("the service's copy ran elevated: %v\n%s", err, out)
 	}
 	r.notify(t, "bridge/desired_version", offer3)
 	r.await(t, "v3 stays refused", 2*time.Minute, func(hb map[string]any) bool {
 		return hb["version"] == "v9.0.2" && updateOf(hb)["state"] == "rolled_back"
 	})
 
-	out := bridge(t, installedBinary(), true, "uninstall")
+	out := bridge(t, v1, true, "uninstall")
 	t.Log(out)
+}
+
+func sameBytes(t *testing.T, a, b string) bool {
+	t.Helper()
+	ra, err := readAsAdmin(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb, err := os.ReadFile(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Equal(ra, rb)
+}
+
+// readAsAdmin reads a file the service's folder may keep from the runner's
+// user (Linux: through sudo).
+func readAsAdmin(p string) ([]byte, error) {
+	if runtime.GOOS == "linux" {
+		return exec.Command("sudo", "cat", p).Output()
+	}
+	return os.ReadFile(p)
+}
+
+func adminRun(exe string, args ...string) (string, error) {
+	name, argv := exe, args
+	if runtime.GOOS == "linux" {
+		name, argv = "sudo", append([]string{exe}, args...)
+	}
+	out, err := exec.Command(name, argv...).CombinedOutput()
+	return string(out), err
 }

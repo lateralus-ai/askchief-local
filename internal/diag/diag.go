@@ -20,6 +20,8 @@ var patterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}`),
 	regexp.MustCompile(`(?i)((?:password|passwd|pwd|secret|token|enrollment_token|api[_-]?key)\s*["']?\s*[=:]\s*["']?)[^\s"',;}]+`),
 	regexp.MustCompile(`\bACB(-[A-Z0-9]{4}){5}\b`),
+	// A URL's user:password@.
+	regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:)[^\s/@]+@`),
 }
 
 // Redact removes credentials from text: the known secrets (the bridge's token,

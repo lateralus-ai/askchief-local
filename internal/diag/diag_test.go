@@ -28,9 +28,10 @@ func TestCredentialsAreRedacted(t *testing.T) {
 		`setup code ACB-ABCD-EFGH-JKLM-NPQR-STUV`,
 		`dsn: sqlserver://user:Pa55word@host the-bridge-token-value`,
 		`api_key: sk-live-1234567890`,
+		`proxy https://bob:Unknown-Secret-9@proxy.local:3128`,
 	}, "\n")
 	got := Redact(text, []string{"the-bridge-token-value", "Pa55word", ""})
-	for _, leak := range []string{"abc123secretXYZ", "hunter2", "eyJhbGciOiJSUzI1NiJ9", "ACB-ABCD", "Pa55word", "the-bridge-token-value", "sk-live"} {
+	for _, leak := range []string{"abc123secretXYZ", "hunter2", "eyJhbGciOiJSUzI1NiJ9", "ACB-ABCD", "Pa55word", "the-bridge-token-value", "sk-live", "Unknown-Secret-9"} {
 		if strings.Contains(got, leak) {
 			t.Errorf("%q left in:\n%s", leak, got)
 		}

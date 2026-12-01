@@ -4,9 +4,13 @@
 //
 //	release-sign -keygen -out FILE     make a key: the seed in FILE (keep it
 //	                                   secret), the public key on stdout
-//	release-sign SHA256SUMS            sign with the seed in $BRIDGE_RELEASE_SIGNING_KEY:
-//	                                   writes SHA256SUMS.sig, prints the public key
-//	release-sign -verify SHA256SUMS    verify SHA256SUMS.sig with the key built
+//	release-sign -version vX.Y.Z SHA256SUMS
+//	                                   sign the release (its tag and SHA256SUMS:
+//	                                   update.SignedMessage) with the seed in
+//	                                   $BRIDGE_RELEASE_SIGNING_KEY: writes
+//	                                   SHA256SUMS.sig, prints the public key
+//	release-sign -verify -version vX.Y.Z SHA256SUMS
+//	                                   verify SHA256SUMS.sig with the key built
 //	                                   into this program (or -public KEY)
 package main
 
@@ -28,18 +32,23 @@ func main() {
 	out := flag.String("out", "", "with -keygen: the file the seed is written to")
 	verify := flag.Bool("verify", false, "verify instead of signing")
 	public := flag.String("public", "", "with -verify: the base64 public key (default: the built-in one)")
+	version := flag.String("version", "", "the release's tag (signed with SHA256SUMS)")
 	flag.Parse()
+	if !*keygen && *version == "" {
+		fmt.Fprintln(os.Stderr, "-version is required")
+		os.Exit(2)
+	}
 	switch {
 	case *keygen:
 		check(makeKey(*out))
 	case *verify && flag.NArg() == 1:
-		check(verifyFile(flag.Arg(0), *public))
+		check(verifyFile(flag.Arg(0), *version, *public))
 	case flag.NArg() == 1:
-		pub, err := signFile(flag.Arg(0), os.Getenv("BRIDGE_RELEASE_SIGNING_KEY"))
+		pub, err := signFile(flag.Arg(0), *version, os.Getenv("BRIDGE_RELEASE_SIGNING_KEY"))
 		check(err)
 		fmt.Println(pub)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: release-sign -keygen -out FILE | release-sign SHA256SUMS | release-sign -verify SHA256SUMS")
+		fmt.Fprintln(os.Stderr, "usage: release-sign -keygen -out FILE | release-sign -version V SHA256SUMS | release-sign -verify -version V SHA256SUMS")
 		os.Exit(2)
 	}
 }
@@ -68,7 +77,7 @@ func makeKey(out string) error {
 }
 
 // signFile writes <file>.sig and returns the public key.
-func signFile(path, seedB64 string) (string, error) {
+func signFile(path, version, seedB64 string) (string, error) {
 	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(seedB64))
 	if err != nil || len(seed) != ed25519.SeedSize {
 		return "", errors.New("BRIDGE_RELEASE_SIGNING_KEY is not a base64 ed25519 seed")
@@ -78,14 +87,14 @@ func signFile(path, seedB64 string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, data))
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, update.SignedMessage(version, data)))
 	if err := os.WriteFile(path+".sig", []byte(sig+"\n"), 0o644); err != nil {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(priv.Public().(ed25519.PublicKey)), nil
 }
 
-func verifyFile(path, publicB64 string) error {
+func verifyFile(path, version, publicB64 string) error {
 	key := update.PublicKey()
 	if publicB64 != "" {
 		raw, err := base64.StdEncoding.DecodeString(publicB64)
@@ -105,7 +114,7 @@ func verifyFile(path, publicB64 string) error {
 	if err != nil {
 		return err
 	}
-	return update.VerifySums(key, data, sig)
+	return update.VerifySums(key, version, data, sig)
 }
 
 func check(err error) {

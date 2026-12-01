@@ -39,7 +39,7 @@ func signedWith(pub ed25519.PublicKey, priv ed25519.PrivateKey, version string, 
 	name := AssetName("linux", "amd64")
 	sum := sha256.Sum256(binary)
 	sums := []byte(fmt.Sprintf("%s  %s\n%s  other-file\n", hex.EncodeToString(sum[:]), name, strings.Repeat("0", 64)))
-	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, sums))
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, SignedMessage(version, sums)))
 	base := prefix + version + "/"
 	return &release{key: pub, version: version, files: map[string][]byte{
 		base + name:             binary,
@@ -96,7 +96,7 @@ type bridge struct {
 	clock    *clock
 }
 
-// installed is a bridge running "v1" as a systemd service, its binary in a
+// installed is a bridge running "v1.0.0" as a systemd service, its binary in a
 // temporary folder.
 func installed(t *testing.T, r *release) *bridge {
 	t.Helper()
@@ -105,7 +105,7 @@ func installed(t *testing.T, r *release) *bridge {
 	if err := os.WriteFile(b.bin, []byte("v1 binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	b.u = b.run("v1", r)
+	b.u = b.run("v1.0.0", r)
 	return b
 }
 
@@ -122,7 +122,7 @@ func (b *bridge) run(version string, r *release) *Updater {
 }
 
 func TestAVerifiedReleaseIsSwappedInAndTheBridgeRestarts(t *testing.T) {
-	r := newRelease(t, "v2", []byte("v2 binary"))
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 	b := installed(t, r)
 	if err := b.u.Start(); err != nil {
 		t.Fatal(err)
@@ -137,18 +137,18 @@ func TestAVerifiedReleaseIsSwappedInAndTheBridgeRestarts(t *testing.T) {
 	if b.drained != 1 || len(b.restarts) != 1 {
 		t.Fatalf("drained %d, restarts %v", b.drained, b.restarts)
 	}
-	if s := LoadState(b.u.StatePath); s.State != StateProbation || s.Version != "v2" || s.Previous != "v1" {
+	if s := LoadState(b.u.StatePath); s.State != StateProbation || s.Version != "v2.0.0" || s.Previous != "v1.0.0" {
 		t.Fatalf("state %+v", s)
 	}
 }
 
 func TestTheNewVersionIsHealthyOnceItStaysConnected(t *testing.T) {
-	r := newRelease(t, "v2", []byte("v2 binary"))
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 	b := installed(t, r)
 	b.u.Start()
 	b.u.Offer(context.Background(), r.offer())
 
-	v2 := b.run("v2", r)
+	v2 := b.run("v2.0.0", r)
 	if err := v2.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -169,11 +169,11 @@ func TestTheNewVersionIsHealthyOnceItStaysConnected(t *testing.T) {
 }
 
 func TestADisconnectRestartsTheStableClock(t *testing.T) {
-	r := newRelease(t, "v2", []byte("v2 binary"))
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 	b := installed(t, r)
 	b.u.Start()
 	b.u.Offer(context.Background(), r.offer())
-	v2 := b.run("v2", r)
+	v2 := b.run("v2.0.0", r)
 	v2.Start()
 	v2.Link(true)
 	b.clock.add(50 * time.Second)
@@ -186,16 +186,16 @@ func TestADisconnectRestartsTheStableClock(t *testing.T) {
 }
 
 func TestANewVersionThatKeepsStoppingIsRolledBack(t *testing.T) {
-	r := newRelease(t, "v2", []byte("v2 binary"))
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 	b := installed(t, r)
 	b.u.Start()
 	b.u.Offer(context.Background(), r.offer())
 	for i := 1; i <= 2; i++ {
-		if err := b.run("v2", r).Start(); err != nil {
+		if err := b.run("v2.0.0", r).Start(); err != nil {
 			t.Fatalf("start %d: %v", i, err)
 		}
 	}
-	err := b.run("v2", r).Start()
+	err := b.run("v2.0.0", r).Start()
 	if !errors.Is(err, ErrRollback) {
 		t.Fatalf("third start: %v", err)
 	}
@@ -206,12 +206,12 @@ func TestANewVersionThatKeepsStoppingIsRolledBack(t *testing.T) {
 		t.Fatalf("failed binary = %q", got)
 	}
 	s := LoadState(b.u.StatePath)
-	if s.State != StateRolledBack || s.Version != "v2" || len(s.Refused) != 1 {
+	if s.State != StateRolledBack || s.Version != "v2.0.0" || len(s.Refused) != 1 {
 		t.Fatalf("state %+v", s)
 	}
 
 	// Back on v1, the same version is not taken again.
-	v1 := b.run("v1", r)
+	v1 := b.run("v1.0.0", r)
 	if err := v1.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -225,11 +225,11 @@ func TestANewVersionThatKeepsStoppingIsRolledBack(t *testing.T) {
 }
 
 func TestANewVersionThatNeverConnectsIsRolledBackAtItsDeadline(t *testing.T) {
-	r := newRelease(t, "v2", []byte("v2 binary"))
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 	b := installed(t, r)
 	b.u.Start()
 	b.u.Offer(context.Background(), r.offer())
-	v2 := b.run("v2", r)
+	v2 := b.run("v2.0.0", r)
 	v2.Start()
 	b.restarts = nil
 	b.clock.add(DefaultProbation + time.Second)
@@ -239,19 +239,76 @@ func TestANewVersionThatNeverConnectsIsRolledBackAtItsDeadline(t *testing.T) {
 	}
 }
 
-func TestAStartPastTheDeadlineRollsBack(t *testing.T) {
-	r := newRelease(t, "v2", []byte("v2 binary"))
+func TestAMachineOffAfterTheSwapKeepsItsProbation(t *testing.T) {
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 	b := installed(t, r)
 	b.u.Start()
 	b.u.Offer(context.Background(), r.offer())
-	b.clock.add(DefaultProbation + time.Second)
-	if err := b.run("v2", r).Start(); !errors.Is(err, ErrRollback) {
+	b.clock.add(time.Hour) // off for an hour after the swap
+	v2 := b.run("v2.0.0", r)
+	if err := v2.Start(); err != nil {
 		t.Fatalf("start: %v", err)
+	}
+	b.clock.add(DefaultProbation - time.Second)
+	v2.tick(context.Background())
+	if read(t, b.bin) != "v2 binary" {
+		t.Fatal("rolled back before its probation ran out")
+	}
+}
+
+func TestASecondOfferWhileOneIsUnderwayIsIgnored(t *testing.T) {
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
+	b := installed(t, r)
+	b.u.Start()
+	second := false
+	b.u.Drain = func() {
+		// While the first drains: another offer, of a version not signed.
+		o := r.offer()
+		o.Version = "v3.0.0"
+		b.u.Offer(context.Background(), o)
+		second = true
+	}
+	b.u.Offer(context.Background(), r.offer())
+	if !second || read(t, b.bin) != "v2 binary" || read(t, b.bin+".prev") != "v1 binary" {
+		t.Fatalf("binary %q, prev %q", read(t, b.bin), read(t, b.bin+".prev"))
+	}
+	if s := LoadState(b.u.StatePath); s.State != StateProbation || s.Version != "v2.0.0" {
+		t.Fatalf("state %+v", s)
+	}
+	if len(b.restarts) != 1 {
+		t.Fatalf("restarts %v", b.restarts)
+	}
+}
+
+func TestAFailedSwapTakesQueriesAgain(t *testing.T) {
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
+	b := installed(t, r)
+	b.u.Start()
+	undrained := 0
+	b.u.Undrain = func() { undrained++ }
+	b.u.Drain = func() { os.Remove(b.bin) } // the installed binary vanished
+	b.u.Offer(context.Background(), r.offer())
+	if undrained != 1 || len(b.restarts) != 0 {
+		t.Fatalf("undrained %d, restarts %v", undrained, b.restarts)
+	}
+	if s := LoadState(b.u.StatePath); s.State != StateFailed {
+		t.Fatalf("state %+v", s)
 	}
 }
 
 func TestReleasesThatDoNotVerifyAreRefused(t *testing.T) {
 	cases := map[string]func(r *release, o *Offer){
+		"a signature for another version": func(r *release, o *Offer) {
+			// Release v2.0.0's files offered as v9.9.9.
+			o.Version = "v9.9.9"
+			for _, u := range []*string{&o.URL, &o.SumsURL, &o.SumsSigURL} {
+				*u = strings.Replace(*u, "/v2.0.0/", "/v9.9.9/", 1)
+				r.files[*u] = r.files[strings.Replace(*u, "/v9.9.9/", "/v2.0.0/", 1)]
+			}
+		},
+		"a URL of another release": func(r *release, o *Offer) {
+			o.URL = strings.Replace(o.URL, "/v2.0.0/", "/v1.9.0/", 1)
+		},
 		"signed by another key": func(r *release, o *Offer) {
 			other := newRelease(t, r.version, []byte("v2 binary"))
 			r.files[o.SumsSigURL] = other.files[o.SumsSigURL]
@@ -271,7 +328,7 @@ func TestReleasesThatDoNotVerifyAreRefused(t *testing.T) {
 			o.URL = "https://elsewhere.test/askchief-bridge-linux-amd64"
 		},
 		"another platform's binary": func(r *release, o *Offer) {
-			o.URL = prefix + "v2/askchief-bridge-windows-amd64.exe"
+			o.URL = prefix + "v2.0.0/askchief-bridge-windows-amd64.exe"
 		},
 		"a query on the URL": func(r *release, o *Offer) {
 			o.URL += "?x=1"
@@ -282,7 +339,7 @@ func TestReleasesThatDoNotVerifyAreRefused(t *testing.T) {
 	}
 	for name, spoil := range cases {
 		t.Run(name, func(t *testing.T) {
-			r := newRelease(t, "v2", []byte("v2 binary"))
+			r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 			b := installed(t, r)
 			b.u.Start()
 			o := r.offer()
@@ -294,15 +351,15 @@ func TestReleasesThatDoNotVerifyAreRefused(t *testing.T) {
 			if s := LoadState(b.u.StatePath); s.State != StateFailed || s.Error == "" {
 				t.Fatalf("state %+v", s)
 			}
-			if _, err := os.Stat(b.bin + ".new"); err == nil {
-				t.Fatal("left an unverified binary staged")
+			if left, _ := filepath.Glob(filepath.Join(filepath.Dir(b.bin), ".askchief-bridge-new-*")); len(left) > 0 {
+				t.Fatalf("left an unverified binary staged: %v", left)
 			}
 		})
 	}
 }
 
 func TestABuildWithoutAKeyOnlyReportsTheUpdate(t *testing.T) {
-	r := newRelease(t, "v2", []byte("v2 binary"))
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 	b := installed(t, r)
 	b.u.Key = nil
 	b.u.Start()
@@ -318,7 +375,7 @@ func TestABuildWithoutAKeyOnlyReportsTheUpdate(t *testing.T) {
 
 func TestDockerAndAWindowOnlyReportTheUpdate(t *testing.T) {
 	for _, kind := range []string{RuntimeDocker, RuntimeForeground} {
-		r := newRelease(t, "v2", []byte("v2 binary"))
+		r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 		b := installed(t, r)
 		b.u.Runtime = kind
 		b.u.Start()
@@ -326,14 +383,14 @@ func TestDockerAndAWindowOnlyReportTheUpdate(t *testing.T) {
 		if read(t, b.bin) != "v1 binary" || len(b.restarts) != 0 {
 			t.Fatalf("%s installed an update", kind)
 		}
-		if got := b.u.Report(); got["state"] != StateAvailable || got["version"] != "v2" {
+		if got := b.u.Report(); got["state"] != StateAvailable || got["version"] != "v2.0.0" {
 			t.Fatalf("%s report %v", kind, got)
 		}
 	}
 }
 
 func TestAnOfferWaitsForItsWindow(t *testing.T) {
-	r := newRelease(t, "v2", []byte("v2 binary"))
+	r := newRelease(t, "v2.0.0", []byte("v2 binary"))
 	b := installed(t, r)
 	b.u.Start()
 	o := r.offer()
@@ -376,7 +433,7 @@ func TestWindows(t *testing.T) {
 }
 
 func TestTheRunningVersionIsNotOfferedAgain(t *testing.T) {
-	r := newRelease(t, "v1", []byte("v1 binary"))
+	r := newRelease(t, "v1.0.0", []byte("v1 binary"))
 	b := installed(t, r)
 	b.u.Start()
 	b.u.Offer(context.Background(), r.offer())

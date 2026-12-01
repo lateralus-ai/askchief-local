@@ -142,3 +142,18 @@ func offerFrom(params json.RawMessage) (update.Offer, error) {
 // logFile is where this run's log goes for diagnostics: beside the
 // configuration (the Windows service's own, winsvc.LogPath).
 func logFile(configPath string) string { return winsvc.LogPath(configPath) }
+
+// errServiceCopy is why the service's own copy of the program never runs as
+// an administrator: its service account may replace it (updates), so running
+// it elevated would hand that account the administrator's rights.
+const errServiceCopy = "this is the service's own copy of the program, which the service may replace when it updates, so it never runs as an administrator: run the program you downloaded from the releases instead"
+
+// serviceCopyElevated reports whether this process is an administrator's run
+// of the installed binary.
+func serviceCopyElevated(elevated bool, installed string) bool {
+	if !elevated || installed == "" {
+		return false
+	}
+	exe, err := os.Executable()
+	return err == nil && sameFile(exe, installed)
+}

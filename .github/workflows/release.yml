@@ -81,6 +81,7 @@ jobs:
         if: env.PUBLISH == 'true'
         env:
           BRIDGE_RELEASE_SIGNING_KEY: ${{ secrets.BRIDGE_RELEASE_SIGNING_KEY }}
+          REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
           if [ -z "$BRIDGE_RELEASE_SIGNING_KEY" ]; then
@@ -88,10 +89,10 @@ jobs:
             echo "unsigned=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          go run ./cmd/release-sign dist/SHA256SUMS > /dev/null
+          go run ./cmd/release-sign -version "$REF_NAME" dist/SHA256SUMS > /dev/null
           # The signature must verify with the key built into these binaries,
           # or the bridges they replace could not take the next release.
-          if ! out=$(go run ./cmd/release-sign -verify dist/SHA256SUMS 2>&1); then
+          if ! out=$(go run ./cmd/release-sign -verify -version "$REF_NAME" dist/SHA256SUMS 2>&1); then
             case "$out" in
               *"none built in"*) echo "::warning::no release public key is built in (internal/update/release_key.go): these binaries will not update themselves" ;;
               *) echo "$out"; exit 1 ;;
