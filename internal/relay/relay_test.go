@@ -231,3 +231,33 @@ func TestEnrollStandalone(t *testing.T) {
 		t.Fatalf("a used enrollment token: %v", err)
 	}
 }
+
+func TestSelfRevoke(t *testing.T) {
+	status := http.StatusOK
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/bridges/self/revoke" {
+			http.NotFound(w, r)
+			return
+		}
+		got = r.Header.Get("Authorization")
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	if err := SelfRevoke(ctx, srv.URL, "test", "tok"); err != nil || got != "Bearer tok" {
+		t.Fatalf("err %v auth %q", err, got)
+	}
+	status = http.StatusUnauthorized // already revoked: done
+	if err := SelfRevoke(ctx, srv.URL, "test", "tok"); err != nil {
+		t.Fatal(err)
+	}
+	status = http.StatusInternalServerError
+	if err := SelfRevoke(ctx, srv.URL, "test", "tok"); err == nil {
+		t.Fatal("a failing relay should be reported")
+	}
+	srv.Close()
+	if err := SelfRevoke(ctx, srv.URL, "test", "tok"); err == nil {
+		t.Fatal("an unreachable relay should be reported")
+	}
+}

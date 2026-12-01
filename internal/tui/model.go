@@ -33,6 +33,8 @@ const (
 	scrApplied
 	scrRun
 	scrDone
+	scrRemove
+	scrRemoved
 )
 
 // Sign-in choices on the "How the bridge reads the database" screen.
@@ -135,6 +137,11 @@ type Model struct {
 	// installed / runHere: what the "Run the bridge" screen did.
 	installed, runHere bool
 	serviceInstalled   bool
+	// Removing the bridge: the name typed to confirm, the SQL admin login
+	// for the logins the setup created, and what each step did.
+	rmName, rmAdminUser, rmAdminPass textinput.Model
+	rmFocus                          int
+	rmDone                           []string
 	// loginRes / loginErr: the Windows sign-in made after the install.
 	loginRes *configure.Result
 	loginErr string
@@ -157,6 +164,9 @@ func New(ctx context.Context, o Options) *Model {
 	m.yes = input("", false)
 	m.dbaLogin = input("askchief", false)
 	m.dbaPass = input("", true)
+	m.rmName = input("", false)
+	m.rmAdminUser = input("sa", false)
+	m.rmAdminPass = input("", true)
 	m.signinOpts = []string{optCreate}
 	if o.Windows {
 		m.signinOpts = append(m.signinOpts, optWindows)
@@ -211,8 +221,10 @@ type (
 		res *configure.Result
 		err error
 	}
-	installMsg struct{ err error }
-	loginMsg   struct {
+	installMsg   struct{ err error }
+	uninstallMsg struct{ err error }
+	removedMsg   struct{ done []string }
+	loginMsg     struct {
 		res *configure.Result
 		err error
 	}
@@ -283,6 +295,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.scr = scrDetected
 		}
+		return m, nil
+	case uninstallMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.err = "Nothing was removed: " + strings.TrimSuffix(msg.err.Error(), ".") + "."
+			return m, nil
+		}
+		m.serviceInstalled = false
+		return m, m.removeRest([]string{"✓ stopped and uninstalled the service"})
+	case removedMsg:
+		m.busy = ""
+		m.rmDone = msg.done
+		m.scr = scrRemoved
 		return m, nil
 	case installMsg:
 		m.busy = ""
@@ -434,12 +459,134 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Exec(execFunc(m.be.Install), func(err error) tea.Msg { return installMsg{err} })
 		}
 		return m, nil
-	case scrDone:
+	case scrDone, scrRemoved:
 		if s == "enter" || s == "q" || s == "esc" {
 			return m, tea.Quit
 		}
+	case scrRemove:
+		return m.removeKey(k)
 	}
 	return m, nil
+}
+
+// createdLogins are the databases whose SQL login the setup created (the
+// ones "Remove the bridge" drops).
+func (m *Model) createdLogins() []configure.Summary {
+	var out []configure.Summary
+	for _, c := range m.be.Connections() {
+		if c.CreatedLogin && c.Auth == "sql" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// removeFields are the focusable fields on the remove screen: the admin
+// login and password when there are logins to drop, then the name.
+func (m *Model) removeFields() []*textinput.Model {
+	if len(m.createdLogins()) > 0 {
+		return []*textinput.Model{&m.rmAdminUser, &m.rmAdminPass, &m.rmName}
+	}
+	return []*textinput.Model{&m.rmName}
+}
+
+func (m *Model) toRemove() {
+	m.scr, m.err, m.notice = scrRemove, "", ""
+	m.rmName.SetValue("")
+	m.rmFocus = 0
+	m.focusRemove()
+}
+
+func (m *Model) focusRemove() {
+	fields := m.removeFields()
+	for i, f := range fields {
+		if i == m.rmFocus {
+			f.Focus()
+		} else {
+			f.Blur()
+		}
+	}
+}
+
+func (m *Model) removeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	fields := m.removeFields()
+	switch k.String() {
+	case "esc":
+		m.scr, m.err = scrHome, ""
+		return m, nil
+	case "tab", "down":
+		m.rmFocus = (m.rmFocus + 1) % len(fields)
+		m.focusRemove()
+		return m, nil
+	case "shift+tab", "up":
+		m.rmFocus = (m.rmFocus + len(fields) - 1) % len(fields)
+		m.focusRemove()
+		return m, nil
+	case "enter":
+		if m.rmFocus < len(fields)-1 {
+			m.rmFocus++
+			m.focusRemove()
+			return m, nil
+		}
+		name := m.bridgeName
+		if name == "" {
+			name = "this bridge"
+		}
+		if !strings.EqualFold(strings.TrimSpace(m.rmName.Value()), name) {
+			m.err = "Type the bridge's name, " + name + ", to continue."
+			return m, nil
+		}
+		if len(m.createdLogins()) > 0 && strings.TrimSpace(m.rmAdminUser.Value()) == "" {
+			m.err = "Enter the SQL Server administrator login, to drop the login the setup created."
+			return m, nil
+		}
+		m.err = ""
+		if m.serviceInstalled {
+			// The service first (its login is in use while it runs); the
+			// administrator prompt gets the terminal.
+			return m, tea.Exec(execFunc(m.be.UninstallService), func(err error) tea.Msg { return uninstallMsg{err} })
+		}
+		return m, m.removeRest(nil)
+	}
+	f := fields[m.rmFocus]
+	var cmd tea.Cmd
+	*f, cmd = f.Update(k)
+	m.err = ""
+	return m, cmd
+}
+
+// removeRest drops the logins the setup created, tells Ask Chief, and
+// deletes the bridge's settings here, after the service (done so far).
+func (m *Model) removeRest(done []string) tea.Cmd {
+	user, pass := strings.TrimSpace(m.rmAdminUser.Value()), m.rmAdminPass.Value()
+	logins := m.createdLogins()
+	conns := m.be.Connections()
+	m.busy = "Removing the bridge from this server…"
+	return func() tea.Msg {
+		for _, c := range logins {
+			if err := m.be.DropLogin(m.ctx, c.Name, user, pass); err != nil {
+				done = append(done, fmt.Sprintf("✗ couldn't drop the login %q on %s: %s (drop it yourself)", c.Login, c.Server, err))
+			} else {
+				done = append(done, fmt.Sprintf("✓ dropped the login %q on %s", c.Login, c.Server))
+			}
+		}
+		for _, c := range conns {
+			if !(c.CreatedLogin && c.Auth == "sql") {
+				done = append(done, fmt.Sprintf("· left the login %q on %s alone (not created by the setup)", c.Login, c.Server))
+			}
+		}
+		if err := m.be.SelfRevoke(m.ctx); err != nil {
+			done = append(done, "! couldn't reach Ask Chief ("+err.Error()+"): revoke it in Ask Chief, Connectors → Organization → Bridges")
+		} else {
+			done = append(done, "✓ Ask Chief revoked it")
+		}
+		if err := m.be.ForgetLocal(); err != nil {
+			done = append(done, "✗ couldn't delete its settings: "+err.Error())
+		} else {
+			done = append(done, "✓ deleted its settings from this server")
+		}
+		return removedMsg{done}
+	}
 }
 
 func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
@@ -475,6 +622,9 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 		m.server.SetValue("")
 		m.database.SetValue("")
 		m.toConnection()
+	case "r":
+		m.toRemove()
+		return m, nil
 	case "i":
 		if m.canInstallFromHome() {
 			m.err, m.notice = "", ""

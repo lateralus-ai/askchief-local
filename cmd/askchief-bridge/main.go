@@ -20,6 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -309,6 +310,7 @@ func configureCmd(args []string, log *slog.Logger) error {
 	}
 	opts.Service, opts.Elevation, live.InstallService = serviceChoice(*path)
 	opts.ServiceInstalled = install.System().Installed()
+	live.Uninstall = uninstallService
 	if opts.Service == "" {
 		opts.Finish = "The bridge starts now and keeps running here."
 	}
@@ -362,6 +364,30 @@ func serviceChoice(path string) (string, string, func() error) {
 		}
 		return nil
 	}
+}
+
+// uninstallService is "Remove the bridge"'s first step: the service stopped
+// and uninstalled with its files, as an administrator (in this process when
+// it already is one, else elevated: UAC or sudo). Its logins are dropped by
+// the screen afterwards.
+func uninstallService() error {
+	p := install.System()
+	if p.Elevated() {
+		if p.Installed() && p.Running() {
+			if err := p.Stop(); err != nil {
+				return fmt.Errorf("stopping the service: %w", err)
+			}
+		}
+		return install.Uninstall(p, false, io.Discard)
+	}
+	code, err := install.Elevate("uninstall")
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("the uninstall didn't finish (exit code %d)", code)
+	}
+	return nil
 }
 
 // loadConfig loads the configuration file, or starts a new one (fresh,

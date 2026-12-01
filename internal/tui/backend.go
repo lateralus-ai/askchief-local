@@ -7,6 +7,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/configure"
+	"github.com/lateralus-ai/askchief-local/internal/db"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
 	"github.com/lateralus-ai/askchief-local/internal/sqllocal"
 	"github.com/lateralus-ai/askchief-local/internal/status"
@@ -48,6 +50,19 @@ type Backend interface {
 	// Status is whether the running bridge is online with Ask Chief, and if
 	// not, why (from its status file).
 	Status() Status
+
+	// Removing the bridge from this server ("Remove the bridge"):
+	// UninstallService stops and uninstalls the service (as an
+	// administrator: UAC or sudo; declined, nothing is removed).
+	UninstallService() error
+	// DropLogin drops the SQL Server login (and its user) the setup created
+	// for a database, signing in as an administrator.
+	DropLogin(ctx context.Context, name, adminUser, adminPass string) error
+	// SelfRevoke tells Ask Chief to revoke this bridge.
+	SelfRevoke(ctx context.Context) error
+	// ForgetLocal deletes the bridge's settings from this server; the next
+	// run starts at the setup code.
+	ForgetLocal() error
 }
 
 // Status is the bridge's link to Ask Chief as Home shows it.
@@ -72,8 +87,56 @@ type Live struct {
 	// InstallService installs the bridge as a service from this setup's
 	// configuration (install.InstallElevated); nil: not offered here.
 	InstallService func() error
+	// Uninstall stops and uninstalls the service as an administrator; nil:
+	// no service here.
+	Uninstall func() error
 	// FindLocal finds this machine's SQL Server instances; nil: sqllocal.Here.
 	FindLocal func(ctx context.Context) []string
+}
+
+func (l *Live) UninstallService() error {
+	if l.Uninstall == nil {
+		return fmt.Errorf("no service to uninstall here")
+	}
+	return l.Uninstall()
+}
+
+func (l *Live) DropLogin(ctx context.Context, name, adminUser, adminPass string) error {
+	for _, c := range l.Cfg.Connections {
+		if c.Name != name {
+			continue
+		}
+		admin := c
+		admin.Auth = "sql"
+		a, err := db.OpenAdmin(ctx, admin, adminUser, adminPass)
+		if err != nil {
+			return fmt.Errorf("signing in as an administrator: %w", err)
+		}
+		defer a.Close()
+		_, err = a.DropLogin(ctx, c.User)
+		return err
+	}
+	return fmt.Errorf("no database %q", name)
+}
+
+func (l *Live) SelfRevoke(ctx context.Context) error {
+	if l.Cfg.BridgeToken == "" {
+		return nil
+	}
+	return relay.SelfRevoke(ctx, l.Cfg.RelayURL, l.Version, l.Cfg.BridgeToken)
+}
+
+func (l *Live) ForgetLocal() error {
+	l.Cfg.BridgeID, l.Cfg.BridgeToken, l.Cfg.EnrollmentToken = "", "", ""
+	l.Cfg.BridgeName, l.Cfg.OrgName = "", ""
+	l.Cfg.Connections = nil
+	var first error
+	for _, p := range []string{l.Path, status.PathFor(l.Path), filepath.Join(filepath.Dir(l.Path), "install-result.json")} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 func (l *Live) Status() Status {

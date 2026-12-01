@@ -28,7 +28,37 @@ type fake struct {
 	noInstall  bool
 	local      []string
 	status     Status
+	// removal
+	noUninstall     bool
+	uninstalled     bool
+	dropped         []string
+	dropErr         error
+	revokeErr       error
+	revoked, forgot bool
 }
+
+func (f *fake) UninstallService() error {
+	if f.noUninstall {
+		return errors.New("the administrator prompt was declined")
+	}
+	f.uninstalled = true
+	return nil
+}
+func (f *fake) DropLogin(_ context.Context, name, user, pass string) error {
+	if f.dropErr != nil {
+		return f.dropErr
+	}
+	f.dropped = append(f.dropped, name+":"+user+":"+pass)
+	return nil
+}
+func (f *fake) SelfRevoke(context.Context) error {
+	if f.revokeErr != nil {
+		return f.revokeErr
+	}
+	f.revoked = true
+	return nil
+}
+func (f *fake) ForgetLocal() error { f.forgot = true; return nil }
 
 func (f *fake) LocalServers(context.Context) []string { return f.local }
 func (f *fake) Status() Status                        { return f.status }
@@ -582,5 +612,69 @@ func TestHomeFinishesAnInterruptedInstall(t *testing.T) {
 	see(t, m, "✓ Installed as a Windows service", "installed (Windows service)")
 	if !m.serviceInstalled || m.scr != scrHome {
 		t.Fatalf("installed %v screen %v", m.serviceInstalled, m.scr)
+	}
+}
+
+func removable() *fake {
+	return &fake{conns: []configure.Summary{
+		{Name: "BDEMO", Server: `localhost\SQLEXPRESS`, Database: "BDEMO", Auth: "sql", Login: "askchief", CreatedLogin: true, Objects: 68},
+		{Name: "OTHER", Server: "DB-02", Database: "OTHER", Auth: "sql", Login: "dba_made", Objects: 3},
+	}}
+}
+
+func TestRemoveTheBridgeFromThisServer(t *testing.T) {
+	f := removable()
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service", ServiceInstalled: true})
+	see(t, m, "r remove the bridge")
+	press(t, m, "r")
+	see(t, m, "Remove the bridge from this server", "stop and uninstall the service", "Windows asks for administrator permission",
+		`drop the SQL login "askchief" it created on localhost\SQLEXPRESS`, `the login "dba_made" on DB-02 is left alone`,
+		"delete its settings from this server", "tell Ask Chief to revoke it", "type the bridge's name (GCP Test)")
+	press(t, m, "tab", "tab", "wrong", "enter")
+	see(t, m, "Type the bridge's name, GCP Test")
+	m.rmName.SetValue("")
+	m.rmFocus = 0
+	m.focusRemove()
+	press(t, m, "sa", "tab", "pw", "tab", "gcp test")
+	// Enter hands the terminal to the elevated uninstall (tea.Exec); the
+	// program then delivers its result, as here.
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd == nil {
+		t.Fatal("no uninstall started")
+	}
+	run(m, uninstallMsg{f.UninstallService()})
+	see(t, m, "Removed", "✓ stopped and uninstalled the service", `✓ dropped the login "askchief"`, `left the login "dba_made"`,
+		"✓ Ask Chief revoked it", "✓ deleted its settings", "starts fresh with a setup code")
+	if len(f.dropped) != 1 || f.dropped[0] != "BDEMO:sa:pw" || !f.revoked || !f.forgot {
+		t.Fatalf("dropped %v revoked %v forgot %v", f.dropped, f.revoked, f.forgot)
+	}
+}
+
+func TestRemoveStopsWhenTheAdministratorPromptIsDeclined(t *testing.T) {
+	f := removable()
+	f.noUninstall = true
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service", ServiceInstalled: true})
+	press(t, m, "r", "sa", "tab", "pw", "tab", "GCP Test")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	run(m, uninstallMsg{f.UninstallService()})
+	see(t, m, "Nothing was removed: the administrator prompt was declined")
+	if m.scr != scrRemove || len(f.dropped) != 0 || f.revoked || f.forgot {
+		t.Fatalf("screen %v dropped %v revoked %v forgot %v", m.scr, f.dropped, f.revoked, f.forgot)
+	}
+}
+
+// Never installed (setup only), and Ask Chief out of reach: removed here,
+// and told to revoke it in Ask Chief.
+func TestRemoveANeverInstalledBridgeOffline(t *testing.T) {
+	f := &fake{revokeErr: errors.New("no such host")}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service"})
+	press(t, m, "r")
+	see(t, m, "delete its settings", "tell Ask Chief to revoke it")
+	if strings.Contains(m.View(), "uninstall the service") || strings.Contains(m.View(), "Admin login") {
+		t.Fatal("nothing installed and no login: no service or admin login")
+	}
+	press(t, m, "GCP Test", "enter")
+	see(t, m, "couldn't reach Ask Chief (no such host): revoke it in Ask Chief", "✓ deleted its settings")
+	if f.uninstalled || !f.forgot {
+		t.Fatalf("uninstalled %v forgot %v", f.uninstalled, f.forgot)
 	}
 }
