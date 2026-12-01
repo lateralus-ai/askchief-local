@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
+	"github.com/lateralus-ai/askchief-local/internal/sqllocal"
 )
 
 type screen int
@@ -41,6 +43,10 @@ const (
 )
 
 const otherModule = "other"
+
+// connectionTypes are the kinds of connection a bridge can make. With one,
+// the "What should it connect to?" screen is skipped.
+var connectionTypes = []string{"mssql"}
 
 // Options configure a run of the app.
 type Options struct {
@@ -90,6 +96,14 @@ type Model struct {
 	server, database textinput.Model
 	serverFocus      int
 	trustCert        bool
+	// trustTouched: the certificate box was ticked or unticked by hand, so it
+	// no longer follows whether the server is on this machine.
+	trustTouched bool
+	// candidates: SQL Server instances found on this machine; candIdx the
+	// one in the server field (len(candidates): "Other…", typed by hand).
+	candidates []string
+	candIdx    int
+	hostname   string
 
 	signinOpts           []string
 	signinOpt            int
@@ -129,7 +143,8 @@ type Model struct {
 // New builds the app's first screen: the setup code on a fresh install,
 // Home once the bridge is enrolled.
 func New(ctx context.Context, o Options) *Model {
-	m := &Model{be: o.Backend, ctx: ctx, windows: o.Windows, enrolled: o.Enrolled,
+	host, _ := os.Hostname()
+	m := &Model{be: o.Backend, ctx: ctx, windows: o.Windows, enrolled: o.Enrolled, hostname: host,
 		bridgeName: o.BridgeName, orgName: o.OrgName, finish: o.Finish,
 		service: o.Service, elevation: o.Elevation, serviceInstalled: o.ServiceInstalled}
 	m.code = input("ACB-XXXX-XXXX-XXXX-XXXX-XXXX", false)
@@ -271,6 +286,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case installMsg:
 		m.busy = ""
+		if m.scr == scrHome {
+			// Installed from Home (a setup closed before its install step).
+			if msg.err != nil {
+				m.err = "Not installed: " + strings.TrimSuffix(msg.err.Error(), ".") + "."
+			} else {
+				m.serviceInstalled, m.installed = true, true
+				m.notice = "✓ Installed as a " + m.service + "; the bridge runs now and starts with the server."
+			}
+			return m, nil
+		}
 		if msg.err != nil {
 			m.err = "Not installed: " + strings.TrimSuffix(msg.err.Error(), ".") + "."
 			if m.deferLogin() {
@@ -331,7 +356,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case scrCode:
 		if m.enrolled {
 			if s == "enter" {
-				m.scr = scrType
+				m.toConnection()
 			}
 			return m, nil
 		}
@@ -347,10 +372,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case scrType:
 		switch s {
 		case "enter":
-			m.scr, m.err = scrServer, ""
-			m.serverFocus = 0
-			m.server.Focus()
-			m.database.Blur()
+			m.toServer()
 		case "esc":
 			if m.laterRun {
 				m.scr = scrHome
@@ -422,7 +444,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 	conns := m.be.Connections()
-	n := len(conns) + 1 // + "Add a connection"
+	n := len(conns) + 1 // + "Add a database"
 	switch s {
 	case "up", "k":
 		if m.homeCursor > 0 {
@@ -452,11 +474,22 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 		m.changing = false
 		m.server.SetValue("")
 		m.database.SetValue("")
-		m.scr = scrType
+		m.toConnection()
+	case "i":
+		if m.canInstallFromHome() {
+			m.err, m.notice = "", ""
+			return m, tea.Exec(execFunc(m.be.Install), func(err error) tea.Msg { return installMsg{err} })
+		}
 	case "q", "esc":
 		return m, tea.Quit
 	}
 	return m, nil
+}
+
+// canInstallFromHome: a service is offered here, isn't installed yet, and
+// there is something for it to run (a database set up).
+func (m *Model) canInstallFromHome() bool {
+	return m.service != "" && !m.serviceInstalled && len(m.be.Connections()) > 0
 }
 
 func (m *Model) optIndex(opt string) int {
@@ -471,8 +504,32 @@ func (m *Model) optIndex(opt string) int {
 func (m *Model) serverKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "esc":
-		m.scr = scrType
+		switch {
+		case len(connectionTypes) > 1:
+			m.scr = scrType
+		case m.laterRun:
+			m.scr = scrHome
+		default:
+			m.scr = scrCode
+		}
 		return m, nil
+	case "left", "right":
+		if m.serverFocus == 0 && len(m.candidates) > 0 {
+			n := len(m.candidates) + 1
+			if k.String() == "right" {
+				m.candIdx = (m.candIdx + 1) % n
+			} else {
+				m.candIdx = (m.candIdx + n - 1) % n
+			}
+			if m.candIdx < len(m.candidates) {
+				m.server.SetValue(m.candidates[m.candIdx])
+			} else {
+				m.server.SetValue("")
+			}
+			m.server.CursorEnd()
+			m.autoTrust()
+			return m, nil
+		}
 	case "tab", "down":
 		m.serverFocus = (m.serverFocus + 1) % 3
 		m.focusServer()
@@ -484,6 +541,7 @@ func (m *Model) serverKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case " ":
 		if m.serverFocus == 2 {
 			m.trustCert = !m.trustCert
+			m.trustTouched = true
 			return m, nil
 		}
 	case "enter":
@@ -504,11 +562,61 @@ func (m *Model) serverKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.serverFocus {
 	case 0:
 		m.server, cmd = m.server.Update(k)
+		m.candIdx = len(m.candidates)
+		for i, c := range m.candidates {
+			if strings.EqualFold(c, strings.TrimSpace(m.server.Value())) {
+				m.candIdx = i
+			}
+		}
+		m.autoTrust()
 	case 1:
 		m.database, cmd = m.database.Update(k)
 	}
 	m.err = ""
 	return m, cmd
+}
+
+// toConnection starts a new connection: its type when there's a choice,
+// else straight to its database server.
+func (m *Model) toConnection() {
+	if len(connectionTypes) > 1 {
+		m.scr, m.err = scrType, ""
+		return
+	}
+	m.toServer()
+}
+
+// toServer opens the database server screen, suggesting a SQL Server found
+// on this machine when the server is still blank.
+func (m *Model) toServer() {
+	m.scr, m.err = scrServer, ""
+	m.serverFocus = 0
+	m.server.Focus()
+	m.database.Blur()
+	if strings.TrimSpace(m.server.Value()) == "" {
+		m.candidates = m.be.LocalServers(m.ctx)
+		m.candIdx = len(m.candidates)
+		if len(m.candidates) > 0 {
+			m.candIdx = 0
+			m.server.SetValue(m.candidates[0])
+			m.server.CursorEnd()
+		}
+	}
+	m.autoTrust()
+}
+
+// autoTrust ticks "Trust the server's certificate" for a server on this
+// machine (SQL Server's own self-signed certificate is normal there) and
+// unticks it for another, until it's changed by hand.
+func (m *Model) autoTrust() {
+	if m.trustTouched {
+		return
+	}
+	m.trustCert = m.serverIsLocal()
+}
+
+func (m *Model) serverIsLocal() bool {
+	return sqllocal.IsLocal(m.server.Value(), m.hostname)
 }
 
 func (m *Model) focusServer() {
