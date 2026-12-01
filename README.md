@@ -91,113 +91,75 @@ While running, the bridge re-checks its login's actual permissions every day
 and reports any difference (a role added, an extra grant) to Ask Chief. For a
 login the screen created, it changes the password itself every 30 days.
 
-## Running it
+## Installing
 
-Configuration (see [`examples/config.json`](examples/config.json)):
+There is no installer script: the program installs itself. Create the bridge
+on Ask Chief's Connectors page first; it shows a one-time **setup code**.
+Download the release for your server from this repository's
+[releases](https://github.com/lateralus-ai/askchief-local/releases) and check
+it (see [Verifying what you install](#verifying-what-you-install)) before
+running it.
 
-| Field | Meaning |
-|---|---|
-| `relay_url` | `https://relay.askchief.ai` |
-| `enrollment_token` | The one-time token from your download. On first connection the bridge exchanges it for a permanent bridge token and removes it from the file. |
-| `connections` | Written by the configuration screen: each local database's `name`, `type` (`mssql`), `server`, `port`, `database`, `auth` (`sql` or `windows`), `user`, its password (protected with DPAPI on Windows), `encrypt`, `trust_server_certificate`, and the `selection` you approved. |
+1. **Run it, as yourself** (no administrator needed): the setup asks for the
+   setup code, then for your database and what Ask Chief may read. It keeps
+   what you chose in your own profile (Windows: `%LOCALAPPDATA%\AskChief\Bridge`,
+   the database password encrypted with DPAPI for you; Linux:
+   `~/.config/askchief-bridge`, readable by you only).
+2. **Install it as a service** when the setup offers it. Only this step needs
+   an administrator: on Windows a UAC prompt, on Linux `sudo` in the same
+   terminal. It copies the program to its place, moves your configuration to
+   the service's protected folder (deleting your copy), registers and starts
+   the service and waits until it is connected. Declined? Run it in a window
+   instead (`askchief-bridge run`), or install later (`askchief-bridge install`).
 
-The bridge rewrites the file (readable by its owner only) when it enrolls or
-when its token is rotated, so the file must be writable by the bridge.
+| | Windows | Linux |
+|---|---|---|
+| Program | `C:\Program Files\AskChief\Bridge\askchief-bridge.exe` | `/usr/local/bin/askchief-bridge` |
+| Service | **askchief-bridge**: automatic (delayed) start, restarted on failure | systemd `askchief-bridge.service`, restarted on failure, system read-only but its folder |
+| Runs as | its virtual account **`NT SERVICE\askchief-bridge`**, never LocalSystem | the system user **`askchief-bridge`** (no home, no login shell) |
+| Configuration | `C:\ProgramData\AskChief\Bridge`: SYSTEM, Administrators and the service's account only; passwords encrypted with DPAPI for the machine | `/etc/askchief-bridge` (0700, the service's user) |
+| Logs | `bridge.log` beside the configuration, and the Event Log (source `askchief-bridge`) | `journalctl -u askchief-bridge` |
 
-### Installing with Docker (Linux)
+With **Windows authentication** the setup grants the tables to the login
+`NT SERVICE\askchief-bridge` (the service's own account; create the service
+first, or install and then add the connection). The SQL Server must accept TCP
+connections; a named instance is written `SERVER\INSTANCE`.
 
-Ask Chief's Connectors page gives you a folder for your bridge: its
-`config/config.json` (the relay's address and a one-time token), the
-[`docker-compose.yml`](deploy/docker/docker-compose.yml) and
-[`install.sh`](deploy/docker/install.sh) from this repository. On a server
-that can reach your database:
+Other commands:
 
-```sh
-./install.sh
-```
+- `askchief-bridge install`: repair or update the service (keeps its
+  configuration); run the new version's binary to update.
+- `askchief-bridge configure -config <the service's configuration>` as an
+  administrator, then `askchief-bridge install`: change what Ask Chief may read.
+- `askchief-bridge uninstall [--keep-config] [--database]` as an administrator:
+  removes the service, its program, files and account; `--database` first drops
+  the SQL Server login and user the setup created (signing in with Windows
+  authentication, or the login in `ASKCHIEF_ADMIN_USER` /
+  `ASKCHIEF_ADMIN_PASSWORD`, asked for when not set).
+- `askchief-bridge run`: run in the foreground, without installing (testing).
+- `askchief-bridge status`: is the installed bridge connected?
 
-It checks Docker, gives `./config` to the bridge's own unprivileged user
-(65532), downloads the bridge's signed release image (named by its digest in
-`docker-compose.yml`), then opens the **configuration screen**:
-served on the server's `127.0.0.1` only, at an address with a one-time token
-that it prints. There you add your database, choose what Ask Chief may read and
-apply it. It then starts the bridge and waits until it is connected
-(`askchief-bridge status`).
+### With Docker
 
-- **A server without a desktop:** forward the port from your computer and open
-  the printed address there: `ssh -L 8765:127.0.0.1:8765 you@server`
-  (`ASKCHIEF_CONFIGURE_PORT` changes the port).
-- **Unattended:** `./install.sh --selection selection.json` applies a selection
-  file instead of the screen (administrator passwords come from environment
-  variables the file names; see `askchief-bridge configure -h`).
-- **Changing what Ask Chief may read later:** run `./install.sh` again (the
-  screen shows your saved choices), or `docker compose run --rm --service-ports
-  configure`.
-- **A database on the same server:** use `host.docker.internal` as its address.
-
-Is it connected?
-
-```sh
-docker compose exec askchief-bridge /askchief-bridge status --config /config/config.json
-```
-
-### Installing on Windows
-
-For a Windows server, usually the one running SQL Server: create the bridge
-on Ask Chief's Connectors page (it shows a one-time setup code), download
-`install.ps1` from this repository's latest release and, in an elevated
-PowerShell, run:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-It:
-
-1. downloads the bridge's release for this machine (x64 or ARM64) and checks
-   its SHA-256 against the value pinned in the script;
-2. installs it in `C:\Program Files\AskChief\Bridge` and registers the
-   Windows service **askchief-bridge**: automatic (delayed) start, restarted
-   on failure, running as its own virtual account
-   **`NT SERVICE\askchief-bridge`**, never LocalSystem;
-3. keeps its configuration in `C:\ProgramData\AskChief\Bridge`, readable only
-   by SYSTEM, Administrators and that account; a SQL login's password in it is
-   encrypted with Windows DPAPI;
-4. runs the configuration: it asks for the setup code (or `-Code`), then
-   shows the screen. With **Windows authentication**, the login
-   it grants the tables to is `NT SERVICE\askchief-bridge` (created from the
-   service's account); with a SQL login, as on Linux;
-5. starts the service and waits until it is connected.
-
-Running it again keeps the configuration and repairs or updates the rest
-(`-SkipConfigure` skips the screen; `-Selection FILE` applies a selection file
-instead). Logs: `C:\ProgramData\AskChief\Bridge\bridge.log` and the Windows
-Event Log (source `askchief-bridge`). The server must accept TCP connections
-(SQL Server Configuration Manager → protocols → TCP/IP); a named instance is
-written `SERVER\INSTANCE`.
-
-To remove it: `.\uninstall.ps1` (add `-RemoveData` to delete the
-configuration too), then drop the SQL Server login and revoke the bridge on
-the Connectors page.
-
-Not yet: the program is not Authenticode-signed, so Windows may warn when it
-is run by hand; check its SHA-256 and provenance as below.
-
-### Without Docker
-
-Build it yourself (Go 1.25), then run the screen and the service:
+The same program in the release image, its configuration in a volume. The
+setup (it asks for the setup code; the screen is published on this server's
+`127.0.0.1` only), then the bridge:
 
 ```sh
-CGO_ENABLED=0 go build -trimpath -o askchief-bridge ./cmd/askchief-bridge
-./askchief-bridge configure --config /etc/askchief-bridge/config.json
-./askchief-bridge --config /etc/askchief-bridge/config.json
+docker run --rm -it -v askchief-bridge:/config -p 127.0.0.1:8765:8765 \
+  ghcr.io/lateralus-ai/askchief-local:<version> \
+  configure -config /config/config.json -in-container -listen 0.0.0.0 -port 8765
+docker run -d --name askchief-bridge --restart always -v askchief-bridge:/config \
+  ghcr.io/lateralus-ai/askchief-local:<version>
 ```
+
+A database on the same server is `host.docker.internal` (add
+`--add-host host.docker.internal:host-gateway`).
 
 ## Revoking
 
 From Ask Chief's Connectors page you can rotate the bridge's token or revoke
 the bridge; a revoked bridge is disconnected at once and cannot reconnect.
-Uninstalling is stopping the program and dropping its database login.
 
 ## Verifying what you install
 
@@ -205,7 +167,7 @@ Releases are built only by this repository's
 [release workflow](.github/workflows/release.yml), from a tag, on GitHub's
 runners. Every release has:
 
-- binaries for Linux (amd64, arm64) and Windows (amd64), with `SHA256SUMS`;
+- binaries for Linux (amd64, arm64) and Windows (amd64, arm64), with `SHA256SUMS`;
 - a multi-architecture image, `ghcr.io/lateralus-ai/askchief-local`;
 - **build provenance attestations** for each binary and the image (which
   commit, which workflow run built it);
@@ -226,9 +188,16 @@ cosign verify ghcr.io/lateralus-ai/askchief-local:v0.1.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Windows Authenticode signing is not in place yet. The installer runs exactly
-the image digest named in `docker-compose.yml`; verify that digest as above
-before installing.
+On Windows, in PowerShell:
+
+```powershell
+gh attestation verify .\askchief-bridge-windows-amd64.exe --repo lateralus-ai/askchief-local
+(Get-FileHash .\askchief-bridge-windows-amd64.exe -Algorithm SHA256).Hash   # compare with SHA256SUMS
+```
+
+The Windows program is not Authenticode-signed yet, so SmartScreen may say
+"Windows protected your PC" the first time: after checking it as above,
+choose **More info → Run anyway**.
 
 ## Security
 

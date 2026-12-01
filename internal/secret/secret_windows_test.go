@@ -5,6 +5,12 @@ package secret
 import "testing"
 
 func TestDPAPIRoundTrip(t *testing.T) {
+	roundTrip(t) // user scope, as the setup
+	UseMachineScope()
+	roundTrip(t) // machine scope, as the service
+}
+
+func roundTrip(t *testing.T) {
 	if !Available() {
 		t.Fatal("DPAPI should be available on Windows")
 	}

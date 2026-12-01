@@ -12,12 +12,16 @@ import (
 // Available reports whether passwords can be protected on this system.
 func Available() bool { return true }
 
-// Protect encrypts p with DPAPI in machine scope (readable by services on
-// this machine only), as base64.
+// Protect encrypts p with DPAPI, as base64: for the user running this
+// process, or for this machine after UseMachineScope.
 func Protect(p string) (string, error) {
 	in := []byte(p)
+	flags := uint32(windows.CRYPTPROTECT_UI_FORBIDDEN)
+	if MachineScope() {
+		flags |= windows.CRYPTPROTECT_LOCAL_MACHINE
+	}
 	var out windows.DataBlob
-	if err := windows.CryptProtectData(blob(in), nil, nil, 0, nil, windows.CRYPTPROTECT_LOCAL_MACHINE|windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
+	if err := windows.CryptProtectData(blob(in), nil, nil, 0, nil, flags, &out); err != nil {
 		return "", err
 	}
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))

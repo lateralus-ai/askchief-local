@@ -1,11 +1,17 @@
 // Command askchief-bridge connects local databases to Ask Chief through one
 // outbound connection to Ask Chief's relay. See README.md.
 //
-//	askchief-bridge [-config FILE]              run the bridge (the service)
-//	askchief-bridge configure [-config FILE] …  the configuration screen
-//	askchief-bridge status [-config FILE]       is the running bridge connected? (exit 0 if so)
-//	askchief-bridge service install|uninstall|start|stop [-config FILE]
-//	                                            the Windows service (Windows only)
+//	askchief-bridge                       the setup (as the user, no administrator), then
+//	                                      "install as a service?" (elevates for that step only)
+//	askchief-bridge configure [-config FILE] [-code CODE] …
+//	                                      the setup alone (the configuration screen)
+//	askchief-bridge install [--from-setup FILE]
+//	                                      install, repair or update the service (administrator)
+//	askchief-bridge uninstall [--keep-config] [--database]
+//	                                      remove the service and its files (administrator)
+//	askchief-bridge run [-config FILE]    run in the foreground, without installing
+//	askchief-bridge status [-config FILE] is the running bridge connected? (exit 0 if so)
+//	askchief-bridge version
 package main
 
 import (
@@ -19,7 +25,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -29,8 +34,10 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/db"
+	"github.com/lateralus-ai/askchief-local/internal/install"
 	"github.com/lateralus-ai/askchief-local/internal/mcp"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
+	"github.com/lateralus-ai/askchief-local/internal/secret"
 	"github.com/lateralus-ai/askchief-local/internal/status"
 	"github.com/lateralus-ai/askchief-local/internal/winsvc"
 )
@@ -38,18 +45,26 @@ import (
 // version is set at build time (-ldflags "-X main.version=…").
 var version = "dev"
 
-func defaultConfigPath() string {
-	if runtime.GOOS == "windows" {
-		return `C:\ProgramData\AskChief\Bridge\config.json`
+// serviceConfigPath is the installed service's configuration.
+func serviceConfigPath() string { return install.System().ConfigPath() }
+
+// localConfigPath is the configuration `status` reads by default: the
+// installed service's when there is one, else the setup's.
+func localConfigPath() string {
+	if p := serviceConfigPath(); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
 	}
-	return "/etc/askchief-bridge/config.json"
+	return install.UserConfigPath()
 }
 
 func main() {
 	if winsvc.IsService() {
 		// Started by the Windows service manager: its command line names
 		// the configuration file; logs go to the Event Log and a file.
-		path := defaultConfigPath()
+		secret.UseMachineScope()
+		path := serviceConfigPath()
 		if len(os.Args) > 2 && os.Args[1] == "-config" {
 			path = os.Args[2]
 		}
@@ -62,74 +77,199 @@ func main() {
 		return
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-	if len(os.Args) > 1 && os.Args[1] == "service" {
-		if err := serviceCmd(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "service:", err)
-			os.Exit(1)
-		}
-		return
+	cmd, args := "", []string(nil)
+	if len(os.Args) > 1 {
+		cmd, args = os.Args[1], os.Args[2:]
 	}
-	if len(os.Args) > 1 && os.Args[1] == "configure" {
-		if err := configureCmd(os.Args[2:], log); err != nil {
-			fmt.Fprintln(os.Stderr, "configure:", err)
-			os.Exit(1)
-		}
-		return
+	if strings.HasPrefix(cmd, "-") {
+		// Flags alone: run (as v0.1's containers do: --config FILE).
+		cmd, args = "run", os.Args[1:]
 	}
-	if len(os.Args) > 1 && os.Args[1] == "status" {
-		os.Exit(statusCmd(os.Args[2:]))
-	}
-	path := flag.String("config", defaultConfigPath(), "path to the configuration file")
-	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Parse()
-	if *showVersion {
+	var err error
+	switch cmd {
+	case "":
+		err = setupCmd(log)
+	case "run":
+		err = runCmd(args, log)
+	case "configure":
+		err = configureCmd(args, log)
+	case "install":
+		err = installCmd(args)
+	case "uninstall":
+		err = uninstallCmd(args)
+	case "status":
+		os.Exit(statusCmd(args))
+	case "version", "--version":
 		fmt.Println(version)
-		return
+	case "help", "-h", "--help":
+		fmt.Println(usage)
+	default:
+		err = fmt.Errorf("unknown command %q\n\n%s", cmd, usage)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, *path, log); err != nil {
-		log.Error("stopped", "err", err)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
-// serviceCmd installs, removes, starts or stops the Windows service.
-func serviceCmd(args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: askchief-bridge service install|uninstall|start|stop [-config FILE]")
+const usage = `askchief-bridge: connects this server's chosen databases to Ask Chief.
+
+  askchief-bridge                 set up (as you, no administrator needed), then install as a service
+  askchief-bridge configure       change what Ask Chief may read
+  askchief-bridge install         install, repair or update the service (administrator)
+  askchief-bridge uninstall [--keep-config] [--database]
+                                  remove the service and its files (administrator); --database
+                                  also drops the SQL Server login the setup created
+  askchief-bridge run             run in this window, without installing
+  askchief-bridge status          is the installed bridge connected?
+  askchief-bridge version
+
+Source and how to verify this program: https://github.com/lateralus-ai/askchief-local`
+
+// setupCmd is what running the program with no arguments does: with the
+// service installed, change its configuration (administrator: its folder is
+// protected); otherwise the setup as the user, then the offer to install it
+// as a service. (A terminal screen replaces the console prompts here.)
+func setupCmd(log *slog.Logger) error {
+	p := install.System()
+	if p.Installed() {
+		fmt.Println("The bridge is installed as a service. To change what Ask Chief may read, run as an administrator:")
+		fmt.Println("  askchief-bridge configure -config " + p.ConfigPath())
+		fmt.Println("then restart the service; to update the program, run: askchief-bridge install")
+		return nil
 	}
-	fs := flag.NewFlagSet("service", flag.ExitOnError)
-	path := fs.String("config", defaultConfigPath(), "path to the configuration file")
-	fs.Parse(args[1:]) //nolint:errcheck
-	switch args[0] {
-	case "install":
-		exe, err := os.Executable()
+	path := install.UserConfigPath()
+	if err := configureCmd([]string{"-config", path}, log); err != nil {
+		return err
+	}
+	fmt.Print("Install it as a service (starts with the server; asks for an administrator)? [Y/n] ")
+	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	if a := strings.ToLower(strings.TrimSpace(answer)); a == "n" || a == "no" {
+		fmt.Println("Not installed. Run it in a window with: askchief-bridge run   (or install later: askchief-bridge install --from-setup " + path + ")")
+		return nil
+	}
+	r, err := install.InstallElevated(path)
+	if errors.Is(err, install.ErrDeclined) {
+		fmt.Println("Not installed (the administrator prompt was declined). Run it in this window with: askchief-bridge run")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !r.OK {
+		return errors.New(r.Error)
+	}
+	fmt.Println("✓ Installed and running.")
+	return nil
+}
+
+// runCmd runs the bridge in the foreground (no service, no administrator).
+func runCmd(args []string, log *slog.Logger) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	path := fs.String("config", install.UserConfigPath(), "path to the configuration file")
+	fs.Parse(args) //nolint:errcheck
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *path == serviceConfigPath() {
+		secret.UseMachineScope() // the installed service's configuration (Linux: the unit runs this)
+	}
+	return run(ctx, *path, log)
+}
+
+// installCmd installs, repairs or updates the service. It needs an
+// administrator; the setup launches it elevated (install.InstallElevated).
+func installCmd(args []string) error {
+	fs := flag.NewFlagSet("install", flag.ExitOnError)
+	from := fs.String("from-setup", "", "the setup's configuration to move in (default: the setup's, if any)")
+	fs.Parse(args) //nolint:errcheck
+	p := install.System()
+	if *from == "" {
+		if _, err := os.Stat(install.UserConfigPath()); err == nil && !p.Installed() {
+			*from = install.UserConfigPath()
+		}
+	}
+	err := install.Install(context.Background(), p, install.Options{FromSetup: *from}, os.Stdout)
+	pauseIfOwnWindow()
+	return err
+}
+
+// uninstallCmd removes the service, its files and its account; with
+// --database first the SQL Server logins the setup created.
+func uninstallCmd(args []string) error {
+	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
+	keep := fs.Bool("keep-config", false, "keep the configuration")
+	dropDB := fs.Bool("database", false, "also drop the SQL Server login and user the setup created")
+	fs.Parse(args) //nolint:errcheck
+	p := install.System()
+	if !p.Elevated() {
+		return errors.New("uninstalling needs an administrator: run it from an administrator's terminal (Windows) or with sudo (Linux)")
+	}
+	if *dropDB {
+		if err := dropLogins(p.ConfigPath()); err != nil {
+			return err
+		}
+	}
+	return install.Uninstall(p, *keep, os.Stdout)
+}
+
+// dropLogins drops, for each connection, the login the setup created (or
+// the Windows service account's login), signing in as an administrator: with
+// Windows authentication as this user, else with the login named by
+// ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD (asked for when not set).
+func dropLogins(path string) error {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return fmt.Errorf("reading the configuration (to find its logins): %w", err)
+	}
+	ctx := context.Background()
+	in := bufio.NewReader(os.Stdin)
+	for _, c := range cfg.Connections {
+		if c.Auth != "windows" && !c.CreatedLogin {
+			fmt.Printf("%s: the login %s was not created by the setup; left alone.\n", c.Name, c.User)
+			continue
+		}
+		admin := c
+		user, pw := "", ""
+		if os.Getenv("ASKCHIEF_ADMIN_USER") != "" || c.Auth != "windows" {
+			admin.Auth = "sql"
+			user, pw = os.Getenv("ASKCHIEF_ADMIN_USER"), os.Getenv("ASKCHIEF_ADMIN_PASSWORD")
+			if user == "" {
+				fmt.Printf("%s: SQL Server administrator login: ", c.Name)
+				line, _ := in.ReadString('\n')
+				user = strings.TrimSpace(line)
+				fmt.Print("Password (shown as you type; or set ASKCHIEF_ADMIN_PASSWORD): ")
+				line, _ = in.ReadString('\n')
+				pw = strings.TrimRight(line, "\r\n")
+			}
+		} else {
+			admin.Auth = "windows"
+		}
+		a, err := db.OpenAdmin(ctx, admin, user, pw)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: signing in as an administrator: %w", c.Name, err)
 		}
-		if err := winsvc.Install(exe, *path); err != nil {
-			return err
+		done, err := a.DropLogin(ctx, c.User)
+		a.Close()
+		if err != nil {
+			return fmt.Errorf("%s: %w", c.Name, err)
 		}
-		fmt.Println("Installed the service", winsvc.Name, "(runs as "+winsvc.Account+").")
-	case "uninstall":
-		if err := winsvc.Uninstall(); err != nil {
-			return err
-		}
-		fmt.Println("Removed the service", winsvc.Name+".")
-	case "start":
-		return winsvc.Start()
-	case "stop":
-		return winsvc.Stop()
-	default:
-		return fmt.Errorf("unknown service command %q", args[0])
+		fmt.Printf("%s: dropped %s\n", c.Name, strings.Join(done, ", "))
 	}
 	return nil
 }
 
+// pauseIfOwnWindow keeps an elevated window open until Enter, so its output
+// can be read (Windows' UAC relaunch opens a window of its own).
+func pauseIfOwnWindow() {
+	if install.OwnWindow() {
+		fmt.Print("\nPress Enter to close this window.")
+		bufio.NewReader(os.Stdin).ReadString('\n') //nolint:errcheck
+	}
+}
+
 func configureCmd(args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("configure", flag.ExitOnError)
-	path := fs.String("config", defaultConfigPath(), "path to the configuration file")
+	path := fs.String("config", install.UserConfigPath(), "path to the configuration file")
 	selection := fs.String("selection", "", "apply a selection file instead of opening the screen")
 	catalogFile := fs.String("catalog", "", "a signed catalog file to use instead of fetching it from the relay")
 	port := fs.Int("port", 0, "local port for the screen (default: a random free port)")
@@ -146,6 +286,11 @@ func configureCmd(args []string, log *slog.Logger) error {
 		if *port == 0 {
 			return errors.New("-listen in a container needs a fixed -port (the one published on the host)")
 		}
+	}
+	if *path == serviceConfigPath() {
+		// The installed service's configuration (an administrator changing
+		// it): passwords protected for the service, not this user.
+		secret.UseMachineScope()
 	}
 	cfg, err := setupConfig(*path, *code, *relayURL, os.Stdin, os.Stdout)
 	if err != nil {
@@ -372,7 +517,7 @@ func (f *fileCredentials) Rotated(token string) error {
 // exit code: 0 connected, 1 not.
 func statusCmd(args []string) int {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	path := fs.String("config", defaultConfigPath(), "path to the configuration file")
+	path := fs.String("config", localConfigPath(), "path to the configuration file")
 	fs.Parse(args) //nolint:errcheck
 	st, err := status.Read(status.PathFor(*path))
 	if err != nil {

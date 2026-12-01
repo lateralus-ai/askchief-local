@@ -25,3 +25,6 @@ func Start() error { return ErrUnsupported }
 
 // Stop is only for Windows.
 func Stop() error { return ErrUnsupported }
+
+// State is only for Windows.
+func State() (string, error) { return "", ErrUnsupported }
