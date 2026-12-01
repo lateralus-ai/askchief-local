@@ -1,0 +1,67 @@
+# The chaos and soak harness (README.md): SQL Server with a synthetic
+# database, a stand-in relay, Toxiproxy between the bridge and both, and the
+# bridge itself, sharing Toxiproxy's network so its relay URL can be
+# http://localhost (the only plain-HTTP relay the bridge accepts).
+name: askchief-chaos
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:${MSSQL_TAG:-2022-latest}
+    platform: linux/amd64
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: Chaos-Sa-Pass-1!Aa
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Chaos-Sa-Pass-1!Aa' -Q 'SELECT 1' || exit 1"]
+      interval: 5s
+      retries: 60
+
+  mssql-init:
+    image: mcr.microsoft.com/mssql/server:${MSSQL_TAG:-2022-latest}
+    platform: linux/amd64
+    depends_on:
+      mssql:
+        condition: service_healthy
+    volumes:
+      - ./init.sql:/init.sql:ro
+    entrypoint: ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "mssql", "-U", "sa", "-P", "Chaos-Sa-Pass-1!Aa", "-i", "/init.sql"]
+    restart: "no"
+
+  fakerelay:
+    build:
+      context: ../..
+      dockerfile: test/chaos/fakerelay/Dockerfile
+    volumes:
+      - relay-state:/data
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    ports:
+      - "127.0.0.1:8474:8474" # Toxiproxy's API
+      - "127.0.0.1:6060:6060" # the bridge's debug endpoint (shared network)
+
+  config-init:
+    image: busybox:1.36
+    volumes:
+      - ./config.json:/seed/config.json:ro
+      - bridge-config:/config
+    command: ["sh", "-c", "[ -f /config/config.json ] || cp /seed/config.json /config/config.json; chown -R 65532:65532 /config; chmod 600 /config/config.json"]
+    restart: "no"
+
+  bridge:
+    build:
+      context: ../..
+      args:
+        VERSION: chaos
+    network_mode: "service:toxiproxy"
+    depends_on:
+      config-init:
+        condition: service_completed_successfully
+    environment:
+      ASKCHIEF_BRIDGE_DEBUG_ADDR: 0.0.0.0:6060
+    volumes:
+      - bridge-config:/config
+    restart: unless-stopped
+
+volumes:
+  relay-state:
+  bridge-config:
