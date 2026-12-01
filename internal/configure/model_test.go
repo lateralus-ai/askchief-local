@@ -190,3 +190,17 @@ func TestPreticked(t *testing.T) {
 		t.Errorf("pre-ticked: %v", keys)
 	}
 }
+
+func TestAWindowsConnectionDefaultsToTheServiceAccount(t *testing.T) {
+	d := Draft{Name: "erp", Server: "localhost", Database: "ERP", Auth: "windows", Mode: "create"}
+	if err := d.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	if d.Login != `NT SERVICE\askchief-bridge` {
+		t.Fatalf("login %q", d.Login)
+	}
+	sql := Draft{Name: "erp", Server: "localhost", Database: "ERP", Mode: "create", AdminUser: "sa"}
+	if err := sql.normalize(); err != nil || sql.Login != "askchief" {
+		t.Fatalf("sql login %q (%v)", sql.Login, err)
+	}
+}

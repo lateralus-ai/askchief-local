@@ -17,14 +17,70 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test -race -count=1 ./...
-      - name: install.sh (fake Docker, real sudo)
-        run: sh deploy/docker/install_test.sh
+  windows:
+    # Windows: unit tests (DPAPI included), then the self-installing bridge
+    # end to end with SQL Server Express: setup as the user, install as the
+    # service NT SERVICE\askchief-bridge, a Windows-authentication and a
+    # SQL-login connection, a repair, uninstall --database.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - name: SQL Server Express
+        shell: powershell
+        run: |
+          $pw = "It-" + [guid]::NewGuid().ToString("N") + "!Aa1"
+          Write-Output "::add-mask::$pw"
+          "ASKCHIEF_IT_SA_PASSWORD=$pw" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $env:ASKCHIEF_IT_SA_PASSWORD = $pw
+          ./.github/scripts/sqlexpress.ps1
+      - name: install as a service, end to end
+        shell: pwsh
+        env:
+          ASKCHIEF_INSTALL_IT: "1"
+          ASKCHIEF_IT_SERVER: localhost\SQLEXPRESS
+        run: |
+          go build -o "$env:RUNNER_TEMP\askchief-bridge.exe" ./cmd/askchief-bridge
+          $env:ASKCHIEF_BRIDGE_EXE = "$env:RUNNER_TEMP\askchief-bridge.exe"
+          go test -count=1 -v -timeout 15m ./internal/install/it
+  linux-install:
+    # Linux: the same end to end as a systemd service under its own user,
+    # with SQL Server in a container.
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: It-Linux-Pass-1!Aa
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: install as a service, end to end
+        env:
+          ASKCHIEF_INSTALL_IT: "1"
+          ASKCHIEF_IT_SERVER: localhost
+          ASKCHIEF_IT_SA_PASSWORD: It-Linux-Pass-1!Aa
+        run: |
+          for i in $(seq 1 30); do (echo > /dev/tcp/127.0.0.1/1433) 2>/dev/null && break; sleep 2; done
+          sleep 10
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/askchief-bridge" ./cmd/askchief-bridge
+          export ASKCHIEF_BRIDGE_EXE="$RUNNER_TEMP/askchief-bridge"
+          go test -count=1 -v -timeout 15m ./internal/install/it
   build:
     needs: test
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [linux/amd64, linux/arm64, windows/amd64]
+        target: [linux/amd64, linux/arm64, windows/amd64, windows/arm64]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

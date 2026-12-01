@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -76,7 +77,9 @@ func (m *MSSQL) usePassword(pw string) error {
 }
 
 func dsn(c config.Connection, user, password string) string {
-	host := c.Server
+	// A named instance (SERVER\INSTANCE) is the URL's path; with a port,
+	// the port is used and the instance name is only checked by the server.
+	host, instance, _ := strings.Cut(c.Server, `\`)
 	if c.Port != 0 {
 		host += ":" + strconv.Itoa(c.Port)
 	}
@@ -92,6 +95,9 @@ func dsn(c config.Connection, user, password string) string {
 		q.Set("TrustServerCertificate", "true")
 	}
 	u := url.URL{Scheme: "sqlserver", Host: host, RawQuery: q.Encode()}
+	if instance != "" {
+		u.Path = "/" + instance
+	}
 	if user != "" {
 		u.User = url.UserPassword(user, password)
 	}
