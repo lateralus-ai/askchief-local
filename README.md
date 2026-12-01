@@ -141,6 +141,46 @@ Is it connected?
 docker compose exec askchief-bridge /askchief-bridge status --config /config/config.json
 ```
 
+### Installing on Windows
+
+For a Windows server, usually the one running SQL Server: unzip the bridge's
+download (choose Windows on the Connectors page) and, in an elevated
+PowerShell in that folder, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+It:
+
+1. downloads the bridge's release for this machine (x64 or ARM64) and checks
+   its SHA-256 against the value pinned in the script;
+2. installs it in `C:\Program Files\AskChief\Bridge` and registers the
+   Windows service **askchief-bridge**: automatic (delayed) start, restarted
+   on failure, running as its own virtual account
+   **`NT SERVICE\askchief-bridge`**, never LocalSystem;
+3. keeps its configuration in `C:\ProgramData\AskChief\Bridge`, readable only
+   by SYSTEM, Administrators and that account; a SQL login's password in it is
+   encrypted with Windows DPAPI;
+4. runs the configuration screen. With **Windows authentication**, the login
+   it grants the tables to is `NT SERVICE\askchief-bridge` (created from the
+   service's account); with a SQL login, as on Linux;
+5. starts the service and waits until it is connected.
+
+Running it again keeps the configuration and repairs or updates the rest
+(`-SkipConfigure` skips the screen; `-Selection FILE` applies a selection file
+instead). Logs: `C:\ProgramData\AskChief\Bridge\bridge.log` and the Windows
+Event Log (source `askchief-bridge`). The server must accept TCP connections
+(SQL Server Configuration Manager → protocols → TCP/IP); a named instance is
+written `SERVER\INSTANCE`.
+
+To remove it: `.\uninstall.ps1` (add `-RemoveData` to delete the
+configuration too), then drop the SQL Server login and revoke the bridge on
+the Connectors page.
+
+Not yet: the program is not Authenticode-signed, so Windows may warn when it
+is run by hand; check its SHA-256 and provenance as below.
+
 ### Without Docker
 
 Build it yourself (Go 1.25), then run the screen and the service:

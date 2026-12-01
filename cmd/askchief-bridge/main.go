@@ -4,6 +4,8 @@
 //	askchief-bridge [-config FILE]              run the bridge (the service)
 //	askchief-bridge configure [-config FILE] …  the configuration screen
 //	askchief-bridge status [-config FILE]       is the running bridge connected? (exit 0 if so)
+//	askchief-bridge service install|uninstall|start|stop [-config FILE]
+//	                                            the Windows service (Windows only)
 package main
 
 import (
@@ -26,6 +28,7 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/mcp"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
 	"github.com/lateralus-ai/askchief-local/internal/status"
+	"github.com/lateralus-ai/askchief-local/internal/winsvc"
 )
 
 // version is set at build time (-ldflags "-X main.version=…").
@@ -33,13 +36,35 @@ var version = "dev"
 
 func defaultConfigPath() string {
 	if runtime.GOOS == "windows" {
-		return `C:\ProgramData\AskChief\bridge\config.json`
+		return `C:\ProgramData\AskChief\Bridge\config.json`
 	}
 	return "/etc/askchief-bridge/config.json"
 }
 
 func main() {
+	if winsvc.IsService() {
+		// Started by the Windows service manager: its command line names
+		// the configuration file; logs go to the Event Log and a file.
+		path := defaultConfigPath()
+		if len(os.Args) > 2 && os.Args[1] == "-config" {
+			path = os.Args[2]
+		}
+		err := winsvc.Run(func(ctx context.Context, log *slog.Logger) error {
+			return run(ctx, path, log)
+		}, path)
+		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if len(os.Args) > 1 && os.Args[1] == "service" {
+		if err := serviceCmd(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "service:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "configure" {
 		if err := configureCmd(os.Args[2:], log); err != nil {
 			fmt.Fprintln(os.Stderr, "configure:", err)
@@ -57,10 +82,45 @@ func main() {
 		fmt.Println(version)
 		return
 	}
-	if err := run(*path, log); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, *path, log); err != nil {
 		log.Error("stopped", "err", err)
 		os.Exit(1)
 	}
+}
+
+// serviceCmd installs, removes, starts or stops the Windows service.
+func serviceCmd(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: askchief-bridge service install|uninstall|start|stop [-config FILE]")
+	}
+	fs := flag.NewFlagSet("service", flag.ExitOnError)
+	path := fs.String("config", defaultConfigPath(), "path to the configuration file")
+	fs.Parse(args[1:]) //nolint:errcheck
+	switch args[0] {
+	case "install":
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if err := winsvc.Install(exe, *path); err != nil {
+			return err
+		}
+		fmt.Println("Installed the service", winsvc.Name, "(runs as "+winsvc.Account+").")
+	case "uninstall":
+		if err := winsvc.Uninstall(); err != nil {
+			return err
+		}
+		fmt.Println("Removed the service", winsvc.Name+".")
+	case "start":
+		return winsvc.Start()
+	case "stop":
+		return winsvc.Stop()
+	default:
+		return fmt.Errorf("unknown service command %q", args[0])
+	}
+	return nil
 }
 
 func configureCmd(args []string, log *slog.Logger) error {
@@ -126,13 +186,11 @@ func configureCmd(args []string, log *slog.Logger) error {
 	return srv.Run(ctx)
 }
 
-func run(path string, log *slog.Logger) error {
+func run(ctx context.Context, path string, log *slog.Logger) error {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	// A password rotation interrupted last time is finished first.
 	for i := range cfg.Connections {
 		changed, err := db.Recover(ctx, &cfg.Connections[i])

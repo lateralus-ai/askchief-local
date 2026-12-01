@@ -19,12 +19,40 @@ jobs:
       - run: go test -race -count=1 ./...
       - name: install.sh (fake Docker, real sudo)
         run: sh deploy/docker/install_test.sh
+  windows:
+    # Windows: unit tests (DPAPI included), then install.ps1 end to end with
+    # SQL Server Express: the service as NT SERVICE\askchief-bridge, Windows
+    # and SQL-login connections, a repeat install, uninstall.ps1.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - name: SQL Server Express
+        shell: powershell
+        run: |
+          $pw = "It-" + [guid]::NewGuid().ToString("N") + "!Aa1"
+          "ASKCHIEF_IT_SA_PASSWORD=$pw" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $env:ASKCHIEF_IT_SA_PASSWORD = $pw
+          ./deploy/windows/ci/sqlexpress.ps1
+      - name: install.ps1 end to end
+        shell: pwsh
+        env:
+          ASKCHIEF_WINDOWS_IT: "1"
+          ASKCHIEF_IT_SERVER: localhost\SQLEXPRESS
+        run: |
+          go build -o "$env:RUNNER_TEMP\askchief-bridge.exe" ./cmd/askchief-bridge
+          $env:ASKCHIEF_BRIDGE_EXE = "$env:RUNNER_TEMP\askchief-bridge.exe"
+          go test -count=1 -v -timeout 15m ./deploy/windows/it
   build:
     needs: test
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [linux/amd64, linux/arm64, windows/amd64]
+        target: [linux/amd64, linux/arm64, windows/amd64, windows/arm64]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

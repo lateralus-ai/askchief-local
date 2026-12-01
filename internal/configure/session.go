@@ -50,6 +50,10 @@ func (d *Draft) normalize() error {
 	}
 	if d.Mode == "create" && d.Login == "" {
 		d.Login = "askchief"
+		if d.Auth == "windows" {
+			// The account the bridge's Windows service runs as.
+			d.Login = WindowsServiceAccount
+		}
 	}
 	if d.Name == "" || d.Server == "" || d.Database == "" {
 		return errors.New("a name, a server and a database are needed")
@@ -88,6 +92,11 @@ func (d *Draft) connection() config.Connection {
 func (d *Draft) hasAdmin() bool {
 	return d.AdminUser != "" || (d.Auth == "windows" && d.Mode == "create")
 }
+
+// WindowsServiceAccount is the account the bridge's Windows service runs as
+// (package winsvc): the login a Windows-authentication connection is
+// granted to by default.
+const WindowsServiceAccount = `NT SERVICE\askchief-bridge`
 
 // Session is one run of the configuration screen (or the unattended mode).
 type Session struct {
