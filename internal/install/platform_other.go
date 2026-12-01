@@ -23,6 +23,9 @@ func System() Platform { return otherPlatform{} }
 // Elevate is for Windows and Linux.
 func Elevate(...string) (int, error) { return 0, errUnsupported }
 
+// StartElevated is for Windows and Linux.
+func StartElevated(...string) error { return errUnsupported }
+
 var errUnsupported = &unsupported{}
 
 type unsupported struct{}

@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
 	"os"
 	"path/filepath"
 	"testing"
@@ -64,5 +65,50 @@ func TestContinueElevatedHandsOverTheState(t *testing.T) {
 	}
 	if _, err := os.Stat(ResumePath(path)); !os.IsNotExist(err) {
 		t.Fatal("the state was left behind")
+	}
+}
+
+// Windows: the administrator window opens on its own and this run ends at
+// once. A started launch is success even though the state isn't read yet
+// (the new window reads it); only a declined prompt is a decline.
+func TestContinueElevatedDetachedEndsAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "askchief-bridge.json")
+	r := Resume{Step: "inspect", Draft: configure.Draft{Server: "S", Database: "BDEMO", Auth: "windows"}}
+	started := 0
+	l := &Live{Path: path, RelaunchDetached: true, Relaunch: func(file string) error {
+		started++
+		return nil // started; the new window hasn't read the state yet
+	}}
+	if err := l.ContinueElevated(r); err != nil {
+		t.Fatalf("started, but %v", err)
+	}
+	if started != 1 {
+		t.Fatalf("launched %d times", started)
+	}
+	if _, err := os.Stat(ResumePath(path)); err != nil {
+		t.Fatal("the state the new window reads is gone")
+	}
+	l.Relaunch = func(string) error { return ErrDeclined }
+	if err := l.ContinueElevated(r); !errors.Is(err, ErrDeclined) {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Stat(ResumePath(path)); !os.IsNotExist(err) {
+		t.Fatal("a declined launch left the state behind")
+	}
+}
+
+// Started as administrator: this run quits at once (nothing left for it).
+func TestAStartedAdministratorWindowEndsThisOne(t *testing.T) {
+	f := benefitHere()
+	m := newApp(f, winOpts())
+	press(t, m, "enter", "enter")
+	signinWindows(t, m)
+	press(t, m, "enter") // Continue as administrator
+	_, cmd := m.Update(elevatedMsg{nil})
+	if !m.Continued() || cmd == nil {
+		t.Fatal("didn't end")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("not a quit")
 	}
 }

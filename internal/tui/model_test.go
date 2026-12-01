@@ -307,7 +307,12 @@ func TestTheFirstRun(t *testing.T) {
 	see(t, m, "Step 4 of 6", "This looks like Benefit ERP (7 of 7")
 	press(t, m, "enter")
 	see(t, m, "Step 5 of 6 · What Ask Chief may read", "[x] Planned maintenance", "[~] Crew", "partial: no identity document",
-		"[ ] Payroll", "⚠ salaries and bank accounts", "Everything else", "3 tables · read only")
+		"[ ] Payroll", "⚠ salaries and bank accounts", "Everything else", "1 table Ask Chief doesn't use", "(Enter to browse)",
+		"3 of 5 tables shared · read only")
+	if flat := strings.Join(strings.Fields(m.View()), " "); !strings.Contains(flat,
+		"BDELIA has 5 tables. Ask Chief knows what 4 of them hold and suggests the ones it needs; nothing else is shared unless you tick it.") {
+		t.Fatalf("intro:\n%s", m.View())
+	}
 	press(t, m, "c")
 	see(t, m, "Step 6 of 6 · Review", "These changes will be made to SQL Server", "create login \"askchief\"",
 		"create user \"askchief\" in database BDELIA", "grant it SELECT on 3 tables (1 of them limited to some columns)",

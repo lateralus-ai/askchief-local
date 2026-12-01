@@ -50,7 +50,12 @@ const (
 	optDBA     = "dba"
 )
 
-const otherModule = "other"
+const (
+	otherModule = "other"
+	// techModule groups the technical tables (reports, logs) the catalog
+	// names by pattern: listed apart from "Everything else".
+	techModule = "technical"
+)
 
 // connectionTypes are the kinds of connection a bridge can make. With one,
 // the "What should it connect to?" screen is skipped.
@@ -1297,17 +1302,46 @@ func (m *Model) modules() []configure.Module {
 			out = append(out, mod)
 		}
 	}
-	return append(out, configure.Module{ID: otherModule, Name: "Everything else"})
+	out = append(out, configure.Module{ID: otherModule, Name: "Everything else"})
+	if len(m.rowsIn(techModule)) > 0 {
+		out = append(out, configure.Module{ID: techModule, Name: "Technical tables"})
+	}
+	return out
+}
+
+// countOf: "1 table", "3 tables".
+func countOf(n int, word string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, word)
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// tableCounts: the database's tables, and how many of them the catalog
+// knows (in a module of its own, not technical).
+func (m *Model) tableCounts() (all, known int) {
+	for _, r := range m.rows {
+		if r.Kind != "" && r.Kind != "table" {
+			continue
+		}
+		all++
+		if r.Module != otherModule && !r.Technical {
+			known++
+		}
+	}
+	return
 }
 
 // rowsIn are the rows of a module (technical tables left out of "other").
 func (m *Model) rowsIn(module string) []int {
 	var out []int
 	for i, r := range m.rows {
-		if r.Module != module {
-			continue
-		}
-		if module == otherModule && r.Technical {
+		switch {
+		case module == techModule:
+			if !r.Technical {
+				continue
+			}
+		case r.Module != module, r.Technical:
 			continue
 		}
 		out = append(out, i)

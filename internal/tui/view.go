@@ -320,7 +320,7 @@ func (m *Model) viewHome() string {
 		if c.Product != "" {
 			parts = append(parts, c.Product)
 		}
-		parts = append(parts, fmt.Sprintf("%d tables", c.Objects))
+		parts = append(parts, countOf(c.Objects, "table"))
 		line := fmt.Sprintf("%-10s %s", c.Database, strings.Join(parts, " · "))
 		b.WriteString(m.item(i == m.homeCursor, line) + "\n")
 	}
@@ -591,6 +591,10 @@ func (m *Model) viewModules() string {
 		title = fmt.Sprintf("%s · %s · %s (%d of %d)", title, m.batch[m.bi].product, m.draft.Database, m.bi+1, len(m.batch))
 	}
 	b.WriteString(m.step(m.modulesStep(), title) + "\n\n")
+	all, known := m.tableCounts()
+	intro := fmt.Sprintf("%s has %s. Ask Chief knows what %d of them hold and suggests the ones it needs; nothing else is shared unless you tick it.",
+		m.draft.Database, countOf(all, "table"), known)
+	b.WriteString(indent(wrap(intro, m.textWidth()-4), 2) + "\n\n")
 	mods := m.modules()
 	nameW := 0
 	for _, mod := range mods {
@@ -599,9 +603,12 @@ func (m *Model) viewModules() string {
 	for i, mod := range mods {
 		box, n, note := m.moduleState(mod.ID)
 		label := mod.Name
-		count := fmt.Sprintf("%d tables", n)
-		if mod.ID == otherModule {
-			count = fmt.Sprintf("%d tables not used by Ask Chief", n)
+		count := countOf(n, "table")
+		switch mod.ID {
+		case otherModule:
+			count = countOf(n, "table") + " Ask Chief doesn't use  " + sDim.Render("(Enter to browse)")
+		case techModule:
+			count = countOf(n, "report and log table") + "  " + sDim.Render("(Enter to browse)")
 		}
 		line := fmt.Sprintf("[%s] %-*s  %-10s", box, nameW, label, count)
 		if note != "" {
@@ -619,7 +626,7 @@ func (m *Model) viewModules() string {
 		access = fmt.Sprintf("%d writable", writable)
 	}
 	b.WriteString("  " + strings.Repeat("─", min(m.textWidth()-4, 74)) + "\n")
-	b.WriteString(fmt.Sprintf("  %d tables · %s", tables, access))
+	b.WriteString(fmt.Sprintf("  %d of %s shared · %s", tables, countOf(all, "table"), access))
 	return b.String()
 }
 
@@ -727,7 +734,7 @@ func (m *Model) viewReview() string {
 	c := m.changes
 	var b strings.Builder
 	b.WriteString(m.step(m.reviewStep(), "Review") + "\n\n")
-	what := fmt.Sprintf("read %d tables", c.Tables)
+	what := "read " + countOf(c.Tables, "table")
 	if c.Partial > 0 {
 		what += fmt.Sprintf(" (%d of them limited to some columns)", c.Partial)
 	}
@@ -910,7 +917,7 @@ func (m *Model) viewDone() string {
 		name = "This bridge"
 	}
 	var lines []string
-	lines = append(lines, sOK.Render(fmt.Sprintf("✓ Ask Chief sees: %s → %s (%s%d tables)", name, m.draft.Database, prod, tables)))
+	lines = append(lines, sOK.Render(fmt.Sprintf("✓ Ask Chief sees: %s → %s (%s%s)", name, m.draft.Database, prod, countOf(tables, "table"))))
 	finish := m.finish
 	switch {
 	case m.installed:
@@ -997,7 +1004,7 @@ func changeLines(c *configure.Changes) []string {
 		lines = append(lines, "create user \""+c.Login+"\" in database "+c.Database)
 	}
 	if c.FirstTime {
-		lines = append(lines, "grant it SELECT on "+fmt.Sprintf("%d tables", c.Tables)+partialText(c.Partial))
+		lines = append(lines, "grant it SELECT on "+countOf(c.Tables, "table")+partialText(c.Partial))
 		if c.Functions > 0 {
 			lines = append(lines, fmt.Sprintf("grant it EXECUTE on %d function%s", c.Functions, plural(c.Functions)))
 		}

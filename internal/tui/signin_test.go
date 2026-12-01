@@ -120,3 +120,27 @@ func TestMovingTheCursorNeverChangesTheLayout(t *testing.T) {
 	press(t, m, "r")
 	stable(t, "remove", m, "tab", "tab", "tab")
 }
+
+// The database has more than the modules: "Everything else" and the
+// technical tables are listed apart, unticked, and open on Enter.
+func TestTheModulesSayWhatElseIsThere(t *testing.T) {
+	in := benefit()
+	in.Rows = append(in.Rows,
+		configure.Row{Key: "dbo.HLP_A", Name: "HLP_A", Kind: "table", Module: "other", Technical: true},
+		configure.Row{Key: "dbo.HLP_B", Name: "HLP_B", Kind: "table", Module: "other", Technical: true})
+	f := &fake{inspection: in, dbs: deliaDBs()}
+	m := newApp(f, Options{Enrolled: true})
+	press(t, m, "enter", "DELIA-01", "enter")
+	signinSQL(t, m, "sa", "pw")
+	press(t, m, "enter", "enter") // BDELIA, then What's in it
+	see(t, m, "[ ] Everything else", "1 table Ask Chief doesn't use", "[ ] Technical tables", "2 report and log tables",
+		"3 of 7 tables shared · read only")
+	if flat := strings.Join(strings.Fields(m.View()), " "); !strings.Contains(flat, "BDELIA has 7 tables. Ask Chief knows what 4 of them hold") {
+		t.Fatalf("intro:\n%s", m.View())
+	}
+	for m.modules()[m.modCursor].ID != techModule {
+		press(t, m, "down")
+	}
+	press(t, m, "enter")
+	see(t, m, "Technical tables", "HLP_A", "HLP_B")
+}

@@ -76,7 +76,7 @@ func (m *Model) viewBatchReview() string {
 		for _, l := range changeLines(c) {
 			b.WriteString("    • " + l + "\n")
 		}
-		what := fmt.Sprintf("read %d tables", c.Tables)
+		what := "read " + countOf(c.Tables, "table")
 		if c.Partial > 0 {
 			what += fmt.Sprintf(" (%d of them limited to some columns)", c.Partial)
 		}
@@ -144,7 +144,7 @@ func (m *Model) viewBatchDone() string {
 			lines = append(lines, sErr.Render(wrap("✗ "+j.draft.Database+" wasn't set up: "+j.err, 70)))
 			continue
 		}
-		lines = append(lines, sOK.Render(fmt.Sprintf("✓ Ask Chief sees: %s → %s (%s, %d tables)", name, j.draft.Database, j.product, tablesIn(j.rows))))
+		lines = append(lines, sOK.Render(fmt.Sprintf("✓ Ask Chief sees: %s → %s (%s, %s)", name, j.draft.Database, j.product, countOf(tablesIn(j.rows), "table"))))
 		switch {
 		case j.loginErr != "":
 			lines = append(lines, sErr.Render(wrap("  ✗ its Windows sign-in wasn't set up: "+j.loginErr, 70)))

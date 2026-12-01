@@ -107,6 +107,10 @@ type Live struct {
 	// and waits for it (install.Elevate); nil: not offered here. Declined
 	// is told apart by the file: the resumed run deletes it first.
 	Relaunch func(resumeFile string) error
+	// RelaunchDetached: Relaunch returns once the elevated run has started
+	// (Windows: a window of its own), not when it ends, so nil is "started"
+	// and only ErrDeclined is a decline.
+	RelaunchDetached bool
 	// FindLocal finds this machine's SQL Server instances; nil: sqllocal.Here.
 	FindLocal func(ctx context.Context) []string
 }
@@ -282,6 +286,12 @@ func (l *Live) ContinueElevated(r Resume) error {
 		return err
 	}
 	err = l.Relaunch(path)
+	if l.RelaunchDetached {
+		if err != nil {
+			os.Remove(path) //nolint:errcheck
+		}
+		return err
+	}
 	if _, serr := os.Stat(path); serr == nil {
 		// Never started: declined (or sudo refused).
 		os.Remove(path) //nolint:errcheck
