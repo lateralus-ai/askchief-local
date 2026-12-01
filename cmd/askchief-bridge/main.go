@@ -506,6 +506,7 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		sources = append(sources, src)
 		mssql = append(mssql, src)
 	}
+	serveDebug(log)
 	log.Info("starting", "version", version, "relay", cfg.RelayURL, "connections", len(sources))
 	creds := &fileCredentials{path: path, cfg: cfg}
 	statusPath := status.PathFor(path)

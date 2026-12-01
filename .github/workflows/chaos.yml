@@ -1,0 +1,49 @@
+# The chaos and soak harness (test/chaos/README.md): every scenario once on
+# pull requests that touch the tunnel or the database code, a 4-hour soak
+# weekly, and either on demand.
+name: chaos
+
+on:
+  pull_request:
+    paths:
+      - internal/relay/**
+      - internal/db/**
+      - cmd/askchief-bridge/**
+      - test/chaos/**
+      - .github/workflows/chaos.yml
+  schedule:
+    - cron: "23 4 * * 0" # Sundays 04:23 UTC
+  workflow_dispatch:
+    inputs:
+      soak:
+        description: "Soak for this long (Go duration, e.g. 2h); empty runs each scenario once"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  chaos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run
+        env:
+          SOAK: ${{ github.event_name == 'schedule' && '4h' || inputs.soak }}
+        run: |
+          if [ -n "$SOAK" ]; then
+            timeout 320m ./test/chaos/run.sh -soak "$SOAK"
+          else
+            timeout 20m ./test/chaos/run.sh
+          fi
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chaos-${{ github.run_id }}
+          path: |
+            test/chaos/out/*.json
+            test/chaos/out/*.log
+          if-no-files-found: ignore
