@@ -2,7 +2,9 @@ package configure
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -102,5 +104,47 @@ func TestUnattendedRefusesPasswordsInTheFile(t *testing.T) {
 	err := RunUnattended(context.Background(), s, f, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "environment variable") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// In a container the screen listens on all of the container's addresses, its
+// port published on the host's loopback only; the URL and the accepted Host
+// stay 127.0.0.1 (or localhost) and that port.
+func TestServerInContainer(t *testing.T) {
+	c, _ := catalog.Bundled("mssql")
+	s := &Session{Path: filepath.Join(t.TempDir(), "config.json"), Cfg: &config.Config{RelayURL: "https://relay.example", BridgeToken: "t"}}
+	s.UseCatalog(c, "test")
+	urls := make(chan string, 1)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	srv := &Server{Session: s, Listen: "0.0.0.0", Port: port, Ready: func(u string) { urls <- u }}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go srv.Run(ctx) //nolint:errcheck
+	var u string
+	select {
+	case u = <-urls:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the screen didn't start")
+	}
+	if want := fmt.Sprintf("http://127.0.0.1:%d/", port); !strings.HasPrefix(u, want) {
+		t.Fatalf("URL %s, want %s…", u, want)
+	}
+	if code, _ := post(t, u+"api/state", "{}", nil); code != 200 {
+		t.Errorf("127.0.0.1: %d", code)
+	}
+	local := fmt.Sprintf("localhost:%d", port)
+	if code, _ := post(t, u+"api/state", "{}", map[string]string{"Host": local, "Origin": "http://" + local}); code != 200 {
+		t.Errorf("localhost: %d", code)
+	}
+	if code, _ := post(t, u+"api/state", "{}", map[string]string{"Host": fmt.Sprintf("172.17.0.2:%d", port)}); code != 403 {
+		t.Errorf("the container's own address as Host: %d", code)
+	}
+	if code, _ := post(t, u+"api/state", "{}", map[string]string{"Host": local, "Origin": fmt.Sprintf("http://127.0.0.1:%d", port)}); code != 403 {
+		t.Errorf("an origin other than the host used: %d", code)
 	}
 }
