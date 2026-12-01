@@ -53,8 +53,9 @@ func (windowsPlatform) Name() string { return "Windows" }
 func (windowsPlatform) Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
 // BinaryPath is inside the configuration's folder (bin\), which the service's
-// account may change: it replaces its own binary on updates. (Before v0.4 it
-// was under Program Files; installing removes that folder, legacyBinaryDir.)
+// account may change: it replaces its own binary on updates. (Versions
+// without automatic updates kept it under Program Files; installing removes
+// that folder, legacyBinaryDir.)
 func (windowsPlatform) BinaryPath() string {
 	return filepath.Join(programData(), "AskChief", "Bridge", "bin", "askchief-bridge.exe")
 }

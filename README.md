@@ -198,7 +198,7 @@ running it.
 | Logs | `bridge.log` beside the configuration, and the Event Log (source `askchief-bridge`) | `bridge.log` beside the configuration, and `journalctl -u askchief-bridge` |
 
 The program sits in a folder the service's account may change, so that it can
-update itself (see [Updates](#updates)). Versions before v0.4 were in
+update itself (see [Updates](#updates)). Versions without automatic updates were in
 `C:\Program Files\AskChief\Bridge` and `/usr/local/bin`; `askchief-bridge
 install` moves them.
 
