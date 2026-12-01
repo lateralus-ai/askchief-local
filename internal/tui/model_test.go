@@ -389,7 +389,7 @@ func TestALaterRunOpensOnHome(t *testing.T) {
 	if f.inspected[0].Login != "askchief" || f.inspected[0].Mode != "create" {
 		t.Fatalf("draft %+v", f.inspected[0])
 	}
-	see(t, m, "Step 5 of 6") // straight to the choices
+	see(t, m, "Step 2 of 3") // straight to the choices
 	press(t, m, "c")
 	see(t, m, "grant 3 permissions it doesn't have yet", "revoke 1 permission you unticked", "new random password")
 }
@@ -557,6 +557,8 @@ func TestALocalSQLServerIsSuggested(t *testing.T) {
 	f := &fake{inspection: benefit(), dbs: deliaDBs(), local: []string{"localhost", `localhost\SQLEXPRESS`}}
 	m := newApp(f, Options{})
 	press(t, m, "ACB-GOOD", "enter", "enter")
+	see(t, m, "Look for databases on this machine")
+	press(t, m, "esc") // set it up by hand
 	if m.server.Value() != "localhost" || !m.trustCert {
 		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
 	}
@@ -756,7 +758,7 @@ func TestRemoveANeverInstalledBridgeOffline(t *testing.T) {
 func TestOneLocalSQLServerHasNoSwitchHint(t *testing.T) {
 	f := &fake{local: []string{`localhost\SQLEXPRESS`}}
 	m := newApp(f, Options{Enrolled: true})
-	press(t, m, "enter")
+	press(t, m, "enter", "esc") // the look-for-databases sign-in, then by hand
 	see(t, m, "Found on this machine")
 	v := m.View()
 	for _, w := range []string{"←/→", "switch", "type another"} {

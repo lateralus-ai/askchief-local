@@ -22,6 +22,8 @@ const (
 	scrCode screen = iota
 	scrHome
 	scrType
+	scrFindLogin
+	scrFound
 	scrServer
 	scrSignin
 	scrDatabase
@@ -117,6 +119,24 @@ type Model struct {
 	dbListErr string
 	dbFirst   bool
 
+	// The fast path ("Found on this machine"): the SQL Servers here, the
+	// known systems found in them, the one under the cursor and which are
+	// ticked; fast: set up from there (no separate server, database or
+	// "What's in it" screens); fromHome: started from Home; keepAdmin: the
+	// administrator login was given up front and is kept for the sign-in.
+	localServers  []string
+	found         []foundDB
+	foundCursor   int
+	foundTicked   []bool
+	fast          bool
+	fromHome      bool
+	keepAdmin     bool
+	findFocus     int
+	defaultSignin []string
+	// Several databases set up together, and the one on screen.
+	batch []*job
+	bi    int
+
 	signinOpts           []string
 	signinOpt            int
 	adminUser, adminPass textinput.Model
@@ -182,6 +202,7 @@ func New(ctx context.Context, o Options) *Model {
 		m.signinOpts = append(m.signinOpts, optWindows)
 	}
 	m.signinOpts = append(m.signinOpts, optDBA)
+	m.defaultSignin = m.signinOpts
 	if o.Enrolled {
 		m.scr = scrHome
 		m.laterRun = true
@@ -212,6 +233,11 @@ func input(placeholder string, secret bool) textinput.Model {
 func (m *Model) Init() tea.Cmd {
 	if m.scr == scrCode && strings.TrimSpace(m.code.Value()) != "" {
 		return tea.Batch(textinput.Blink, m.enroll())
+	}
+	if m.scr == scrHome {
+		if scan := m.homeScan(); scan != nil {
+			return tea.Batch(textinput.Blink, scan)
+		}
 	}
 	return textinput.Blink
 }
@@ -294,6 +320,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.afterServer()
+	case scanMsg:
+		m.scanned(msg)
+		return m, nil
+	case batchInspectMsg:
+		m.batchInspected(msg)
+		return m, nil
+	case batchAppliedMsg:
+		m.batchApplied(msg)
+		return m, nil
+	case batchLoginMsg:
+		m.busy = ""
+		for i, r := range msg.res {
+			m.batch[i].loginRes = r
+		}
+		for i, e := range msg.errs {
+			m.batch[i].loginErr = e
+		}
+		m.scr = scrDone
+		return m, nil
 	case dbListMsg:
 		m.busy = ""
 		if msg.silent {
@@ -323,7 +368,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.insp = msg.in
 		m.rows = append([]configure.Row(nil), msg.in.Rows...)
 		m.modCursor, m.showOther = 0, false
-		if m.changing {
+		if m.changing || m.fast {
 			m.scr = scrModules
 		} else {
 			m.scr = scrDetected
@@ -365,7 +410,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.installed = true
-		if m.deferLogin() {
+		if len(m.batch) > 0 && m.anyDefer() {
+			return m, m.batchLogin()
+		}
+		if len(m.batch) == 0 && m.deferLogin() {
 			// The service's account exists now: its login and permissions.
 			d := m.draft
 			d.Stage = "database"
@@ -414,7 +462,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case scrCode:
 		if m.enrolled {
 			if s == "enter" {
-				m.toConnection()
+				return m, m.toConnection()
 			}
 			return m, nil
 		}
@@ -439,6 +487,10 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		return m, nil
+	case scrFindLogin:
+		return m.findLoginKey(k)
+	case scrFound:
+		return m.foundKey(s)
 	case scrServer:
 		return m.serverKey(k)
 	case scrSignin:
@@ -469,7 +521,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.dbaKey(k)
 	case scrApplied:
 		if s == "enter" {
-			if m.service != "" && (!m.laterRun || m.deferLogin()) {
+			if m.service != "" && (!m.laterRun || m.anyDefer()) {
 				m.scr, m.runOpt, m.err = scrRun, runInstall, ""
 			} else {
 				m.scr = scrDone
@@ -484,7 +536,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.runOpt = runHere
 		case "enter":
 			m.err = ""
-			if m.runOpt == runHere && m.deferLogin() {
+			if m.runOpt == runHere && m.anyDefer() {
 				m.err = "With Windows sign-in the bridge runs as its service: install it (or go back to the sign-in and choose another)."
 				return m, nil
 			}
@@ -630,7 +682,8 @@ func (m *Model) removeRest(done []string) tea.Cmd {
 
 func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 	conns := m.be.Connections()
-	n := len(conns) + 1 // + "Add a database"
+	rem := m.remaining()
+	n := len(conns) + len(rem) + 1 // + the systems found, + "Add a database"
 	switch s {
 	case "up", "k":
 		if m.homeCursor > 0 {
@@ -644,6 +697,8 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 		m.err = ""
 		if m.homeCursor < len(conns) {
 			c := conns[m.homeCursor]
+			m.fast, m.batch, m.keepAdmin = false, nil, false
+			m.signinOpts = m.defaultSignin
 			m.changing = true
 			m.server.SetValue(c.Server)
 			m.database.SetValue(c.Database)
@@ -657,10 +712,17 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 			m.toSigninKeep()
 			return m, nil
 		}
+		if k := m.homeCursor - len(conns); k < len(rem) {
+			// A known system found here and not set up yet.
+			m.keepAdmin = false
+			m.startOne(rem[k])
+			m.fromHome = true
+			return m, nil
+		}
 		m.changing = false
 		m.server.SetValue("")
 		m.database.SetValue("")
-		m.toConnection()
+		return m, m.toConnection()
 	case "r":
 		m.toRemove()
 		return m, nil
@@ -755,12 +817,16 @@ func (m *Model) serverKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // toConnection starts a new connection: its type when there's a choice,
 // else straight to its database server.
-func (m *Model) toConnection() {
+func (m *Model) toConnection() tea.Cmd {
+	m.fast, m.batch, m.keepAdmin, m.fromHome, m.dbFirst = false, nil, false, false, false
+	m.candidates = nil
+	m.signinOpts = m.defaultSignin
+	m.signinOpt = 0
 	if len(connectionTypes) > 1 {
 		m.scr, m.err = scrType, ""
-		return
+		return nil
 	}
-	m.toServer()
+	return m.startScan()
 }
 
 // toServer opens the database server screen, suggesting a SQL Server found
@@ -770,13 +836,17 @@ func (m *Model) toServer() {
 	m.serverFocus = 0
 	m.server.Focus()
 	m.database.Blur()
-	if strings.TrimSpace(m.server.Value()) == "" {
+	if m.candidates == nil {
 		m.candidates = m.be.LocalServers(m.ctx)
-		m.candIdx = len(m.candidates)
-		if len(m.candidates) > 0 {
-			m.candIdx = 0
-			m.server.SetValue(m.candidates[0])
-			m.server.CursorEnd()
+	}
+	m.candIdx = len(m.candidates)
+	if strings.TrimSpace(m.server.Value()) == "" && len(m.candidates) > 0 {
+		m.server.SetValue(m.candidates[0])
+		m.server.CursorEnd()
+	}
+	for i, c := range m.candidates {
+		if strings.EqualFold(c, strings.TrimSpace(m.server.Value())) {
+			m.candIdx = i
 		}
 	}
 	m.autoTrust()
@@ -948,7 +1018,9 @@ func (m *Model) toSigninKeep() {
 	m.signinFocus = 0
 	m.adminUser.Blur()
 	m.adminPass.Blur()
-	m.adminPass.SetValue("")
+	if !m.keepAdmin {
+		m.adminPass.SetValue("")
+	}
 }
 
 // connectionName makes a connection name (letters, digits, - and _) from
@@ -977,9 +1049,12 @@ func (m *Model) signinKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	switch k.String() {
 	case "esc":
-		if m.changing {
+		switch {
+		case m.changing || m.fromHome:
 			m.scr = scrHome
-		} else {
+		case m.fast:
+			m.toFound()
+		default:
 			m.scr = scrServer
 		}
 		return m, nil
@@ -1006,6 +1081,9 @@ func (m *Model) signinKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.signinFocus++
 			m.focusSignin()
 			return m, nil
+		}
+		if len(m.batch) > 0 {
+			return m, m.batchInspect()
 		}
 		if !m.changing && strings.TrimSpace(m.draft.Database) == "" {
 			return m, m.listDatabases()
@@ -1118,11 +1196,17 @@ func (m *Model) modulesKey(s string) (tea.Model, tea.Cmd) {
 		m.curModule, m.tabCursor = mods[m.modCursor].ID, 0
 		m.scr = scrTables
 	case "c":
+		if len(m.batch) > 0 {
+			return m, m.batchModulesNext()
+		}
 		return m, m.review()
 	case "esc":
-		if m.changing {
+		switch {
+		case len(m.batch) > 0:
+			m.batchModulesBack()
+		case m.changing || m.fast:
 			m.scr = scrSignin
-		} else {
+		default:
 			m.scr = scrDetected
 		}
 	}
@@ -1241,27 +1325,7 @@ func (m *Model) columnsKey(s string) (tea.Model, tea.Cmd) {
 }
 
 // choices are the ticked rows as the session takes them.
-func (m *Model) choices() []configure.Choice {
-	var out []configure.Choice
-	for _, r := range m.rows {
-		if !r.Read {
-			continue
-		}
-		c := configure.Choice{Key: r.Key, Write: r.Write}
-		if r.Partial {
-			for _, col := range r.Columns {
-				if col.Ticked {
-					c.Columns = append(c.Columns, col.Name)
-				}
-			}
-			if len(c.Columns) == 0 {
-				continue
-			}
-		}
-		out = append(out, c)
-	}
-	return out
-}
+func (m *Model) choices() []configure.Choice { return choicesOf(m.rows) }
 
 func (m *Model) review() tea.Cmd {
 	ch, err := m.be.Changes(m.draft, m.choices())
@@ -1277,6 +1341,9 @@ func (m *Model) review() tea.Cmd {
 }
 
 func (m *Model) reviewKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if len(m.batch) > 0 {
+		return m.batchReviewKey(k)
+	}
 	s := k.String()
 	dba := m.draft.Mode == "dba"
 	switch s {

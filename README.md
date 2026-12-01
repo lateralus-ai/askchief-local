@@ -66,7 +66,26 @@ askchief-bridge configure
 It is an app in the terminal (PowerShell, Windows Terminal, an SSH session or
 a Linux console; nothing is served on the network). On a server with no bridge
 yet it first asks for the setup code, then shows the bridge's name and
-organization. Then, for each database:
+organization. Then it looks for the systems it knows on this machine: it
+finds the local SQL Servers and lists their databases, with your own Windows
+account when that can, otherwise with an administrator login it asks for
+once (and uses again for the setup; it is never saved). Each database is
+recognised by its tables.
+
+- **One found** (`Benefit ERP  BDEMO on localhost\SQLEXPRESS`): Enter sets
+  it up in three steps: how the bridge reads it, what Ask Chief may read, and
+  the review. The server and database screens below are skipped.
+- **Several found:** each is ticked (two databases of the same system are
+  left unticked, for you to pick); Space ticks, Enter sets up the ticked
+  ones: one sign-in per server, then what Ask Chief may read in each
+  database in turn, one review of every change and one `yes`, then each is
+  applied and checked. On one server they share one `askchief` login, with
+  a separate database user and only its own grants in each database.
+- **Something else…**, or nothing found: the steps below.
+
+Systems found later and not set up yet are listed on Home
+(`+ DANAOS found in DANAOS_PROD: add it`). The steps, for a database set up
+by hand:
 
 1. **Database server:** a SQL Server found on this machine is suggested
    (with several, ←/→ switches between them; or type another;
