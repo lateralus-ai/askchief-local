@@ -1,15 +1,12 @@
-# The chaos and soak harness (test/chaos/README.md): every scenario once on
-# pull requests that touch the tunnel (internal/relay) or the database code
-# (internal/db), a 4-hour soak weekly, and either on demand.
+# The chaos and soak harness (test/chaos/README.md): too slow for pull
+# requests; every scenario once each night, a 4-hour soak weekly, either on
+# demand.
 name: chaos
 
 on:
-  pull_request:
-    paths:
-      - internal/relay/**
-      - internal/db/**
   schedule:
-    - cron: "23 4 * * 0" # Sundays 04:23 UTC
+    - cron: "23 4 * * 1-6" # every scenario once
+    - cron: "23 4 * * 0" # Sundays: the 4-hour soak
   workflow_dispatch:
     inputs:
       soak:
@@ -28,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run
         env:
-          SOAK: ${{ github.event_name == 'schedule' && '4h' || inputs.soak }}
+          SOAK: ${{ github.event_name == 'schedule' && github.event.schedule == '23 4 * * 0' && '4h' || inputs.soak }}
         run: |
           if [ -n "$SOAK" ]; then
             timeout 320m ./test/chaos/run.sh -soak "$SOAK"

@@ -43,6 +43,5 @@ container without privileges the CI runner doesn't give).
 
 ## In CI
 
-`.github/workflows/chaos.yml`: every scenario once on pull requests touching
-`internal/relay` or `internal/db`; a
-4-hour soak every Sunday; either on demand (`soak` input).
+`.github/workflows/chaos.yml` (never on pull requests, too slow): every
+scenario once nightly, a 4-hour soak on Sundays; either on demand (`soak` input, e.g. `4h`).
