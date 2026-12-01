@@ -1,0 +1,301 @@
+// Package catalog is the detection catalog: for each product a bridge type
+// can recognise (e.g. an ERP on SQL Server), its fingerprint tables and what
+// the configuration screen proposes — the tables to pre-tick, the columns of
+// tables that mix needed data with personal data, and the sensitive objects
+// shown unticked with the reason.
+//
+// The catalog comes from Ask Chief's relay, signed with an ed25519 key whose
+// public half is built into the bridge; a copy built into the binary (a
+// generic example only) is used when the relay can't be reached. The catalog
+// only ever proposes: what is granted is what the customer ticks.
+package catalog
+
+import (
+	"crypto/ed25519"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+)
+
+// Catalog is the detection catalog for one bridge type.
+type Catalog struct {
+	// Version identifies the catalog (e.g. "2026-12-01.1").
+	Version string `json:"version"`
+	// Type is the bridge type it is for ("mssql").
+	Type     string    `json:"type"`
+	Products []Product `json:"products"`
+	// Technical are name patterns (SQL LIKE syntax: % and _) of tables the
+	// screen hides behind "Show technical tables", for every product.
+	Technical []string `json:"technical,omitempty"`
+}
+
+// Product is one recognisable product.
+type Product struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Fingerprint: the product is detected when at least MinMatch of these
+	// tables exist in the database.
+	Fingerprint []string `json:"fingerprint"`
+	MinMatch    int      `json:"min_match"`
+	Modules     []Module `json:"modules"`
+	Objects     []Object `json:"objects"`
+	// Technical adds name patterns hidden behind "Show technical tables".
+	Technical []string `json:"technical,omitempty"`
+}
+
+// Module groups objects on the screen.
+type Module struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Object is the catalog's proposal for one table or function.
+type Object struct {
+	Schema string `json:"schema,omitempty"` // default "dbo"
+	Name   string `json:"name"`
+	Module string `json:"module,omitempty"`
+	// Purpose is a short line on what the object holds.
+	Purpose string `json:"purpose,omitempty"`
+	// Pretick: Read is ticked the first time the screen runs.
+	Pretick bool `json:"pretick,omitempty"`
+	// Columns: when set, only these columns are pre-ticked (a partial
+	// grant).
+	Columns []string `json:"columns,omitempty"`
+	// ExcludeColumns: every column but these is pre-ticked (a partial
+	// grant), each shown with its reason.
+	ExcludeColumns []Reasoned `json:"exclude_columns,omitempty"`
+	// Sensitive, when set, is why the object is shown unticked.
+	Sensitive string `json:"sensitive,omitempty"`
+}
+
+// Reasoned is a name with the reason it is left out.
+type Reasoned struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// SchemaOrDefault is the object's schema, "dbo" by default.
+func (o Object) SchemaOrDefault() string {
+	if o.Schema == "" {
+		return "dbo"
+	}
+	return o.Schema
+}
+
+// Key names the object as schema.name.
+func (o Object) Key() string { return o.SchemaOrDefault() + "." + o.Name }
+
+// Envelope is the signed form the relay serves.
+type Envelope struct {
+	KeyID string `json:"key_id"`
+	// Payload is the catalog's JSON, base64 encoded; Signature is the
+	// ed25519 signature of those exact (decoded) bytes, base64 encoded.
+	Payload   string `json:"payload"`
+	Signature string `json:"signature"`
+}
+
+// TrustedKeys are the public keys catalogs may be signed with, as
+// "key_id:base64" separated by commas. It can be replaced at build time
+// (-ldflags "-X github.com/lateralus-ai/askchief-local/internal/catalog.TrustedKeys=…").
+var TrustedKeys = "pilot-2026-12:rMBJDUKl7ME85cwWTn1GzrXRDz2hUrgYFo9A3XvHftg="
+
+// ErrSignature means a catalog's signature didn't verify.
+var ErrSignature = errors.New("the catalog's signature does not verify")
+
+// Open verifies a signed catalog against the trusted keys and parses it.
+func Open(env Envelope) (*Catalog, error) {
+	return open(env, TrustedKeys)
+}
+
+func open(env Envelope, trusted string) (*Catalog, error) {
+	var key ed25519.PublicKey
+	for _, k := range strings.Split(trusted, ",") {
+		id, b64, ok := strings.Cut(strings.TrimSpace(k), ":")
+		if !ok || id != env.KeyID {
+			continue
+		}
+		b, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(b) != ed25519.PublicKeySize {
+			return nil, fmt.Errorf("trusted key %q is malformed", id)
+		}
+		key = b
+	}
+	if key == nil {
+		return nil, fmt.Errorf("%w: unknown key %q", ErrSignature, env.KeyID)
+	}
+	payload, err := base64.StdEncoding.DecodeString(env.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("%w: payload is not base64", ErrSignature)
+	}
+	sig, err := base64.StdEncoding.DecodeString(env.Signature)
+	if err != nil || !ed25519.Verify(key, payload, sig) {
+		return nil, ErrSignature
+	}
+	return Parse(payload)
+}
+
+// Sign makes the signed envelope for a catalog's JSON (used by Ask Chief's
+// tooling; the bridge only verifies).
+func Sign(keyID string, seed []byte, payload []byte) (Envelope, error) {
+	if len(seed) != ed25519.SeedSize {
+		return Envelope{}, errors.New("the signing key must be a 32-byte ed25519 seed")
+	}
+	if _, err := Parse(payload); err != nil {
+		return Envelope{}, err
+	}
+	sig := ed25519.Sign(ed25519.NewKeyFromSeed(seed), payload)
+	return Envelope{
+		KeyID:     keyID,
+		Payload:   base64.StdEncoding.EncodeToString(payload),
+		Signature: base64.StdEncoding.EncodeToString(sig),
+	}, nil
+}
+
+// Parse reads a catalog's JSON and checks it.
+func Parse(b []byte) (*Catalog, error) {
+	var c Catalog
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("catalog: %w", err)
+	}
+	if c.Version == "" || c.Type == "" {
+		return nil, errors.New("catalog: version and type are required")
+	}
+	for _, p := range c.Products {
+		if p.ID == "" || p.Name == "" || len(p.Fingerprint) == 0 {
+			return nil, fmt.Errorf("catalog: product %q needs an id, a name and a fingerprint", p.ID)
+		}
+		if p.MinMatch <= 0 || p.MinMatch > len(p.Fingerprint) {
+			return nil, fmt.Errorf("catalog: product %q: min_match must be between 1 and the fingerprint's size", p.ID)
+		}
+		for _, o := range p.Objects {
+			if o.Name == "" {
+				return nil, fmt.Errorf("catalog: product %q has an object without a name", p.ID)
+			}
+			if len(o.Columns) > 0 && len(o.ExcludeColumns) > 0 {
+				return nil, fmt.Errorf("catalog: %s: columns and exclude_columns are exclusive", o.Key())
+			}
+		}
+	}
+	return &c, nil
+}
+
+//go:embed bundled/*.json
+var bundled embed.FS
+
+// Bundled is the catalog built into the binary for a bridge type: a generic
+// example, used when the relay can't be reached.
+func Bundled(bridgeType string) (*Catalog, error) {
+	b, err := bundled.ReadFile(path.Join("bundled", bridgeType+".json"))
+	if err != nil {
+		return nil, fmt.Errorf("no built-in catalog for %q", bridgeType)
+	}
+	return Parse(b)
+}
+
+// Match is a detected product.
+type Match struct {
+	Product *Product
+	// Found and Of: how many fingerprint tables exist, of how many.
+	Found, Of int
+}
+
+// Detect finds the product whose fingerprint best matches the tables present
+// (names compared case-insensitively, any schema), or nil.
+func (c *Catalog) Detect(tables []string) *Match {
+	present := map[string]bool{}
+	for _, t := range tables {
+		present[strings.ToLower(t)] = true
+	}
+	var best *Match
+	for i := range c.Products {
+		p := &c.Products[i]
+		n := 0
+		for _, f := range p.Fingerprint {
+			if present[strings.ToLower(f)] {
+				n++
+			}
+		}
+		if n < p.MinMatch {
+			continue
+		}
+		m := &Match{Product: p, Found: n, Of: len(p.Fingerprint)}
+		if best == nil || float64(n)/float64(m.Of) > float64(best.Found)/float64(best.Of) {
+			best = m
+		}
+	}
+	return best
+}
+
+// Product returns the product with this id, or nil.
+func (c *Catalog) Product(id string) *Product {
+	for i := range c.Products {
+		if c.Products[i].ID == id {
+			return &c.Products[i]
+		}
+	}
+	return nil
+}
+
+// Keys lists the product's object keys, sorted.
+func (p *Product) Keys() []string {
+	out := make([]string, 0, len(p.Objects))
+	for _, o := range p.Objects {
+		out = append(out, o.Key())
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Technical reports whether a table name is a technical one (the catalog's
+// patterns, the product's, and the defaults).
+func (c *Catalog) IsTechnical(p *Product, name string) bool {
+	pats := append([]string{}, c.Technical...)
+	if p != nil {
+		pats = append(pats, p.Technical...)
+	}
+	for _, pat := range pats {
+		if Like(name, pat) {
+			return true
+		}
+	}
+	return false
+}
+
+// Like matches s against a SQL LIKE pattern (% any run, _ one character),
+// case-insensitively.
+func Like(s, pattern string) bool {
+	s, pattern = strings.ToLower(s), strings.ToLower(pattern)
+	var match func(si, pi int) bool
+	match = func(si, pi int) bool {
+		for pi < len(pattern) {
+			switch pattern[pi] {
+			case '%':
+				for k := si; k <= len(s); k++ {
+					if match(k, pi+1) {
+						return true
+					}
+				}
+				return false
+			case '_':
+				if si >= len(s) {
+					return false
+				}
+			default:
+				if si >= len(s) || s[si] != pattern[pi] {
+					return false
+				}
+			}
+			si++
+			pi++
+		}
+		return si == len(s)
+	}
+	return match(0, 0)
+}

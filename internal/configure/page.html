@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask Chief bridge — configuration</title>
+<style>
+:root { --fg:#1d2433; --muted:#5b6475; --line:#dfe3ea; --bg:#f6f7f9; --card:#fff; --accent:#1f5eff; --warn:#a15c00; --warnbg:#fff4e0; --bad:#b42318; --badbg:#fdecea; --ok:#067647; --okbg:#e7f6ee; }
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--fg); background:var(--bg); }
+header { background:var(--card); border-bottom:1px solid var(--line); padding:14px 24px; }
+header h1 { margin:0; font-size:17px; }
+header p { margin:2px 0 0; color:var(--muted); }
+main { max-width:1080px; margin:0 auto; padding:20px 24px 140px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px 18px; margin-bottom:16px; }
+h2 { font-size:15px; margin:0 0 10px; }
+label { display:block; font-size:12px; color:var(--muted); margin-bottom:3px; }
+input[type=text], input[type=password], input[type=number], select { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; background:#fff; }
+.grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:10px 14px; }
+.grid .wide { grid-column: span 2; }
+button { font:inherit; padding:7px 14px; border-radius:6px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+button:disabled { opacity:.5; cursor:default; }
+.muted { color:var(--muted); }
+.banner { padding:10px 12px; border-radius:6px; margin:10px 0; }
+.banner.ok { background:var(--okbg); color:var(--ok); }
+.banner.warn { background:var(--warnbg); color:var(--warn); }
+.banner.bad { background:var(--badbg); color:var(--bad); }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { font-size:12px; color:var(--muted); font-weight:600; }
+td.num { text-align:right; color:var(--muted); white-space:nowrap; }
+td.chk { width:56px; text-align:center; }
+.mod { background:#eef1f6; font-weight:600; }
+.badge { display:inline-block; font-size:11px; padding:1px 6px; border-radius:10px; margin-left:6px; }
+.b-sens { background:var(--badbg); color:var(--bad); }
+.b-new { background:#e8efff; color:var(--accent); }
+.b-part { background:var(--warnbg); color:var(--warn); }
+.cols { margin:6px 0 2px 4px; columns:3; font-size:12px; }
+.cols label { display:block; color:var(--fg); font-size:12px; margin:0; }
+.cols .why { color:var(--bad); }
+.link { color:var(--accent); cursor:pointer; text-decoration:underline; background:none; border:0; padding:0; font-size:12px; }
+.toolbar { display:flex; gap:12px; align-items:center; margin:8px 0; flex-wrap:wrap; }
+.toolbar input[type=text] { width:260px; }
+footer { position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--line); }
+footer .in { max-width:1080px; margin:0 auto; padding:10px 24px; display:flex; gap:16px; align-items:flex-start; }
+pre { margin:0; max-height:110px; overflow:auto; flex:1; background:#0f172a; color:#d6e2ff; padding:8px 10px; border-radius:6px; font-size:12px; }
+.hidden { display:none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ask Chief bridge — configuration</h1>
+  <p>Choose exactly what Ask Chief may read in each database. Only what you tick is granted; database credentials stay on this server.</p>
+</header>
+<main>
+  <div class="card" id="state-card">
+    <h2>Connections</h2>
+    <div id="conns" class="muted">Loading…</div>
+    <div class="toolbar"><button id="add">Add a connection</button><span id="catinfo" class="muted"></span></div>
+  </div>
+
+  <div class="card hidden" id="form-card">
+    <h2>Connection</h2>
+    <div class="grid">
+      <div><label>Name (as Ask Chief sees it)</label><input id="f-name" type="text" placeholder="erp"></div>
+      <div class="wide"><label>SQL Server</label><input id="f-server" type="text" placeholder="sql-host or sql-host\INSTANCE"></div>
+      <div><label>Port</label><input id="f-port" type="number" placeholder="1433"></div>
+      <div class="wide"><label>Database</label><input id="f-database" type="text"></div>
+      <div><label>Encryption</label><select id="f-encrypt"><option value="true">Required</option><option value="false">If the server offers it</option><option value="disable">Off</option></select></div>
+      <div><label>Server certificate</label><select id="f-trust"><option value="0">Check it</option><option value="1">Trust it (self-signed)</option></select></div>
+      <div><label>Authentication</label><select id="f-auth"><option value="sql">SQL Server login</option><option value="windows">Windows (the bridge's account)</option></select></div>
+      <div class="wide"><label>Bridge's login</label><select id="f-mode"><option value="create">Create a dedicated login for Ask Chief (recommended)</option><option value="existing">Use a login my DBA created</option></select></div>
+      <div><label id="l-login">Login name</label><input id="f-login" type="text" placeholder="askchief"></div>
+      <div class="m-existing hidden"><label>That login's password</label><input id="f-loginpw" type="password" autocomplete="off"></div>
+      <div class="m-admin"><label>Administrator login (used once, never saved)</label><input id="f-admin" type="text" placeholder="sa" autocomplete="off"></div>
+      <div class="m-admin"><label>Administrator password</label><input id="f-adminpw" type="password" autocomplete="off"></div>
+    </div>
+    <p class="muted m-existing hidden">Without an administrator login, the screen shows what the existing login can already read and changes nothing.</p>
+    <div class="toolbar"><button class="primary" id="inspect">Look at the database</button><span id="inspect-msg" class="muted"></span></div>
+  </div>
+
+  <div class="card hidden" id="objects-card">
+    <h2>What Ask Chief may read</h2>
+    <div id="detect"></div>
+    <div id="extras"></div>
+    <div class="toolbar">
+      <input id="search" type="text" placeholder="Filter by name or purpose">
+      <label style="display:inline;color:var(--fg)"><input type="checkbox" id="show-tech"> Show technical tables</label>
+      <label style="display:inline;color:var(--fg)"><input type="checkbox" id="only-ticked"> Only ticked</label>
+      <span id="count" class="muted"></span>
+    </div>
+    <div class="banner warn" id="writes-note">Writes are off in Ask Chief. Ticking Write grants INSERT and UPDATE (never DELETE) so a future write feature works without running this again.</div>
+    <table>
+      <thead><tr><th>Table or function</th><th>Purpose</th><th class="num">Rows</th><th class="chk">Read</th><th class="chk">Write</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+
+  <div class="card hidden" id="result-card">
+    <h2>Result</h2>
+    <div id="result"></div>
+    <div class="toolbar"><button id="again">Add another connection</button><button class="primary" id="done">Done</button></div>
+  </div>
+</main>
+<footer class="hidden" id="footer">
+  <div class="in">
+    <pre id="script">-- nothing to change</pre>
+    <div><button class="primary" id="apply">Apply</button><div class="muted" id="apply-msg" style="margin-top:6px;max-width:220px"></div></div>
+  </div>
+</footer>
+<script>
+"use strict";
+const base = location.pathname;
+const $ = (id) => document.getElementById(id);
+let rows = [], modules = [], inspection = null, draft = null, previewTimer = null;
+const expanded = new Set();
+
+async function api(path, body) {
+  const r = await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids) if (k != null) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+function fmtRows(n) { return n == null ? "" : n.toLocaleString(); }
+
+async function loadState() {
+  const s = await api("api/state");
+  const c = $("conns"); c.innerHTML = "";
+  if (!s.connections.length) c.textContent = "No connections yet.";
+  else {
+    const t = el("table", {}, el("thead", {}, el("tr", {}, ...["Name", "Server", "Database", "Login", "Product", "Objects", ""].map(h => el("th", {}, h)))));
+    const tb = el("tbody");
+    for (const x of s.connections) {
+      tb.append(el("tr", {}, el("td", {}, x.name), el("td", {}, x.server), el("td", {}, x.database), el("td", {}, x.login || "(Windows account)"),
+        el("td", {}, x.product || ""), el("td", { class: "num" }, x.objects), el("td", {}, el("button", { onclick: () => editConn(x) }, "Change"))));
+    }
+    t.append(tb); c.append(t);
+  }
+  $("catinfo").textContent = s.catalog_version ? "Detection catalog " + s.catalog_version + " (" + s.catalog_source + ")" : "";
+}
+
+function syncMode() {
+  const existing = $("f-mode").value === "existing";
+  document.querySelectorAll(".m-existing").forEach(e => e.classList.toggle("hidden", !existing || $("f-auth").value === "windows"));
+  $("l-login").textContent = existing ? "Existing login" : ($("f-auth").value === "windows" ? "Windows account (e.g. NT SERVICE\\askchief-bridge)" : "Login name");
+  document.querySelectorAll(".m-admin").forEach(e => e.classList.toggle("hidden", $("f-auth").value === "windows" && !existing));
+}
+$("f-mode").onchange = syncMode; $("f-auth").onchange = syncMode;
+$("add").onclick = () => { for (const id of ["f-name", "f-server", "f-port", "f-database", "f-login", "f-loginpw", "f-admin", "f-adminpw"]) $(id).value = ""; showForm(); };
+function editConn(x) { $("f-name").value = x.name; $("f-server").value = x.server; $("f-database").value = x.database; $("f-login").value = x.login || ""; $("f-auth").value = x.auth || "sql"; showForm(); }
+function showForm() { $("form-card").classList.remove("hidden"); $("objects-card").classList.add("hidden"); $("result-card").classList.add("hidden"); $("footer").classList.add("hidden"); syncMode(); $("f-name").focus(); }
+
+function readDraft() {
+  return {
+    name: $("f-name").value.trim(), server: $("f-server").value.trim(), port: parseInt($("f-port").value || "0", 10) || 0,
+    database: $("f-database").value.trim(), encrypt: $("f-encrypt").value, trust_server_certificate: $("f-trust").value === "1",
+    auth: $("f-auth").value, mode: $("f-mode").value, login: $("f-login").value.trim(), login_password: $("f-loginpw").value,
+    admin_user: $("f-admin").value.trim(), admin_password: $("f-adminpw").value,
+  };
+}
+
+$("inspect").onclick = async () => {
+  $("inspect").disabled = true; $("inspect-msg").textContent = "Connecting and reading the database's tables…";
+  try {
+    draft = readDraft();
+    inspection = await api("api/inspect", draft);
+    rows = inspection.rows; modules = inspection.modules; expanded.clear();
+    $("inspect-msg").textContent = "";
+    renderDetect(); render(); $("objects-card").classList.remove("hidden"); $("footer").classList.remove("hidden"); preview();
+  } catch (e) { $("inspect-msg").textContent = e.message; }
+  finally { $("inspect").disabled = false; }
+};
+
+function renderDetect() {
+  const d = $("detect"); d.innerHTML = "";
+  if (inspection.product) {
+    d.append(el("div", { class: "banner ok" }, "This looks like ", el("b", {}, inspection.product.name),
+      " (" + inspection.product.found + " of " + inspection.product.of + " characteristic tables found). " +
+      (inspection.first_time ? "The tables Ask Chief uses are ticked; sensitive ones are left unticked with the reason. Change anything you like." : "Your saved choices are shown; objects marked new were added since.")));
+  } else {
+    d.append(el("div", { class: "banner warn" }, "No known product recognised: nothing is ticked. Tick what Ask Chief may read."));
+  }
+  if (!inspection.can_grant) d.append(el("div", { class: "banner warn" }, "No administrator login was given: this is what the login can already read. Nothing will be granted or revoked."));
+  const x = $("extras"); x.innerHTML = "";
+  if (inspection.wide && inspection.wide.length) x.append(el("div", { class: "banner bad" }, "The login also holds wide permissions this screen doesn't remove: " + inspection.wide.join(", ") + ". Ask your DBA to remove them, or Ask Chief can read more than what is ticked here."));
+  if (inspection.public_readable && inspection.public_readable.length) x.append(el("div", { class: "banner bad" }, "Readable by everyone through the public role, so also by Ask Chief: " + inspection.public_readable.slice(0, 20).join(", ") + (inspection.public_readable.length > 20 ? " and " + (inspection.public_readable.length - 20) + " more" : "") + "."));
+}
+
+function visible(r) {
+  const q = $("search").value.trim().toLowerCase();
+  if (r.technical && !$("show-tech").checked && !r.read) return false;
+  if ($("only-ticked").checked && !r.read) return false;
+  if (q && !(r.key.toLowerCase().includes(q) || (r.purpose || "").toLowerCase().includes(q))) return false;
+  return true;
+}
+
+function render() {
+  const tb = $("rows"); tb.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  let shown = 0, ticked = 0;
+  for (const m of modules) {
+    const inMod = rows.filter(r => r.module === m.id && visible(r));
+    if (!inMod.length) continue;
+    frag.append(el("tr", { class: "mod" }, el("td", { colspan: 5 }, m.name + " (" + inMod.length + ")")));
+    for (const r of inMod) {
+      shown++;
+      const name = el("td", {}, el("span", {}, r.key + (r.kind === "function" ? " (function)" : r.kind === "table_function" ? " (table function)" : "")));
+      if (r.sensitive) name.append(el("span", { class: "badge b-sens", title: r.sensitive }, "sensitive"));
+      if (r.new) name.append(el("span", { class: "badge b-new" }, "new"));
+      if (r.kind === "table" && r.columns && r.columns.length) {
+        const nt = r.columns.filter(c => c.ticked).length;
+        if (r.read && r.partial) name.append(el("span", { class: "badge b-part" }, "partial: " + nt + " of " + r.columns.length + " columns"));
+        name.append(el("div", {}, el("button", { class: "link", onclick: () => { expanded.has(r.key) ? expanded.delete(r.key) : expanded.add(r.key); render(); } }, expanded.has(r.key) ? "hide columns" : "columns")));
+        if (expanded.has(r.key)) {
+          const cols = el("div", { class: "cols" });
+          for (const c of r.columns) {
+            const cb = el("input", { type: "checkbox" }); cb.checked = c.ticked;
+            cb.onchange = () => { c.ticked = cb.checked; r.partial = !r.columns.every(x => x.ticked); if (cb.checked) r.read = true; render(); preview(); };
+            cols.append(el("label", { title: c.excluded || "" }, cb, " " + c.name, c.excluded ? el("span", { class: "why" }, " — " + c.excluded) : null));
+          }
+          name.append(cols);
+        }
+      }
+      const purpose = el("td", {}, r.purpose || "", r.sensitive ? el("div", { class: "why", style: "color:var(--bad);font-size:12px" }, r.sensitive) : null);
+      const rd = el("input", { type: "checkbox", disabled: !inspection.can_grant }); rd.checked = r.read;
+      rd.onchange = () => { r.read = rd.checked; if (!r.read) r.write = false; render(); preview(); };
+      const wr = el("input", { type: "checkbox", disabled: !inspection.can_grant || r.kind !== "table" || !r.read }); wr.checked = r.write;
+      wr.onchange = () => { r.write = wr.checked; preview(); };
+      if (r.read) ticked++;
+      frag.append(el("tr", {}, name, purpose, el("td", { class: "num" }, fmtRows(r.rows)), el("td", { class: "chk" }, rd), el("td", { class: "chk" }, r.kind === "table" ? wr : "")));
+    }
+  }
+  tb.append(frag);
+  $("count").textContent = shown + " shown, " + rows.filter(r => r.read).length + " ticked";
+}
+$("search").oninput = render; $("show-tech").onchange = render; $("only-ticked").onchange = render;
+
+function choices() {
+  return rows.filter(r => r.read).map(r => {
+    const c = { key: r.key, write: !!r.write };
+    if (r.partial) c.columns = r.columns.filter(x => x.ticked).map(x => x.name);
+    return c;
+  });
+}
+
+function preview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => {
+    try {
+      const p = await api("api/preview", { name: draft.name, choices: choices() });
+      $("script").textContent = !inspection.can_grant ? "-- no administrator login: nothing will be granted or revoked" :
+        (p.statements && p.statements.length ? p.statements.join("\n") : "-- nothing to change");
+    } catch (e) { $("script").textContent = "-- " + e.message; }
+  }, 250);
+}
+
+$("apply").onclick = async () => {
+  $("apply").disabled = true; $("apply-msg").textContent = "Applying…";
+  try {
+    const res = await api("api/apply", { draft: readDraft(), choices: choices() });
+    $("apply-msg").textContent = "";
+    showResult(res);
+  } catch (e) { $("apply-msg").textContent = e.message; }
+  finally { $("apply").disabled = false; }
+};
+
+function showResult(res) {
+  const r = $("result"); r.innerHTML = "";
+  if (res.created) r.append(el("div", { class: "banner ok" }, "The login was created with a random password, kept protected on this server."));
+  r.append(el("p", {}, (res.statements || []).length + " statements applied."));
+  const c = res.check;
+  if (c) {
+    if (c.ok) r.append(el("div", { class: "banner ok" }, "Checked as the login: it can read exactly what you ticked, and nothing else."));
+    else {
+      const lines = [];
+      if (c.missing && c.missing.length) lines.push("Missing: " + c.missing.join(", "));
+      if (c.extra && c.extra.length) lines.push("Also readable: " + c.extra.slice(0, 30).join(", ") + (c.extra.length > 30 ? " and " + (c.extra.length - 30) + " more" : ""));
+      if (c.roles && c.roles.length) lines.push("Role memberships: " + c.roles.join(", "));
+      if (c.sysadmin) lines.push("The login is a sysadmin.");
+      if (c.database_wide && c.database_wide.length) lines.push("Database-wide permissions: " + c.database_wide.join(", "));
+      r.append(el("div", { class: "banner bad" }, "Checked as the login, it doesn't match what you ticked. " + lines.join(" · ")));
+    }
+  }
+  if (res.note) r.append(el("div", { class: "banner warn" }, res.note));
+  $("objects-card").classList.add("hidden"); $("form-card").classList.add("hidden"); $("footer").classList.add("hidden");
+  $("result-card").classList.remove("hidden");
+  loadState();
+}
+$("again").onclick = () => { $("add").click(); };
+$("done").onclick = async () => { await api("api/done"); document.body.innerHTML = "<main><div class='card'><h2>Done</h2><p>The configuration is saved. You can close this page; the bridge picks the changes up when it restarts.</p></div></main>"; };
+
+loadState().catch(e => { $("conns").textContent = e.message; });
+</script>
+</body>
+</html>

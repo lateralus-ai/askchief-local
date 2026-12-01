@@ -74,3 +74,34 @@ func TestInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsAuthNeedsNoUser(t *testing.T) {
+	c := Config{RelayURL: "https://r", BridgeToken: "t", Connections: []Connection{{Name: "erp", Type: "mssql", Server: "s", Database: "d", Auth: "windows"}}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Connections[0].Auth = "kerberos"
+	if err := c.Validate(); err == nil {
+		t.Error("unknown auth accepted")
+	}
+	c.Connections[0].Auth = "sql"
+	if err := c.Validate(); err == nil {
+		t.Error("sql auth needs a user")
+	}
+}
+
+func TestPasswordRoundTrip(t *testing.T) {
+	var c Connection
+	if err := c.SetPassword("s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.Secret(); got != "s3cret" {
+		t.Errorf("Secret: %q", got)
+	}
+	if err := c.SetNextPassword(""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.NextSecret(); got != "" {
+		t.Errorf("NextSecret: %q", got)
+	}
+}

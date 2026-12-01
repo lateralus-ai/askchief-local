@@ -1,0 +1,92 @@
+# Detection catalog
+
+When an administrator adds a connection on the configuration screen, the
+bridge lists the database's tables and matches them against a **detection
+catalog**. A recognised product (an ERP, say) gets its tables proposed: the
+ones Ask Chief uses are pre-ticked the first time, sensitive ones are shown
+unticked with the reason, and tables that mix needed data with personal data
+are proposed column by column. **The catalog only proposes. What is granted is
+what the administrator ticks.**
+
+## Where it comes from
+
+The relay serves it, signed:
+
+```
+GET {relay}/bridges/catalog?type=mssql
+Authorization: Bearer <bridge token>
+```
+
+`200` with the envelope below; `401` for an unknown or revoked token; `404` for
+a bridge type with no catalog. The bridge verifies the signature with an
+ed25519 public key built into the binary (`internal/catalog.TrustedKeys`) and
+refuses anything else. When the relay can't be reached (or the bridge isn't
+enrolled yet), the copy built into the binary is used: a generic example only
+(`internal/catalog/bundled/mssql.json`). For offline installs a signed file can
+be given: `askchief-bridge configure --catalog signed.json`.
+
+## Envelope
+
+```json
+{
+  "key_id": "pilot-2026-12",
+  "payload": "<base64 of the catalog's JSON bytes>",
+  "signature": "<base64 ed25519 signature of those exact bytes>"
+}
+```
+
+`cmd/catalog-sign` makes it: `catalog-sign -key seed.b64 -key-id pilot-2026-12 catalog.json`.
+The signing key never leaves Ask Chief.
+
+## Catalog
+
+```json
+{
+  "version": "2026-12-01.1",
+  "type": "mssql",
+  "technical": ["sys%", "%_log"],
+  "products": [
+    {
+      "id": "example-erp",
+      "name": "Example ERP",
+      "fingerprint": ["Vessels", "WorkOrders", "PurchaseOrders", "Certificates"],
+      "min_match": 3,
+      "modules": [{"id": "maintenance", "name": "Maintenance"}],
+      "technical": ["TMP_%"],
+      "objects": [
+        {"name": "WorkOrders", "module": "maintenance", "purpose": "Maintenance work orders", "pretick": true},
+        {"name": "CrewMembers", "module": "crew", "pretick": true,
+         "exclude_columns": [{"name": "PassportNo", "reason": "identity document"}]},
+        {"name": "Sites", "pretick": true, "columns": ["SiteId", "VesselId"]},
+        {"name": "fnDueDate", "module": "maintenance", "purpose": "Due dates", "pretick": true},
+        {"name": "Payroll", "module": "crew", "sensitive": "crew payroll and bank details"}
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Saved with each connection's selection. |
+| `type` | The bridge type (`mssql`). |
+| `technical` | SQL `LIKE` patterns of tables hidden behind "Show technical tables" (catalog-wide, and per product). |
+| `products[].fingerprint`, `min_match` | The product is detected when at least `min_match` of these tables exist (any schema, case-insensitive). The best ratio wins. |
+| `modules` | Groups on the screen, in order. Objects without a known module go under "Other (not used by Ask Chief)". |
+| `objects[].schema` | Default `dbo`. |
+| `objects[].pretick` | Ticked (Read) the first time. Never on later runs: objects the saved selection didn't know are shown as **new**, unticked. |
+| `objects[].columns` | Only these columns are pre-ticked (a column-level grant). |
+| `objects[].exclude_columns` | Every column but these, each shown with its reason. |
+| `objects[].sensitive` | Shown unticked, with this reason. |
+| functions | List a scalar function like a table; ticked means `EXECUTE` on it, a table-valued one `SELECT`. |
+
+Views are never listed or granted.
+
+## What the screen grants
+
+Only what is ticked: `SELECT` per table or per column, `INSERT, UPDATE` where
+Write is ticked (never `DELETE`), `EXECUTE` on ticked scalar functions; a
+`REVOKE` for everything else the login holds. No roles, no schema- or
+database-wide grants. The exact statements are shown before they run, and
+after applying the screen signs in as the login and checks its effective
+permissions equal the selection.

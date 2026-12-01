@@ -302,6 +302,12 @@ func (c *Client) keepAlive(ctx context.Context, conn *websocket.Conn, send func(
 	}
 }
 
+// reporter is a connection that describes itself in the heartbeat: its
+// detected product, approved objects and last self-check.
+type reporter interface {
+	Report() map[string]any
+}
+
 type digestCache struct {
 	at     time.Time
 	values map[string]string
@@ -325,10 +331,21 @@ func (c *Client) heartbeat(ctx context.Context, send func([]byte) error, cache *
 			}
 			cache.values[s.Name()] = d
 		}
-		conns = append(conns, map[string]any{
+		entry := map[string]any{
 			"name": s.Name(), "type": s.Type(), "database": s.Database(),
 			"detected_product": "", "grants_digest": cache.values[s.Name()],
-		})
+		}
+		if r, ok := s.(reporter); ok {
+			for k, v := range r.Report() {
+				// The approved list is sent when the digests are refreshed
+				// (every few minutes), not on every beat.
+				if k == "approved" && !refresh {
+					continue
+				}
+				entry[k] = v
+			}
+		}
+		conns = append(conns, entry)
 	}
 	b, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "method": "bridge/heartbeat",
