@@ -117,6 +117,13 @@ func ps(t *testing.T, dir, script string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("powershell", append([]string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(dir, script)}, args...)...)
 	cmd.Dir = dir
+	// Windows PowerShell, as an administrator runs it: not with a PowerShell
+	// 7 module path inherited from CI's shell.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(kv), "PSMODULEPATH=") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s %v: %v\n%s", script, args, err, out)

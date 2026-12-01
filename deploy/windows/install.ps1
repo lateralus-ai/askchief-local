@@ -71,7 +71,11 @@ New-Item -ItemType Directory -Force -Path $InstallDir, $DataDir | Out-Null
 if (Test-Path $Config) { Say "Keeping the existing configuration in $Config" }
 
 # 2. The program: the release for this machine, checked.
-function Get-Sha256($path) { (Get-FileHash -Algorithm SHA256 $path).Hash.ToLowerInvariant() }
+function Get-Sha256($path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $f = [IO.File]::OpenRead($path)
+    try { ([BitConverter]::ToString($sha.ComputeHash($f)) -replace "-", "").ToLowerInvariant() } finally { $f.Dispose(); $sha.Dispose() }
+}
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("askchief-bridge-" + [Guid]::NewGuid().ToString("N") + ".exe")
 try {
