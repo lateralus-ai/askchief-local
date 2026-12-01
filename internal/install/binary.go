@@ -54,7 +54,23 @@ func copyBinary(src, dest string) (bool, error) {
 	if err := tmp.Close(); err != nil {
 		return false, err
 	}
-	return true, os.Rename(tmp.Name(), dest)
+	if err := os.Rename(tmp.Name(), dest); err != nil {
+		// Windows will not replace a program that is running (a setup
+		// window left open, say), but lets it be renamed: move it aside,
+		// then put the new one in place. The old file goes when it is no
+		// longer in use (removeAside, next time).
+		aside := dest + ".old"
+		os.Remove(aside) //nolint:errcheck
+		if rerr := os.Rename(dest, aside); rerr != nil {
+			return false, err
+		}
+		if err := os.Rename(tmp.Name(), dest); err != nil {
+			os.Rename(aside, dest) //nolint:errcheck // put the old one back
+			return false, err
+		}
+	}
+	os.Remove(dest + ".old") //nolint:errcheck // a previous update's, once free
+	return true, nil
 }
 
 func sameContent(a, b string) (bool, error) {

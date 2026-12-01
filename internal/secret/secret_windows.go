@@ -4,6 +4,7 @@ package secret
 
 import (
 	"encoding/base64"
+	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -22,7 +23,10 @@ func Protect(p string) (string, error) {
 	}
 	var out windows.DataBlob
 	if err := windows.CryptProtectData(blob(in), nil, nil, 0, nil, flags, &out); err != nil {
-		return "", err
+		if !MachineScope() {
+			return "", fmt.Errorf("protecting the password for this Windows account (DPAPI) failed: %w; run the setup from your own signed-in session (a remote shell signed in with a key has no account password to protect it with)", err)
+		}
+		return "", fmt.Errorf("protecting the password for this machine (DPAPI) failed: %w", err)
 	}
 	defer windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data)))
 	return base64.StdEncoding.EncodeToString(unsafe.Slice(out.Data, out.Size)), nil
