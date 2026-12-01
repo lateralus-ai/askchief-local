@@ -203,6 +203,40 @@ func Elevate(args ...string) (int, error) {
 	return int(code), nil
 }
 
+// StartElevated starts `<this program> <args>` as an administrator (a UAC
+// prompt) in a window of its own and returns as soon as it has started,
+// without waiting for it; ErrDeclined when the prompt was declined.
+func StartElevated(args ...string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	params := make([]string, len(args))
+	for i, a := range args {
+		params[i] = syscall.EscapeArg(a)
+	}
+	verb, _ := windows.UTF16PtrFromString("runas")
+	file, _ := windows.UTF16PtrFromString(exe)
+	ps, _ := windows.UTF16PtrFromString(strings.Join(params, " "))
+	dir, _ := windows.UTF16PtrFromString(filepath.Dir(exe))
+	info := shellExecuteInfo{
+		fMask:        seeMaskNoAsync,
+		lpVerb:       verb,
+		lpFile:       file,
+		lpParameters: ps,
+		lpDirectory:  dir,
+		nShow:        windows.SW_SHOWNORMAL,
+	}
+	info.cbSize = uint32(unsafe.Sizeof(info))
+	if r, _, e := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&info))); r == 0 {
+		if errors.Is(e, windows.ERROR_CANCELLED) {
+			return ErrDeclined
+		}
+		return fmt.Errorf("starting it as an administrator: %w", e)
+	}
+	return nil
+}
+
 const (
 	seeMaskNoCloseProcess = 0x00000040
 	seeMaskNoAsync        = 0x00000100

@@ -336,12 +336,15 @@ func configureCmd(args []string, log *slog.Logger) error {
 			if *relayURL != "" {
 				args = append(args, "-relay", *relayURL)
 			}
-			_, err := install.Elevate(args...)
+			// Windows: the administrator window opens on its own and this
+			// one ends at once; Linux: sudo runs it here, then this ends.
+			err := install.StartElevated(args...)
 			if errors.Is(err, install.ErrDeclined) {
 				return tui.ErrDeclined
 			}
 			return err
 		}
+		live.RelaunchDetached = install.OwnWindow()
 	}
 	opts.ServiceInstalled = install.System().Installed()
 	live.Uninstall = uninstallService

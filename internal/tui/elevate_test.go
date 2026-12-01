@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/lateralus-ai/askchief-local/internal/configure"
@@ -24,7 +25,7 @@ func TestAnOrdinaryWindowOffersToContinueAsAdministrator(t *testing.T) {
 	f := benefitHere()
 	m := newApp(f, winOpts())
 	press(t, m, "enter", "enter") // + Add a database → Benefit ERP
-	press(t, m, "down", "enter")  // Windows sign-in
+	signinWindows(t, m)
 	see(t, m, "Administrator rights needed", "Your Windows account can't open BDEMO from this window.",
 		"Windows only uses your administrator", "in a window started as administrator.",
 		"Continue as administrator", "Windows will ask for permission", "Go back", "choose another way to sign in")
@@ -47,7 +48,9 @@ func TestADeclinedPromptChangesNothing(t *testing.T) {
 	f := benefitHere()
 	f.elevateErr = ErrDeclined
 	m := newApp(f, winOpts())
-	press(t, m, "enter", "enter", "down", "enter", "enter")
+	press(t, m, "enter", "enter")
+	signinWindows(t, m)
+	press(t, m, "enter")
 	run(m, elevatedMsg{f.ContinueElevated(*m.pending)})
 	see(t, m, "Administrator rights needed", "Nothing was changed: the administrator prompt was declined.")
 	if m.Continued() || len(f.applied) != 0 {
@@ -97,7 +100,8 @@ func TestAnAdministratorStillRefusedSeesWhy(t *testing.T) {
 	o := winOpts()
 	o.Elevated, o.CanElevate = true, false
 	m := newApp(f, o)
-	press(t, m, "enter", "enter", "down", "enter")
+	press(t, m, "enter", "enter")
+	signinWindows(t, m)
 	if m.scr != scrSignin {
 		t.Fatalf("screen %v", m.scr)
 	}
@@ -109,7 +113,8 @@ func TestSeveralResumeTogether(t *testing.T) {
 	f := fastFake(configure.DatabaseChoice{Name: "BDEMO", Product: "Benefit ERP"}, configure.DatabaseChoice{Name: "DANAOS_PROD", Product: "DANAOS"})
 	f.windowsLists, f.windowsDenied = true, true
 	m := newApp(f, winOpts())
-	press(t, m, "enter", "enter", "down", "enter")
+	press(t, m, "enter", "enter")
+	signinWindows(t, m)
 	see(t, m, "Administrator rights needed", "can't open BDEMO from this window")
 	r := *m.pending
 	if len(r.Batch) != 2 || r.Batch[1].Draft.Database != "DANAOS_PROD" || r.Batch[1].Product != "DANAOS" {
@@ -137,9 +142,23 @@ func TestAnUnreadableDatabaseIsListedToCheck(t *testing.T) {
 	drain(m, m.Init())
 	see(t, m, `+ BDEMO on localhost\SQLEXPRESS: check what it is`, "+ Add a database")
 	press(t, m, "enter")
-	see(t, m, "Check what's in BDEMO", "but can't read inside it from", "Sign in with a SQL Server login",
-		"Continue as administrator", "Back", "Admin login")
-	press(t, m, "tab", "sa", "tab", "pw", "enter")
+	// Continuing as administrator is first and selected; the login's
+	// fields show only once its option is chosen.
+	see(t, m, "Check what's in BDEMO", "but can't read inside it from", "▸ Continue as administrator",
+		"Windows will ask for permission (recommended)", "Sign in with a SQL Server login", "Back")
+	notOn(t, m, "Admin login")
+	if v := m.View(); strings.Index(v, "Continue as administrator") > strings.Index(v, "Sign in with a SQL Server login") ||
+		strings.Index(v, "Sign in with a SQL Server login") > strings.Index(v, "Back") {
+		t.Fatalf("order:\n%s", v)
+	}
+	press(t, m, "down")
+	see(t, m, "▸ Sign in with a SQL Server login")
+	notOn(t, m, "Admin login") // highlighting reveals nothing
+	press(t, m, "enter")
+	see(t, m, "Admin login", "Password")
+	press(t, m, "esc")
+	notOn(t, m, "Admin login")
+	press(t, m, "enter", "sa", "tab", "pw", "enter")
 	last := f.listed[len(f.listed)-1]
 	if last.AdminUser != "sa" || last.AdminPassword != "pw" {
 		t.Fatalf("listed %+v", last)
@@ -168,9 +187,7 @@ func TestTheFoundScreenListsWhatToCheck(t *testing.T) {
 	see(t, m, "Found on this machine", "DANAOS  DANAOS_PROD on", `BDEMO on localhost\SQLEXPRESS: check what it is`, "Enter set it up")
 	notOn(t, m, "[x]")
 	press(t, m, "down", "enter")
-	see(t, m, "Check what's in BDEMO")
-	press(t, m, "down")
-	see(t, m, "▸ Continue as administrator")
+	see(t, m, "Check what's in BDEMO", "▸ Continue as administrator")
 	press(t, m, "enter")
 	run(m, elevatedMsg{f.ContinueElevated(*m.pending)})
 	if r := f.resumes[0]; r.Step != "scan" {

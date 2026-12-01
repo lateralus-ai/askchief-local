@@ -126,12 +126,6 @@ func (m *Model) resume(r Resume) tea.Cmd {
 		for _, j := range r.Batch {
 			m.batch = append(m.batch, &job{draft: j.Draft, product: j.Product})
 		}
-		m.signinOpts = nil
-		for _, o := range m.defaultSignin {
-			if o != optDBA {
-				m.signinOpts = append(m.signinOpts, o)
-			}
-		}
 		// Databases on servers signed in to before this one need their
 		// sign-in again (passwords aren't kept): from the first server.
 		bi := min(max(r.Bi, 0), len(m.batch)-1)
@@ -148,6 +142,7 @@ func (m *Model) resume(r Resume) tea.Cmd {
 		return m.batchInspect()
 	}
 	m.signinOpt = m.optIndex(optWindows)
+	m.arrangeSignin()
 	m.toSigninKeep()
 	m.signinOpt = m.optIndex(optWindows)
 	if strings.TrimSpace(r.Draft.Database) == "" {
@@ -176,11 +171,13 @@ func (m *Model) toCheck(f foundDB, back screen) {
 }
 
 func (m *Model) checkOpts() []string {
-	opts := []string{"admin"}
+	// Continuing as administrator comes first and is the default: on this
+	// machine it is usually the shortest way in.
+	var opts []string
 	if m.canElevate && !m.elevated {
 		opts = append(opts, "elevate")
 	}
-	return append(opts, "back")
+	return append(opts, "admin", "back")
 }
 
 func (m *Model) focusCheck() {
@@ -197,42 +194,56 @@ func (m *Model) focusCheck() {
 func (m *Model) checkKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	opts := m.checkOpts()
 	opt := opts[m.checkOpt]
-	fields := 0
-	if opt == "admin" {
-		fields = 2
+	// The options first; the SQL Server login's fields open as a sub-step
+	// only on Enter, so moving the cursor never changes the layout.
+	if m.checkFocus == 0 {
+		switch k.String() {
+		case "esc":
+			m.err = ""
+			m.scr = m.checkBack
+		case "up", "shift+tab":
+			if m.checkOpt > 0 {
+				m.checkOpt--
+			}
+		case "down", "tab":
+			if m.checkOpt < len(opts)-1 {
+				m.checkOpt++
+			}
+		case "enter":
+			switch opt {
+			case "back":
+				m.err = ""
+				m.scr = m.checkBack
+			case "elevate":
+				m.pending = &Resume{Step: "scan", FromHome: m.checkBack == scrHome}
+				return m, m.continueElevated(*m.pending)
+			case "admin":
+				m.checkFocus = 1
+				m.focusCheck()
+			}
+		}
+		return m, nil
 	}
 	switch k.String() {
 	case "esc":
 		m.err = ""
-		m.scr = m.checkBack
+		m.checkFocus = 0
+		m.focusCheck()
 		return m, nil
 	case "up", "shift+tab":
-		if m.checkFocus > 0 {
+		if m.checkFocus > 1 {
 			m.checkFocus--
-		} else if m.checkOpt > 0 {
-			m.checkOpt--
 		}
 		m.focusCheck()
 		return m, nil
 	case "down", "tab":
-		if m.checkFocus == 0 && k.String() == "down" && m.checkOpt < len(opts)-1 {
-			m.checkOpt++
-		} else if m.checkFocus < fields {
+		if m.checkFocus < 2 {
 			m.checkFocus++
 		}
 		m.focusCheck()
 		return m, nil
 	case "enter":
-		switch opt {
-		case "back":
-			m.err = ""
-			m.scr = m.checkBack
-			return m, nil
-		case "elevate":
-			m.pending = &Resume{Step: "scan", FromHome: m.checkBack == scrHome}
-			return m, m.continueElevated(*m.pending)
-		}
-		if m.checkFocus < fields {
+		if m.checkFocus < 2 {
 			m.checkFocus++
 			m.focusCheck()
 			return m, nil

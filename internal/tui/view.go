@@ -220,7 +220,10 @@ func (m *Model) help() string {
 	case scrElevate:
 		return "↑↓ choose · Enter continue · Esc back"
 	case scrCheck:
-		return "↑↓ choose · Tab next field · Enter continue · Esc back"
+		if m.checkFocus > 0 {
+			return "Tab next field · Enter sign in · Esc back to the choices"
+		}
+		return "↑↓ choose · Enter choose · Esc back"
 	case scrContinued:
 		return ""
 	case scrFound:
@@ -234,12 +237,21 @@ func (m *Model) help() string {
 		}
 		return "Tab next field · Space tick · Enter next · Esc back"
 	case scrDatabase:
-		if m.dbCursor == len(m.dbChoices) {
-			return "↑↓ choose · type the name · Enter next · Esc back"
+		if m.dbOther && len(m.dbChoices) > 0 {
+			return "Type the name · Enter next · Esc back to the list"
+		}
+		if m.dbOther {
+			return "Type the name · Enter next · Esc back"
 		}
 		return "↑↓ choose · Enter next · Esc back"
 	case scrSignin:
-		return "↑↓ choose · Tab fields · Enter next · Esc back"
+		switch {
+		case !m.signinOpen:
+			return "↑↓ choose · Enter choose · Esc back"
+		case m.signinOpts[m.signinOpt] == optWindows:
+			return "Enter continue · Esc back to the choices"
+		}
+		return "Tab next field · Enter sign in · Esc back to the choices"
 	case scrDetected:
 		return "Enter next · Esc back"
 	case scrModules:
@@ -308,7 +320,7 @@ func (m *Model) viewHome() string {
 		if c.Product != "" {
 			parts = append(parts, c.Product)
 		}
-		parts = append(parts, fmt.Sprintf("%d tables", c.Objects))
+		parts = append(parts, countOf(c.Objects, "table"))
 		line := fmt.Sprintf("%-10s %s", c.Database, strings.Join(parts, " · "))
 		b.WriteString(m.item(i == m.homeCursor, line) + "\n")
 	}
@@ -411,41 +423,83 @@ func (m *Model) viewSignin() string {
 	b.WriteString(m.step(m.signinStep(), "How the bridge reads "+m.dbLabel()) + "\n\n")
 	b.WriteString("  " + sWarn.Render("⚠ Setting this up CHANGES your SQL Server. Nothing is changed until you") + "\n")
 	b.WriteString("  " + sWarn.Render("  confirm on the review screen, and you'll see every change first.") + "\n\n")
+	if m.signinOpen {
+		return b.String() + m.viewSigninOpen()
+	}
+	recommended := m.signinOpts[0]
+	if m.integratedOnly && m.signinUsable(optWindows) {
+		recommended = optWindows
+	}
 	for i, opt := range m.signinOpts {
-		dot := "○"
-		if i == m.signinOpt {
-			dot = sCursor.Render("◉")
+		title, line := m.signinWords(opt)
+		usable := m.signinUsable(opt)
+		if opt == recommended && usable && !m.changing {
+			title += "  " + sDim.Render("(recommended)")
 		}
-		var title, desc string
-		switch opt {
-		case optCreate:
-			title = "Let the setup make the changes  " + sDim.Render("(recommended)")
-			desc = "Creates a new login \"askchief\" and a user for it in " + m.dbLabel() + ", then grants it read access to the tables you choose. Needs an administrator's login once; its password is never saved."
-			if m.changing {
-				title = "Sign in as an administrator to change what's shared"
-				desc = "Changes the grants of the bridge's login \"" + m.draft.Login + "\" to match your choices."
-			}
-		case optWindows:
-			title = "Use Windows sign-in for the bridge's service account"
-			desc = "Same changes; the login is NT SERVICE\\askchief-bridge (no password). Your own Windows account must be a SQL Server administrator."
-			if m.service != "" && !m.serviceInstalled {
-				desc += " That account exists once the bridge is installed as a service, so its login is set up right after installing."
-			}
-		case optDBA:
-			title = "Change nothing: give me the SQL for our DBA"
-			desc = "You choose the tables as normal; the setup saves the script for your DBA to review and run. A login that can see the database is used only to list its tables."
+		if !usable {
+			title = sDim.Render(title + "  (" + m.windowsSignin() + ")")
+			line = sDim.Render(line)
 		}
-		b.WriteString("  " + dot + " " + title + "\n")
-		b.WriteString(indent(wrap(desc, m.textWidth()-8), 6) + "\n")
-		if i == m.signinOpt && opt != optWindows {
-			label := "Admin login"
-			if opt == optDBA {
-				label = "Login"
-			}
-			b.WriteString(field("    "+label, m.adminUser.View(), m.signinFocus == 1) + "\n")
-			b.WriteString(field("    Password", m.adminPass.View(), m.signinFocus == 2) + "\n")
+		b.WriteString(m.item(i == m.signinOpt, title) + "\n")
+		b.WriteString(indent(wrap(line, m.textWidth()-8), 6) + "\n")
+		if opt == optCreate && m.integratedOnly {
+			b.WriteString("      " + sWarn.Render("This SQL Server only accepts Windows sign-in.") + "\n")
 		}
-		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// signinWords: an option's title and its one-line description.
+func (m *Model) signinWords(opt string) (title, line string) {
+	switch opt {
+	case optWindows:
+		return "Windows sign-in, no password", "The bridge signs in as NT SERVICE\\askchief-bridge."
+	case optCreate:
+		if m.changing {
+			return "Sign in as an administrator to change what's shared", "Changes the grants of the bridge's login \"" + m.draft.Login + "\"."
+		}
+		return "A dedicated SQL Server login \"askchief\"", "For a SQL Server on another machine, or one without Windows sign-in."
+	case optDBA:
+		return "Change nothing: give me the SQL for our DBA", "Your DBA reviews and runs the script."
+	}
+	return opt, ""
+}
+
+// viewSigninOpen: the chosen option's details and fields, after Enter.
+func (m *Model) viewSigninOpen() string {
+	var b strings.Builder
+	opt := m.signinOpts[m.signinOpt]
+	title, _ := m.signinWords(opt)
+	b.WriteString("  " + sCursor.Render(title) + "\n\n")
+	var desc string
+	switch opt {
+	case optWindows:
+		desc = "Creates the login NT SERVICE\\askchief-bridge (no password) and a user for it in " + m.dbLabel() + ", then grants it read access to the tables you choose. Your own Windows account must be a SQL Server administrator."
+		if m.service != "" && !m.serviceInstalled {
+			desc += " That account exists once the bridge is installed as a service, so its login is set up right after installing."
+		}
+		if m.canElevate && !m.elevated {
+			desc += " If this window can't read the database, you'll be offered to continue as administrator."
+		}
+	case optCreate:
+		desc = "Creates a new login \"askchief\" and a user for it in " + m.dbLabel() + ", then grants it read access to the tables you choose. Needs an administrator's login once; its password is never saved."
+		if m.changing {
+			desc = "Changes the grants of the bridge's login \"" + m.draft.Login + "\" to match your choices. Needs an administrator's login once; its password is never saved."
+		}
+		if m.integratedOnly {
+			desc += " This SQL Server only accepts Windows sign-in, so a SQL login can't be used here."
+		}
+	case optDBA:
+		desc = "You choose the tables as normal; the setup saves the script for your DBA to review and run. A login that can see the database is used only to list its tables."
+	}
+	b.WriteString(indent(wrap(desc, m.textWidth()-4), 2) + "\n\n")
+	if opt != optWindows {
+		label := "Admin login"
+		if opt == optDBA {
+			label = "Login"
+		}
+		b.WriteString(field("  "+label, m.adminUser.View(), m.signinFocus == 1) + "\n")
+		b.WriteString(field("  Password", m.adminPass.View(), m.signinFocus == 2))
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -507,11 +561,14 @@ func (m *Model) viewDatabase() string {
 		}
 		b.WriteString(m.item(i == m.dbCursor, line) + "\n")
 	}
-	other := "Other…  " + m.database.View()
 	if len(m.dbChoices) == 0 {
-		other = "Name  " + m.database.View()
+		b.WriteString(field("Name", m.database.View(), true))
+		return b.String()
 	}
-	b.WriteString(m.item(m.dbCursor == len(m.dbChoices), other))
+	b.WriteString(m.item(m.dbCursor == len(m.dbChoices), "Other…"))
+	if m.dbOther {
+		b.WriteString("\n" + field("  Name", m.database.View(), true))
+	}
 	return b.String()
 }
 
@@ -534,6 +591,10 @@ func (m *Model) viewModules() string {
 		title = fmt.Sprintf("%s · %s · %s (%d of %d)", title, m.batch[m.bi].product, m.draft.Database, m.bi+1, len(m.batch))
 	}
 	b.WriteString(m.step(m.modulesStep(), title) + "\n\n")
+	all, known := m.tableCounts()
+	intro := fmt.Sprintf("%s has %s. Ask Chief knows what %d of them hold and suggests the ones it needs; nothing else is shared unless you tick it.",
+		m.draft.Database, countOf(all, "table"), known)
+	b.WriteString(indent(wrap(intro, m.textWidth()-4), 2) + "\n\n")
 	mods := m.modules()
 	nameW := 0
 	for _, mod := range mods {
@@ -542,9 +603,12 @@ func (m *Model) viewModules() string {
 	for i, mod := range mods {
 		box, n, note := m.moduleState(mod.ID)
 		label := mod.Name
-		count := fmt.Sprintf("%d tables", n)
-		if mod.ID == otherModule {
-			count = fmt.Sprintf("%d tables not used by Ask Chief", n)
+		count := countOf(n, "table")
+		switch mod.ID {
+		case otherModule:
+			count = countOf(n, "table") + " Ask Chief doesn't use  " + sDim.Render("(Enter to browse)")
+		case techModule:
+			count = countOf(n, "report and log table") + "  " + sDim.Render("(Enter to browse)")
 		}
 		line := fmt.Sprintf("[%s] %-*s  %-10s", box, nameW, label, count)
 		if note != "" {
@@ -562,7 +626,7 @@ func (m *Model) viewModules() string {
 		access = fmt.Sprintf("%d writable", writable)
 	}
 	b.WriteString("  " + strings.Repeat("─", min(m.textWidth()-4, 74)) + "\n")
-	b.WriteString(fmt.Sprintf("  %d tables · %s", tables, access))
+	b.WriteString(fmt.Sprintf("  %d of %s shared · %s", tables, countOf(all, "table"), access))
 	return b.String()
 }
 
@@ -670,7 +734,7 @@ func (m *Model) viewReview() string {
 	c := m.changes
 	var b strings.Builder
 	b.WriteString(m.step(m.reviewStep(), "Review") + "\n\n")
-	what := fmt.Sprintf("read %d tables", c.Tables)
+	what := "read " + countOf(c.Tables, "table")
 	if c.Partial > 0 {
 		what += fmt.Sprintf(" (%d of them limited to some columns)", c.Partial)
 	}
@@ -853,7 +917,7 @@ func (m *Model) viewDone() string {
 		name = "This bridge"
 	}
 	var lines []string
-	lines = append(lines, sOK.Render(fmt.Sprintf("✓ Ask Chief sees: %s → %s (%s%d tables)", name, m.draft.Database, prod, tables)))
+	lines = append(lines, sOK.Render(fmt.Sprintf("✓ Ask Chief sees: %s → %s (%s%s)", name, m.draft.Database, prod, countOf(tables, "table"))))
 	finish := m.finish
 	switch {
 	case m.installed:
@@ -940,7 +1004,7 @@ func changeLines(c *configure.Changes) []string {
 		lines = append(lines, "create user \""+c.Login+"\" in database "+c.Database)
 	}
 	if c.FirstTime {
-		lines = append(lines, "grant it SELECT on "+fmt.Sprintf("%d tables", c.Tables)+partialText(c.Partial))
+		lines = append(lines, "grant it SELECT on "+countOf(c.Tables, "table")+partialText(c.Partial))
 		if c.Functions > 0 {
 			lines = append(lines, fmt.Sprintf("grant it EXECUTE on %d function%s", c.Functions, plural(c.Functions)))
 		}

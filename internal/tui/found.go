@@ -355,8 +355,6 @@ func (m *Model) foundKey(s string) (tea.Model, tea.Cmd) {
 // startOne sets up one found database: straight to the sign-in.
 func (m *Model) startOne(f foundDB) {
 	m.fast, m.batch, m.changing, m.dbFirst = true, nil, false, false
-	m.signinOpts = m.defaultSignin
-	m.signinOpt = 0
 	m.trustTouched = false
 	m.server.SetValue(f.Server)
 	m.autoTrust()
@@ -381,13 +379,6 @@ func (m *Model) startBatch(sel []foundDB) {
 		m.batch = append(m.batch, &job{product: f.Product, draft: configure.Draft{Name: name, Server: f.Server, Database: f.Database,
 			TrustServerCertificate: sqllocal.IsLocal(f.Server, m.hostname)}})
 	}
-	m.signinOpts = nil
-	for _, o := range m.defaultSignin {
-		if o != optDBA {
-			m.signinOpts = append(m.signinOpts, o)
-		}
-	}
-	m.signinOpt = 0
 	m.signinFor(0)
 }
 
@@ -396,6 +387,7 @@ func (m *Model) signinFor(i int) {
 	m.bi = i
 	m.draft = m.batch[i].draft
 	m.server.SetValue(m.draft.Server)
+	m.arrangeSignin()
 	m.toSigninKeep()
 }
 

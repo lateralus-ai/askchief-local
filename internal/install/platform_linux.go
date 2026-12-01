@@ -184,5 +184,12 @@ func Elevate(args ...string) (int, error) {
 	return 0, err
 }
 
+// StartElevated on Linux is Elevate: sudo runs in this same terminal, so
+// "started" is "ran" (it returns when that run ends).
+func StartElevated(args ...string) error {
+	_, err := Elevate(args...)
+	return err
+}
+
 // OwnWindow is false on Linux: sudo runs in the same terminal.
 func OwnWindow() bool { return false }

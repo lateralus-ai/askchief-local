@@ -21,7 +21,7 @@ func (m *Model) viewElevate() string {
 	}
 	b.WriteString(indent(wrap(why, m.textWidth()-4), 2) + "\n\n")
 	title, how := m.adminWords()
-	b.WriteString(m.item(m.elevateCursor == 0, fmt.Sprintf("%-32s %s", title, sDim.Render(how))) + "\n")
+	b.WriteString(m.item(m.elevateCursor == 0, fmt.Sprintf("%-32s %s", title, sDim.Render(how+" (recommended)"))) + "\n")
 	b.WriteString(m.item(m.elevateCursor == 1, fmt.Sprintf("%-32s %s", "Go back", sDim.Render("choose another way to sign in"))))
 	return b.String()
 }
@@ -41,12 +41,12 @@ func (m *Model) viewCheck() string {
 		switch o {
 		case "admin":
 			b.WriteString(m.item(on, fmt.Sprintf("%-32s %s", "Sign in with a SQL Server login", sDim.Render("an administrator; used for this setup, never saved"))) + "\n")
-			if on {
+			if on && m.checkFocus > 0 {
 				b.WriteString(field("  Admin login", m.adminUser.View(), m.checkFocus == 1) + "\n")
 				b.WriteString(field("  Password", m.adminPass.View(), m.checkFocus == 2) + "\n")
 			}
 		case "elevate":
-			b.WriteString(m.item(on, fmt.Sprintf("%-32s %s", title, sDim.Render(how))) + "\n")
+			b.WriteString(m.item(on, fmt.Sprintf("%-32s %s", title, sDim.Render(how+" (recommended)"))) + "\n")
 		case "back":
 			b.WriteString(m.item(on, "Back"))
 		}
