@@ -49,8 +49,8 @@ $SUDO chown -R 65532:65532 config
 $SUDO chmod 700 config
 $SUDO chmod 600 config/config.json
 
-say "Building the bridge (from its open-source code)"
-docker compose build askchief-bridge
+say "Downloading the bridge (its signed release)"
+docker compose pull askchief-bridge
 
 if [ -z "$SKIP" ]; then
   if [ -n "$SELECTION" ]; then
