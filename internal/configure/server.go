@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,7 +39,11 @@ type Server struct {
 	token string
 	addr  string
 	done  chan struct{}
+	once  sync.Once
 }
+
+// finish ends the screen (Done clicked), once.
+func (s *Server) finish() { s.once.Do(func() { close(s.done) }) }
 
 // Run serves until Done is clicked or ctx ends.
 func (s *Server) Run(ctx context.Context) error {
@@ -155,11 +160,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "api/done":
 		writeJSON(w, map[string]any{"ok": true}, nil)
-		select {
-		case <-s.done:
-		default:
-			close(s.done)
-		}
+		s.finish()
 	default:
 		http.NotFound(w, r)
 	}

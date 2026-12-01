@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -127,5 +128,16 @@ func TestDSN(t *testing.T) {
 	}
 	if w := dsn(config.Connection{Server: "db", Database: "ERP"}, "", ""); strings.Contains(w, "@") {
 		t.Errorf("Windows authentication must send no user: %q", w)
+	}
+}
+
+func TestDSNNamedInstance(t *testing.T) {
+	d := dsn(config.Connection{Server: `localhost\SQLEXPRESS`, Database: "ERP"}, "", "")
+	u, err := url.Parse(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Host != "localhost" || u.Path != "/SQLEXPRESS" {
+		t.Fatalf("host %q path %q from %s", u.Host, u.Path, d)
 	}
 }
