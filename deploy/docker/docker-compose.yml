@@ -1,12 +1,11 @@
 # The Ask Chief bridge (open source: https://github.com/lateralus-ai/askchief-local).
 # Run ./install.sh; it uses the two services below.
 #
-# Until the first signed release, the image is built from this repository's
-# source (ASKCHIEF_BRIDGE_REF picks the branch or tag). After it, this file
-# names the released image by digest instead.
+# The image is a signed release, named by its digest, so what runs is exactly
+# what was built and attested from the source (README: "Verify what you
+# install"). A newer release changes this line.
 x-bridge: &bridge
-  build: https://github.com/lateralus-ai/askchief-local.git#${ASKCHIEF_BRIDGE_REF:-main}
-  image: askchief-bridge:local
+  image: ghcr.io/lateralus-ai/askchief-local:v0.1.0@sha256:64c00990119ddb56748314e409512a6d7ed4a7a0562642a774ee0a3316fb2e4a
   # The image's own unprivileged user; it owns ./config (install.sh).
   user: "65532:65532"
   entrypoint: ["/askchief-bridge"]
