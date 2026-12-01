@@ -19,6 +19,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -68,6 +69,8 @@ type Client struct {
 	// heartbeat so Ask Chief can show where the bridge runs. Empty: the
 	// host name.
 	Machine string
+
+	established atomic.Bool // the current attempt reached the relay
 }
 
 func (c *Client) state(connected bool, err error) {
@@ -119,15 +122,12 @@ func (c *Client) Run(ctx context.Context) error {
 	c.defaults()
 	attempt := 0
 	for ctx.Err() == nil {
-		started := time.Now()
+		c.established.Store(false)
 		err := c.once(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
-		if time.Since(started) > time.Minute {
-			attempt = 0 // a session that lasted resets the backoff
-		}
-		attempt++
+		attempt = nextAttempt(attempt, c.established.Load())
 		c.state(false, err)
 		wait := c.backoff(attempt, errors.Is(err, ErrRejected))
 		c.Log.Warn("disconnected from the relay; reconnecting", "err", err, "in", wait.Round(time.Second))
@@ -138,6 +138,17 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// nextAttempt counts failed attempts in a row: a connection the relay
+// accepted starts the count again, so a tunnel dropped after any successful
+// connection (a relay restart, a network blip) is retried within seconds, not
+// after the minutes a long run of failures had grown the wait to.
+func nextAttempt(attempt int, established bool) int {
+	if established {
+		return 1
+	}
+	return attempt + 1
 }
 
 func (c *Client) backoff(attempt int, rejected bool) time.Duration {
@@ -274,6 +285,7 @@ func (c *Client) serve(ctx context.Context, token string) error {
 	}
 	defer conn.Close()
 	c.Log.Info("connected to the relay")
+	c.established.Store(true)
 	c.state(true, nil)
 	conn.SetReadLimit(MaxFrameBytes)
 	_ = conn.SetReadDeadline(time.Now().Add(ReadDeadline))
