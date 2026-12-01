@@ -41,7 +41,7 @@ func (m *Model) viewCheck() string {
 		switch o {
 		case "admin":
 			b.WriteString(m.item(on, fmt.Sprintf("%-32s %s", "Sign in with a SQL Server login", sDim.Render("an administrator; used for this setup, never saved"))) + "\n")
-			if on {
+			if on && m.checkFocus > 0 {
 				b.WriteString(field("  Admin login", m.adminUser.View(), m.checkFocus == 1) + "\n")
 				b.WriteString(field("  Password", m.adminPass.View(), m.checkFocus == 2) + "\n")
 			}

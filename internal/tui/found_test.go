@@ -36,7 +36,7 @@ func TestOneSystemFoundIsSetUpStraightAway(t *testing.T) {
 	notOn(t, m, "[x]", "Space tick")
 	press(t, m, "enter")
 	see(t, m, "Step 1 of 3 · How the bridge reads BDEMO")
-	press(t, m, "tab", "sa", "tab", "pw", "enter")
+	signinSQL(t, m, "sa", "pw")
 	d := f.inspected[0]
 	if d.Server != here || d.Database != "BDEMO" || !d.TrustServerCertificate || d.AdminUser != "sa" {
 		t.Fatalf("draft %+v", d)
@@ -64,7 +64,8 @@ func TestTheAdminLoginIsAskedOnceAndKept(t *testing.T) {
 	if m.adminUser.Value() != "sa" || m.adminPass.Value() != "pw" {
 		t.Fatalf("not kept: %q %q", m.adminUser.Value(), m.adminPass.Value())
 	}
-	press(t, m, "enter", "enter", "enter") // through the filled fields
+	pickSignin(t, m, optCreate)
+	press(t, m, "enter", "enter", "enter") // open, then through the filled fields
 	if d := f.inspected[0]; d.AdminUser != "sa" || d.AdminPassword != "pw" {
 		t.Fatalf("draft %+v", d)
 	}
@@ -114,7 +115,7 @@ func TestSeveralSystemsAreSetUpTogether(t *testing.T) {
 	press(t, m, "enter")
 	see(t, m, "Step 1 of 3 · How the bridge reads BDEMO and DANAOS_PROD")
 	notOn(t, m, "Change nothing") // the DBA path is one database at a time
-	press(t, m, "tab", "sa", "tab", "pw", "enter")
+	signinSQL(t, m, "sa", "pw")
 	if len(f.inspected) != 2 || f.inspected[0].Database != "BDEMO" || f.inspected[1].Database != "DANAOS_PROD" ||
 		f.inspected[1].AdminUser != "sa" || f.inspected[0].Name == f.inspected[1].Name {
 		t.Fatalf("inspected %+v", f.inspected)

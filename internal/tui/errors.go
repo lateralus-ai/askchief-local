@@ -54,6 +54,8 @@ func readable(err error, d configure.Draft, database string) (text, raw string) 
 		where = " from this window"
 	}
 	switch {
+	case integratedOnly(err):
+		text = server + " only accepts Windows sign-in, so a SQL Server login can't be used. Choose \"Windows sign-in\" (on this machine), or ask your DBA."
 	case strings.Contains(s, "certificate"):
 		text = "The server's certificate isn't trusted. For a server on this machine or your own network, go back (Esc) and tick \"Trust the server's certificate\"."
 	case strings.Contains(s, "cannot open database") || strings.Contains(s, "is not able to access the database"):
@@ -81,9 +83,23 @@ func readable(err error, d configure.Draft, database string) (text, raw string) 
 	return text, raw
 }
 
+// integratedOnly: SQL Server refused a SQL login because it only accepts
+// Windows sign-in (error 18452, "untrusted domain").
+func integratedOnly(err error) bool {
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "untrusted domain") || strings.Contains(s, "18452")
+}
+
 // fail shows err as a sentence, its driver text on the details line.
 func (m *Model) fail(err error, d configure.Draft, database string) {
 	m.err, m.errRaw = readable(err, d, database)
+	if err != nil && integratedOnly(err) && m.scr == scrSignin {
+		m.integratedOnly = true
+		m.signinOpen, m.signinFocus = false, 0
+		if m.signinUsable(optWindows) {
+			m.signinOpt = m.optIndex(optWindows)
+		}
+	}
 	if m.elevated {
 		// An administrator's window already: a real permission problem.
 		m.err = strings.Replace(m.err, " from this window.", ": it has no access there, even as administrator. Ask your DBA, or choose another way to sign in.", 1)

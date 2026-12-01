@@ -107,16 +107,25 @@ by hand:
    "Trust the server's certificate" is ticked (SQL Server's own self-signed
    certificate is normal there; the connection is still encrypted).
 2. **How the bridge reads it.** Setting this up **changes your SQL Server**,
-   and nothing is changed before you confirm. Either let the setup **create a
-   dedicated login** (`askchief`, with a random password you never see) using
-   an administrator login that is used once and never saved; or, on Windows,
-   use **Windows sign-in** for the bridge's service account
-   (`NT SERVICE\askchief-bridge`); or **change nothing** and get the SQL for
-   your DBA to review and run (you then enter the login they created and the
-   setup checks it).
+   and nothing is changed before you confirm. The choices:
+   - **Windows sign-in, no password**: the bridge signs in as its service
+     account (`NT SERVICE\askchief-bridge`). Recommended on Windows when the
+     SQL Server is on this machine; its login is created right after the
+     service is installed. Not available on Linux or for a SQL Server on
+     another machine (shown greyed, with why).
+   - **A dedicated SQL Server login "askchief"** (a random password you never
+     see), created with an administrator login that is used once and never
+     saved. Recommended for a SQL Server on another machine or on Linux. A
+     server that only accepts Windows sign-in is said so here.
+   - **Change nothing: give me the SQL for our DBA**: the setup saves the
+     script for your DBA to review and run; you then enter the login they
+     created and the setup checks it.
+
+   Each choice's details and fields open only after Enter on it (Esc goes
+   back to the choices); moving the cursor never changes the screen.
 3. **Which database:** a list of the server's databases (yours first, the
    system ones last), the one a known product (an ERP, for example) is
-   recognised in already selected; "Other…" to type a name. On Windows, when
+   recognised in already selected; Enter on "Other…" to type a name. On Windows, when
    your own Windows account can already list them, this comes before step 2.
    **What's in it** then confirms what was recognised and that Ask Chief
    proposes what it needs.

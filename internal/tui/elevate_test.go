@@ -25,7 +25,7 @@ func TestAnOrdinaryWindowOffersToContinueAsAdministrator(t *testing.T) {
 	f := benefitHere()
 	m := newApp(f, winOpts())
 	press(t, m, "enter", "enter") // + Add a database → Benefit ERP
-	press(t, m, "down", "enter")  // Windows sign-in
+	signinWindows(t, m)
 	see(t, m, "Administrator rights needed", "Your Windows account can't open BDEMO from this window.",
 		"Windows only uses your administrator", "in a window started as administrator.",
 		"Continue as administrator", "Windows will ask for permission", "Go back", "choose another way to sign in")
@@ -48,7 +48,9 @@ func TestADeclinedPromptChangesNothing(t *testing.T) {
 	f := benefitHere()
 	f.elevateErr = ErrDeclined
 	m := newApp(f, winOpts())
-	press(t, m, "enter", "enter", "down", "enter", "enter")
+	press(t, m, "enter", "enter")
+	signinWindows(t, m)
+	press(t, m, "enter")
 	run(m, elevatedMsg{f.ContinueElevated(*m.pending)})
 	see(t, m, "Administrator rights needed", "Nothing was changed: the administrator prompt was declined.")
 	if m.Continued() || len(f.applied) != 0 {
@@ -98,7 +100,8 @@ func TestAnAdministratorStillRefusedSeesWhy(t *testing.T) {
 	o := winOpts()
 	o.Elevated, o.CanElevate = true, false
 	m := newApp(f, o)
-	press(t, m, "enter", "enter", "down", "enter")
+	press(t, m, "enter", "enter")
+	signinWindows(t, m)
 	if m.scr != scrSignin {
 		t.Fatalf("screen %v", m.scr)
 	}
@@ -110,7 +113,8 @@ func TestSeveralResumeTogether(t *testing.T) {
 	f := fastFake(configure.DatabaseChoice{Name: "BDEMO", Product: "Benefit ERP"}, configure.DatabaseChoice{Name: "DANAOS_PROD", Product: "DANAOS"})
 	f.windowsLists, f.windowsDenied = true, true
 	m := newApp(f, winOpts())
-	press(t, m, "enter", "enter", "down", "enter")
+	press(t, m, "enter", "enter")
+	signinWindows(t, m)
 	see(t, m, "Administrator rights needed", "can't open BDEMO from this window")
 	r := *m.pending
 	if len(r.Batch) != 2 || r.Batch[1].Draft.Database != "DANAOS_PROD" || r.Batch[1].Product != "DANAOS" {
@@ -148,8 +152,13 @@ func TestAnUnreadableDatabaseIsListedToCheck(t *testing.T) {
 		t.Fatalf("order:\n%s", v)
 	}
 	press(t, m, "down")
-	see(t, m, "▸ Sign in with a SQL Server login", "Admin login")
-	press(t, m, "tab", "sa", "tab", "pw", "enter")
+	see(t, m, "▸ Sign in with a SQL Server login")
+	notOn(t, m, "Admin login") // highlighting reveals nothing
+	press(t, m, "enter")
+	see(t, m, "Admin login", "Password")
+	press(t, m, "esc")
+	notOn(t, m, "Admin login")
+	press(t, m, "enter", "sa", "tab", "pw", "enter")
 	last := f.listed[len(f.listed)-1]
 	if last.AdminUser != "sa" || last.AdminPassword != "pw" {
 		t.Fatalf("listed %+v", last)

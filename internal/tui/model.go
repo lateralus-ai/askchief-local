@@ -138,6 +138,7 @@ type Model struct {
 	// screen's own Windows account could list them).
 	dbChoices            []configure.DatabaseChoice
 	dbCursor             int
+	dbOther              bool // typing a name after Enter on "Other…"
 	dbListErr, dbListRaw string
 	dbFirst              bool
 
@@ -146,15 +147,16 @@ type Model struct {
 	// ticked; fast: set up from there (no separate server, database or
 	// "What's in it" screens); fromHome: started from Home; keepAdmin: the
 	// administrator login was given up front and is kept for the sign-in.
-	localServers  []string
-	found         []foundDB
-	foundCursor   int
-	foundTicked   []bool
-	fast          bool
-	fromHome      bool
-	keepAdmin     bool
-	findFocus     int
-	defaultSignin []string
+	localServers   []string
+	found          []foundDB
+	foundCursor    int
+	foundTicked    []bool
+	fast           bool
+	fromHome       bool
+	keepAdmin      bool
+	findFocus      int
+	signinOpen     bool // an option's details and fields, opened by Enter
+	integratedOnly bool // the server only accepts Windows sign-in
 	// Several databases set up together, and the one on screen.
 	batch []*job
 	bi    int
@@ -220,12 +222,7 @@ func New(ctx context.Context, o Options) *Model {
 	m.rmName = input("", false)
 	m.rmAdminUser = input("sa", false)
 	m.rmAdminPass = input("", true)
-	m.signinOpts = []string{optCreate}
-	if o.Windows {
-		m.signinOpts = append(m.signinOpts, optWindows)
-	}
-	m.signinOpts = append(m.signinOpts, optDBA)
-	m.defaultSignin = m.signinOpts
+	m.signinOpts = []string{optCreate, optWindows, optDBA}
 	if o.Enrolled {
 		m.scr = scrHome
 		m.laterRun = true
@@ -743,16 +740,17 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 		if m.homeCursor < len(conns) {
 			c := conns[m.homeCursor]
 			m.fast, m.batch, m.keepAdmin = false, nil, false
-			m.signinOpts = m.defaultSignin
 			m.changing = true
 			m.server.SetValue(c.Server)
 			m.database.SetValue(c.Database)
 			m.trustCert = c.TrustServerCertificate
 			m.draft = configure.Draft{Name: c.Name, Server: c.Server, Port: c.Port, Database: c.Database,
 				Encrypt: c.Encrypt, TrustServerCertificate: c.TrustServerCertificate, Auth: c.Auth, Login: c.Login}
-			m.signinOpt = 0
+			m.arrangeSignin()
 			if c.Auth == "windows" {
 				m.signinOpt = m.optIndex(optWindows)
+			} else {
+				m.signinOpt = m.optIndex(optCreate)
 			}
 			m.toSigninKeep()
 			return m, nil
@@ -792,6 +790,41 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 // there is something for it to run (a database set up).
 func (m *Model) canInstallFromHome() bool {
 	return m.service != "" && !m.serviceInstalled && len(m.be.Connections()) > 0
+}
+
+// windowsSignin says why Windows sign-in can't be used for the current
+// server ("" when it can): only on Windows, and only for a SQL Server on
+// this machine (the bridge's service account exists only here).
+func (m *Model) windowsSignin() string {
+	if !m.windows {
+		return "not available on Linux"
+	}
+	if !sqllocal.IsLocal(strings.TrimSpace(m.server.Value()), m.hostname) {
+		return "only for a SQL Server on this machine"
+	}
+	return ""
+}
+
+// arrangeSignin orders the sign-in choices for the current server: the
+// recommended one first and selected (Windows sign-in for a SQL Server on
+// this Windows machine, else the dedicated SQL login), Windows sign-in kept
+// in the list but greyed when it can't be used, and no DBA path when
+// several databases are set up together.
+func (m *Model) arrangeSignin() {
+	opts := []string{optCreate, optWindows}
+	if m.windowsSignin() == "" {
+		opts = []string{optWindows, optCreate}
+	}
+	if len(m.batch) == 0 {
+		opts = append(opts, optDBA)
+	}
+	m.signinOpts, m.signinOpt = opts, 0
+	m.integratedOnly = false
+}
+
+// signinUsable: the option can be chosen.
+func (m *Model) signinUsable(opt string) bool {
+	return opt != optWindows || m.windowsSignin() == ""
 }
 
 func (m *Model) optIndex(opt string) int {
@@ -871,8 +904,6 @@ func (m *Model) serverKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) toConnection() tea.Cmd {
 	m.fast, m.batch, m.keepAdmin, m.fromHome, m.dbFirst = false, nil, false, false, false
 	m.candidates = nil
-	m.signinOpts = m.defaultSignin
-	m.signinOpt = 0
 	if len(connectionTypes) > 1 {
 		m.scr, m.err = scrType, ""
 		return nil
@@ -962,6 +993,7 @@ func (m *Model) listDatabases() tea.Cmd {
 func (m *Model) toDatabase(dbs []configure.DatabaseChoice, listErr string) {
 	m.scr, m.err = scrDatabase, ""
 	m.dbChoices, m.dbListErr, m.dbListRaw = dbs, listErr, ""
+	m.dbOther = len(dbs) == 0
 	m.dbCursor = len(dbs)
 	for i, d := range dbs {
 		if !d.System && d.Product != "" {
@@ -981,7 +1013,7 @@ func (m *Model) toDatabase(dbs []configure.DatabaseChoice, listErr string) {
 }
 
 func (m *Model) focusDatabase() {
-	if m.dbCursor == len(m.dbChoices) {
+	if m.dbOther {
 		m.database.Focus()
 	} else {
 		m.database.Blur()
@@ -989,52 +1021,70 @@ func (m *Model) focusDatabase() {
 }
 
 func (m *Model) databaseKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch k.String() {
-	case "up", "shift+tab":
-		if m.dbCursor > 0 {
-			m.dbCursor--
+	// Typing a name is a sub-step of "Other…", opened by Enter (or the
+	// whole screen when no databases could be listed); Esc closes it.
+	if m.dbOther {
+		switch k.String() {
+		case "esc":
+			if len(m.dbChoices) > 0 {
+				m.dbOther, m.err = false, ""
+				m.focusDatabase()
+				return m, nil
+			}
+			return m.databaseBack()
+		case "enter":
+			return m.databasePick(strings.TrimSpace(m.database.Value()))
 		}
-		m.focusDatabase()
-		return m, nil
-	case "down", "tab":
-		if m.dbCursor < len(m.dbChoices) {
-			m.dbCursor++
-		}
-		m.focusDatabase()
-		return m, nil
-	case "esc":
-		if m.dbFirst {
-			m.scr = scrServer
-		} else {
-			m.scr = scrSignin
-		}
-		return m, nil
-	case "enter":
-		name := strings.TrimSpace(m.database.Value())
-		if m.dbCursor < len(m.dbChoices) {
-			name = m.dbChoices[m.dbCursor].Name
-		}
-		if name == "" {
-			m.err = "Type the database's name."
-			return m, nil
-		}
-		m.database.SetValue(name)
-		if m.dbFirst {
-			// Picked before the sign-in: the sign-in comes next.
-			m.toSignin()
-			return m, nil
-		}
-		m.draft.Database = name
-		m.draft.Name = m.newName(connectionName(name), m.draft.Server, name)
-		return m, m.inspect()
-	}
-	if m.dbCursor == len(m.dbChoices) {
 		var cmd tea.Cmd
 		m.database, cmd = m.database.Update(k)
 		m.err = ""
 		return m, cmd
 	}
+	switch k.String() {
+	case "up", "shift+tab":
+		if m.dbCursor > 0 {
+			m.dbCursor--
+		}
+	case "down", "tab":
+		if m.dbCursor < len(m.dbChoices) {
+			m.dbCursor++
+		}
+	case "esc":
+		return m.databaseBack()
+	case "enter":
+		if m.dbCursor == len(m.dbChoices) {
+			m.dbOther = true
+			m.focusDatabase()
+			return m, nil
+		}
+		return m.databasePick(m.dbChoices[m.dbCursor].Name)
+	}
 	return m, nil
+}
+
+func (m *Model) databaseBack() (tea.Model, tea.Cmd) {
+	if m.dbFirst {
+		m.scr = scrServer
+	} else {
+		m.scr = scrSignin
+	}
+	return m, nil
+}
+
+func (m *Model) databasePick(name string) (tea.Model, tea.Cmd) {
+	if name == "" {
+		m.err = "Type the database's name."
+		return m, nil
+	}
+	m.database.SetValue(name)
+	if m.dbFirst {
+		// Picked before the sign-in: the sign-in comes next.
+		m.toSignin()
+		return m, nil
+	}
+	m.draft.Database = name
+	m.draft.Name = m.newName(connectionName(name), m.draft.Server, name)
+	return m, m.inspect()
 }
 
 // toSignin moves from the server screen to sign-in, starting a new draft.
@@ -1043,6 +1093,7 @@ func (m *Model) toSignin() {
 	srv := strings.TrimSpace(m.server.Value())
 	m.draft = configure.Draft{Name: m.newName(connectionName(dbn), srv, dbn), Server: srv, Database: dbn,
 		TrustServerCertificate: m.trustCert}
+	m.arrangeSignin()
 	m.toSigninKeep()
 }
 
@@ -1066,7 +1117,7 @@ func (m *Model) newName(base, server, database string) string {
 
 func (m *Model) toSigninKeep() {
 	m.scr, m.err = scrSignin, ""
-	m.signinFocus = 0
+	m.signinFocus, m.signinOpen = 0, false
 	m.adminUser.Blur()
 	m.adminPass.Blur()
 	if !m.keepAdmin {
@@ -1098,31 +1149,60 @@ func (m *Model) signinKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if opt != optWindows {
 		fields = 2
 	}
-	switch k.String() {
-	case "esc":
-		switch {
-		case m.changing || m.fromHome:
-			m.scr = scrHome
-		case m.fast:
-			m.toFound()
-		default:
-			m.scr = scrServer
+	// The options first: moving between them never changes the layout. An
+	// option's details and login fields open as a sub-step only on Enter,
+	// and Esc closes them again.
+	if !m.signinOpen {
+		switch k.String() {
+		case "esc":
+			switch {
+			case m.changing || m.fromHome:
+				m.scr = scrHome
+			case m.fast:
+				m.toFound()
+			default:
+				m.scr = scrServer
+			}
+		case "up", "shift+tab":
+			for i := m.signinOpt - 1; i >= 0; i-- {
+				if m.signinUsable(m.signinOpts[i]) {
+					m.signinOpt = i
+					break
+				}
+			}
+		case "down", "tab":
+			for i := m.signinOpt + 1; i < len(m.signinOpts); i++ {
+				if m.signinUsable(m.signinOpts[i]) {
+					m.signinOpt = i
+					break
+				}
+			}
+		case "enter":
+			if !m.signinUsable(opt) {
+				m.err = "Windows sign-in is " + m.windowsSignin() + "."
+				return m, nil
+			}
+			m.signinOpen, m.err = true, ""
+			if fields > 0 {
+				m.signinFocus = 1
+			}
+			m.focusSignin()
 		}
 		return m, nil
+	}
+	switch k.String() {
+	case "esc":
+		m.signinOpen, m.signinFocus, m.err = false, 0, ""
+		m.focusSignin()
+		return m, nil
 	case "up", "shift+tab":
-		if m.signinFocus == 0 {
-			if m.signinOpt > 0 {
-				m.signinOpt--
-			}
-		} else {
+		if m.signinFocus > 1 {
 			m.signinFocus--
 		}
 		m.focusSignin()
 		return m, nil
 	case "down", "tab":
-		if m.signinFocus == 0 && k.String() == "down" && m.signinOpt < len(m.signinOpts)-1 {
-			m.signinOpt++
-		} else if m.signinFocus < fields {
+		if m.signinFocus < fields {
 			m.signinFocus++
 		}
 		m.focusSignin()
@@ -1133,13 +1213,7 @@ func (m *Model) signinKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focusSignin()
 			return m, nil
 		}
-		if len(m.batch) > 0 {
-			return m, m.batchInspect()
-		}
-		if !m.changing && strings.TrimSpace(m.draft.Database) == "" {
-			return m, m.listDatabases()
-		}
-		return m, m.inspect()
+		return m, m.signinGo()
 	}
 	if m.signinFocus == 1 {
 		var cmd tea.Cmd
@@ -1152,6 +1226,17 @@ func (m *Model) signinKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+// signinGo signs in with the chosen option.
+func (m *Model) signinGo() tea.Cmd {
+	if len(m.batch) > 0 {
+		return m.batchInspect()
+	}
+	if !m.changing && strings.TrimSpace(m.draft.Database) == "" {
+		return m.listDatabases()
+	}
+	return m.inspect()
 }
 
 func (m *Model) focusSignin() {

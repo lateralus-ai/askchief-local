@@ -42,6 +42,8 @@ type fake struct {
 	windowsDenied bool
 	resumes       []Resume
 	elevateErr    error
+	// sqlErr: what a SQL login's sign-in meets (e.g. a Windows-only server)
+	sqlErr error
 	// removal
 	noUninstall     bool
 	uninstalled     bool
@@ -110,6 +112,9 @@ func deliaDBs() []configure.DatabaseChoice {
 
 func (f *fake) Inspect(_ context.Context, d configure.Draft) (*configure.Inspection, error) {
 	f.inspected = append(f.inspected, d)
+	if f.sqlErr != nil && d.AdminUser != "" {
+		return nil, f.sqlErr
+	}
 	if f.windowsDenied && d.Auth == "windows" && d.AdminUser == "" {
 		return nil, errors.New(`connecting to ` + d.Server + `/` + d.Database + `: mssql: login error: Cannot open database "` + d.Database + `" requested by the login. The login failed.`)
 	}
@@ -281,9 +286,9 @@ func TestTheFirstRun(t *testing.T) {
 	see(t, m, "Step 1 of 6 · Database server")
 	press(t, m, `DELIA-01\SQLEXPRESS`, "enter")
 	// The database isn't known yet: the sign-in comes first, then the list.
-	see(t, m, "Step 2 of 6 · How the bridge reads the database", "CHANGES your SQL Server", "a user for it in the database",
+	see(t, m, "Step 2 of 6 · How the bridge reads the database", "CHANGES your SQL Server", `A dedicated SQL Server login "askchief"`,
 		"Change nothing: give me the SQL for our DBA")
-	press(t, m, "tab", "sa", "tab", "secret", "enter")
+	signinSQL(t, m, "sa", "secret")
 	if len(f.listed) != 1 || f.listed[0].AdminUser != "sa" || f.listed[0].Database != "" {
 		t.Fatalf("listed %+v", f.listed)
 	}
@@ -371,7 +376,8 @@ func TestTheDBAPathChangesNothing(t *testing.T) {
 	m.homeCursor = 0
 	m.scr = scrType
 	press(t, m, "enter", "SRV", "enter")
-	press(t, m, "down", "tab", "reader", "tab", "pw", "enter")
+	pickSignin(t, m, optDBA)
+	press(t, m, "enter", "reader", "tab", "pw", "enter")
 	// The DBA path's reading login lists the databases too.
 	if f.listed[0].Mode != "dba" || f.listed[0].AdminUser != "reader" {
 		t.Fatalf("listed %+v", f.listed[0])
@@ -403,7 +409,7 @@ func TestALaterRunOpensOnHome(t *testing.T) {
 		"BDELIA", "DELIA-01 · Benefit ERP · 51 tables", "+ Add a database")
 	press(t, m, "enter")
 	see(t, m, "Sign in as an administrator to change what's shared")
-	press(t, m, "tab", "sa", "tab", "pw", "enter")
+	signinSQL(t, m, "sa", "pw")
 	if f.inspected[0].Login != "askchief" || f.inspected[0].Mode != "create" {
 		t.Fatalf("draft %+v", f.inspected[0])
 	}
@@ -496,7 +502,8 @@ func TestTheServersOwnCertificateCanBeTrusted(t *testing.T) {
 	press(t, m, "enter", "SRV", "tab", "space")
 	see(t, m, "[x] Trust the server's certificate")
 	press(t, m, "enter")
-	press(t, m, "tab", "sa", "tab", "pw", "enter", "enter")
+	signinSQL(t, m, "sa", "pw")
+	press(t, m, "enter")
 	if !f.listed[0].TrustServerCertificate || !f.inspected[0].TrustServerCertificate {
 		t.Fatalf("draft %+v", f.inspected[0])
 	}
@@ -595,7 +602,9 @@ func TestALocalSQLServerIsSuggested(t *testing.T) {
 	if m.server.Value() != `localhost\SQLEXPRESS` || !m.trustCert {
 		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
 	}
-	press(t, m, "enter", "tab", "sa", "tab", "pw", "enter", "enter")
+	press(t, m, "enter")
+	signinSQL(t, m, "sa", "pw")
+	press(t, m, "enter")
 	if d := f.inspected[0]; d.Server != `localhost\SQLEXPRESS` || !d.TrustServerCertificate || d.Database != "BDELIA" {
 		t.Fatalf("draft %+v", d)
 	}
@@ -797,8 +806,11 @@ func TestTheWindowsAccountListsTheDatabasesFirst(t *testing.T) {
 	}
 	see(t, m, "Step 2 of 6 · Which database", "Databases on DELIA-01", "BDELIA", "looks like Benefit ERP")
 	press(t, m, "enter")
-	see(t, m, "Step 3 of 6 · How the bridge reads BDELIA", "a user for it in BDELIA")
-	press(t, m, "tab", "sa", "tab", "pw", "enter")
+	// A SQL Server on another machine: the SQL login is recommended, and
+	// Windows sign-in is listed greyed with why.
+	see(t, m, "Step 3 of 6 · How the bridge reads BDELIA", `▸ A dedicated SQL Server login "askchief"  (recommended)`,
+		"Windows sign-in, no password  (only for a SQL Server on this machine)")
+	signinSQL(t, m, "sa", "pw")
 	if len(f.listed) != 1 {
 		t.Fatalf("listed again %+v", f.listed)
 	}
@@ -828,7 +840,8 @@ func TestAWindowsAccountThatCantListIsNoError(t *testing.T) {
 func TestADatabaseCanBeTypedWhenTheyCantBeListed(t *testing.T) {
 	f := &fake{inspection: benefit(), dbErr: errors.New("VIEW ANY DATABASE permission denied")}
 	m := newApp(f, Options{Enrolled: true})
-	press(t, m, "enter", "DELIA-01", "enter", "tab", "sa", "tab", "pw", "enter")
+	press(t, m, "enter", "DELIA-01", "enter")
+	signinSQL(t, m, "sa", "pw")
 	see(t, m, "The databases couldn't be listed", "VIEW ANY DATABASE permission denied", "Type its name below")
 	press(t, m, "enter")
 	see(t, m, "Type the database's name.")
@@ -842,9 +855,13 @@ func TestADatabaseCanBeTypedWhenTheyCantBeListed(t *testing.T) {
 func TestOtherLetsTheDatabaseBeTyped(t *testing.T) {
 	f := &fake{inspection: benefit(), dbs: deliaDBs()}
 	m := newApp(f, Options{Enrolled: true})
-	press(t, m, "enter", "DELIA-01", "enter", "tab", "sa", "tab", "pw", "enter")
+	press(t, m, "enter", "DELIA-01", "enter")
+	signinSQL(t, m, "sa", "pw")
 	press(t, m, "down", "down", "down") // past master and msdb to "Other…"
-	see(t, m, "type the name")
+	see(t, m, "▸ Other…")
+	notOn(t, m, "Name ") // highlighting reveals nothing
+	press(t, m, "enter")
+	see(t, m, "Name")
 	press(t, m, "ARCHIVE", "enter")
 	if d := f.inspected[0]; d.Database != "ARCHIVE" {
 		t.Fatalf("draft %+v", d)
