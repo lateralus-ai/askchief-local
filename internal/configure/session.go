@@ -147,6 +147,8 @@ type inspection struct {
 	user                    string
 	current                 []grants.Perm
 	adminRan                bool
+	// others: the other databases the product's objects are in (lowercase).
+	others map[string]*otherDB
 }
 
 // Catalog loads the detection catalog once per session.
@@ -244,6 +246,17 @@ func (s *Session) Inspect(ctx context.Context, d Draft) (*Inspection, error) {
 	if m := cat.Detect(names); m != nil {
 		prod = m.Product
 		out.Product = &ProductInfo{ID: prod.ID, Name: prod.Name, Found: m.Found, Of: m.Of}
+	}
+	if prod != nil && d.lists() {
+		more, others := s.inspectOthers(ctx, d, prod, d.Login)
+		inv = append(inv, more...)
+		defer func() {
+			s.mu.Lock()
+			if in := s.inspected[strings.ToLower(d.Name)]; in != nil {
+				in.others = others
+			}
+			s.mu.Unlock()
+		}()
 	}
 	_, saved := s.saved(d.Name, d.Database)
 	user := d.Login
@@ -370,7 +383,13 @@ func (s *Session) Preview(name string, choices []Choice) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return grants.Script(in.user, in.current, grants.Desired(objs)), nil
+	own, _, _ := splitByDatabase(objs)
+	out := grants.Script(in.user, in.current, grants.Desired(own))
+	for _, ot := range in.otherScripts(objs) {
+		out = append(out, "USE "+grants.Quote(ot.name)+";")
+		out = append(out, ot.statements...)
+	}
+	return out, nil
 }
 
 // Result is what Apply did.
@@ -443,9 +462,15 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 		if err != nil {
 			return nil, err
 		}
-		res.Statements = grants.Script(user, current, grants.Desired(objs))
+		own, _, _ := splitByDatabase(objs)
+		res.Statements = grants.Script(user, current, grants.Desired(own))
 		if err := a.Apply(ctx, res.Statements); err != nil {
 			return nil, fmt.Errorf("applying the grants (nothing was changed): %w", err)
+		}
+		more, err := s.applyOthers(ctx, d, in, objs, password)
+		res.Statements = append(res.Statements, more...)
+		if err != nil {
+			return nil, fmt.Errorf("applying the grants in another database: %w", err)
 		}
 		if res.PublicReadable, err = a.PublicReadable(ctx); err != nil {
 			return nil, err
@@ -454,6 +479,7 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 	sel := &config.Selection{Objects: objs, CatalogVersion: cat.Version, AppliedAt: s.now()}
 	if in.product != nil {
 		sel.Product, sel.ProductName, sel.Known = in.product.ID, in.product.Name, in.product.Keys()
+		sel.Files = filesGranted(in.product, objs, d.Database)
 	}
 	conn.Selection = sel
 	conn.CreatedLogin = d.Mode == "create" && d.Auth == "sql"
@@ -477,11 +503,16 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 			return nil, fmt.Errorf("signing in as %s to check its permissions: %w", conn.User, err)
 		}
 		eff, err := db.ReadEffective(ctx, pool.DB())
-		pool.Close()
 		if err != nil {
+			pool.Close()
 			return nil, err
 		}
 		r := db.Compare(sel, eff)
+		if more, err := db.OtherMissing(ctx, pool.DB(), sel); err == nil && len(more) > 0 {
+			r.Missing = append(r.Missing, more...)
+			r.OK = false
+		}
+		pool.Close()
 		res.Check = &r
 	}
 	if d.Stage != "database" {
@@ -618,4 +649,46 @@ func (s *Session) Databases(ctx context.Context, d Draft) ([]DatabaseChoice, err
 	}
 	sort.SliceStable(out, func(i, j int) bool { return !out[i].System && out[j].System })
 	return out, nil
+}
+
+// filesGranted is where the product keeps attached files' contents, when its
+// table is among the granted objects (in the connection's database or another
+// on the server); nil otherwise.
+func filesGranted(prod *catalog.Product, objs []config.Grant, database string) *config.Files {
+	f := prod.Files
+	if f == nil {
+		return nil
+	}
+	schema := f.Schema
+	if schema == "" {
+		schema = "dbo"
+	}
+	other := f.Database
+	if strings.EqualFold(other, database) {
+		other = ""
+	}
+	for _, g := range objs {
+		if g.Read && strings.EqualFold(g.Database, other) && strings.EqualFold(g.Schema, schema) && strings.EqualFold(g.Name, f.Table) &&
+			hasColumns(g.Columns, f.KeyColumn, f.DataColumn) {
+			return &config.Files{Database: other, Schema: g.Schema, Table: g.Name, KeyColumn: f.KeyColumn, DataColumn: f.DataColumn}
+		}
+	}
+	return nil
+}
+
+// hasColumns: a grant of the whole table (no columns), or one naming each.
+func hasColumns(granted []string, want ...string) bool {
+	if len(granted) == 0 {
+		return true
+	}
+	for _, w := range want {
+		found := false
+		for _, g := range granted {
+			found = found || strings.EqualFold(g, w)
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }

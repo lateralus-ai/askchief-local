@@ -107,6 +107,12 @@ jobs:
           go build -o "$env:RUNNER_TEMP\askchief-bridge.exe" ./cmd/askchief-bridge
           $env:ASKCHIEF_BRIDGE_EXE = "$env:RUNNER_TEMP\askchief-bridge.exe"
           go test -count=1 -v -timeout 15m ./internal/install/it
+      - name: files in another database, end to end
+        env:
+          ASKCHIEF_FILES_IT: "1"
+          ASKCHIEF_IT_SERVER: localhost
+          ASKCHIEF_IT_SA_PASSWORD: It-Linux-Pass-1!Aa
+        run: go test -count=1 -v -timeout 5m -run TestFilesInAnotherDatabaseIT ./internal/configure
   linux-install:
     # Linux: the same end to end as a systemd service under its own user,
     # with SQL Server in a container.

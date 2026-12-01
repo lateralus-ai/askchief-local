@@ -60,7 +60,7 @@ func TestInitializeAndList(t *testing.T) {
 	for _, tl := range tools {
 		names = append(names, tl.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "list_tables,describe,query,execute" {
+	if strings.Join(names, ",") != "list_tables,describe,query,fetch_file,execute" {
 		t.Fatalf("tools %v", names)
 	}
 }

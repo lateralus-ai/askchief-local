@@ -17,10 +17,15 @@ your IT team can read exactly what it does.
 
 - Connects out to the relay with its own credential and keeps that connection
   open (reconnecting if it drops). Honours `HTTPS_PROXY`.
-- Offers Ask Chief four tools on each configured database connection:
+- Offers Ask Chief these tools on each configured database connection:
   - `list_tables`: the tables, views and functions its login can read.
   - `describe`: the readable columns of a table.
   - `query`: one read-only `SELECT` query (details below).
+  - `fetch_file`: one attached file, by its key, when the product keeps
+    files in a table you granted (Benefit's attachments, for instance). Read
+    in chunks of at most 32 MB with a fixed, parameterised `SUBSTRING`, and
+    sent straight to a one-time Google Cloud Storage upload link Ask Chief
+    gives for that file (no other destination is accepted); at most 200 MB.
   - `execute`: writes. **Always refused** in this version.
 - Sends a heartbeat every 30 seconds: its version, and for each connection its
   name, type, database name, the product recognised, a fingerprint of what the
@@ -37,13 +42,14 @@ your IT team can read exactly what it does.
   or external data access in it; it then runs inside a transaction that is
   always rolled back. See [`internal/sqlguard`](internal/sqlguard) and
   [`internal/db`](internal/db).
-- **Run anything else.** There is no remote shell, no file access and no
-  command execution.
+- **Run anything else.** There is no remote shell, no access to files on the
+  server and no command execution.
 
 ## What leaves your server
 
 Only the results of the queries Ask Chief asks for (at most 5,000 rows and
-about 8 MB per query), the table and column names the login can read, and the
+about 8 MB per query), the attached files it asks for (only from a file
+table you granted), the table and column names the login can read, and the
 heartbeat above. **The database password never leaves your server.**
 
 ## Limits on every query

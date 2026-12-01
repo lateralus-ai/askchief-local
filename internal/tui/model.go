@@ -1696,6 +1696,13 @@ func (m *Model) moduleState(module string) (string, int, string) {
 	case partial:
 		note = "partial: only the columns Ask Chief needs"
 	}
+	if note == "" {
+		for _, mod := range m.insp.Modules {
+			if mod.ID == module {
+				note = mod.Description
+			}
+		}
+	}
 	return box, len(idx), note
 }
 

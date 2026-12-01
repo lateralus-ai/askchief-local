@@ -1019,5 +1019,13 @@ func changeLines(c *configure.Changes) []string {
 			lines = append(lines, fmt.Sprintf("revoke %d permission%s you unticked", c.Revokes, plural(c.Revokes)))
 		}
 	}
+	for _, o := range c.Others {
+		if o.CreateUser {
+			lines = append(lines, "create user \""+c.Login+"\" in database "+o.Database)
+		}
+		if o.Tables > 0 && c.FirstTime {
+			lines = append(lines, fmt.Sprintf("grant it SELECT on %d table%s in database %s", o.Tables, plural(o.Tables), o.Database))
+		}
+	}
 	return lines
 }

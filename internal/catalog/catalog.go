@@ -46,19 +46,38 @@ type Product struct {
 	Objects     []Object `json:"objects"`
 	// Technical adds name patterns hidden behind "Show technical tables".
 	Technical []string `json:"technical,omitempty"`
+	// Files, when set, is where the product keeps the contents of files
+	// attached to its records: the bridge's fetch_file reads one by its key.
+	Files *Files `json:"files,omitempty"`
+}
+
+// Files names the table holding attached files' contents, by its key and
+// data columns; it may be in another database on the same server.
+type Files struct {
+	Database   string `json:"database,omitempty"`
+	Schema     string `json:"schema,omitempty"` // default "dbo"
+	Table      string `json:"table"`
+	KeyColumn  string `json:"key_column"`
+	DataColumn string `json:"data_column"`
 }
 
 // Module groups objects on the screen.
 type Module struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Description is a plain line shown beside the module when nothing else
+	// needs saying about it (what the module holds).
+	Description string `json:"description,omitempty"`
 }
 
 // Object is the catalog's proposal for one table or function.
 type Object struct {
-	Schema string `json:"schema,omitempty"` // default "dbo"
-	Name   string `json:"name"`
-	Module string `json:"module,omitempty"`
+	// Database, when set, is another database on the same server that holds
+	// this object (e.g. a product's file store); its grants are made there.
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema,omitempty"` // default "dbo"
+	Name     string `json:"name"`
+	Module   string `json:"module,omitempty"`
 	// Purpose is a short line on what the object holds.
 	Purpose string `json:"purpose,omitempty"`
 	// Pretick: Read is ticked the first time the screen runs.
@@ -87,8 +106,28 @@ func (o Object) SchemaOrDefault() string {
 	return o.Schema
 }
 
-// Key names the object as schema.name.
-func (o Object) Key() string { return o.SchemaOrDefault() + "." + o.Name }
+// Key names the object as schema.name, or database.schema.name for an
+// object in another database.
+func (o Object) Key() string {
+	if o.Database != "" {
+		return o.Database + "." + o.SchemaOrDefault() + "." + o.Name
+	}
+	return o.SchemaOrDefault() + "." + o.Name
+}
+
+// OtherDatabases lists the other databases the product's objects are in.
+func (p *Product) OtherDatabases() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, o := range p.Objects {
+		if o.Database != "" && !seen[strings.ToLower(o.Database)] {
+			seen[strings.ToLower(o.Database)] = true
+			out = append(out, o.Database)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
 
 // Envelope is the signed form the relay serves.
 type Envelope struct {
@@ -181,6 +220,9 @@ func Parse(b []byte) (*Catalog, error) {
 			if len(o.Columns) > 0 && len(o.ExcludeColumns) > 0 {
 				return nil, fmt.Errorf("catalog: %s: columns and exclude_columns are exclusive", o.Key())
 			}
+		}
+		if f := p.Files; f != nil && (f.Table == "" || f.KeyColumn == "" || f.DataColumn == "") {
+			return nil, fmt.Errorf("catalog: product %q: files needs a table, a key_column and a data_column", p.ID)
 		}
 	}
 	return &c, nil

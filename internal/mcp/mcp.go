@@ -8,11 +8,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 
 	"github.com/lateralus-ai/askchief-local/internal/db"
 	"github.com/lateralus-ai/askchief-local/internal/sqlguard"
+	"github.com/lateralus-ai/askchief-local/internal/upload"
 )
+
+// File transfer limits (fetch_file).
+const (
+	DefaultChunkBytes = 8 << 20
+	MaxChunkBytes     = 32 << 20
+	DefaultMaxFile    = 200 << 20
+)
+
+// UploadPrefixes are where fetch_file may send a file: Google Cloud
+// Storage's resumable upload sessions, which Ask Chief creates.
+var UploadPrefixes = []string{"https://storage.googleapis.com/upload/storage/"}
 
 // Protocol versions the bridge speaks, newest first.
 var protocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
@@ -25,6 +38,12 @@ type Server struct {
 	writes  atomic.Bool
 	// OnRotateToken is called with a new bridge token the relay sent.
 	OnRotateToken func(token string) error
+	// Uploader sends fetch_file's chunks (nil: a default one); UploadTo
+	// overrides UploadPrefixes (tests); MaxFileBytes caps a file (0: the
+	// default).
+	Uploader     *upload.Uploader
+	UploadTo     []string
+	MaxFileBytes int64
 }
 
 // NewServer makes a server over the given connections.
@@ -167,6 +186,9 @@ func toolError(err error) map[string]any {
 var errUnknownTool = errors.New("unknown tool")
 
 type args struct {
+	Key        string         `json:"key"`
+	UploadURL  string         `json:"upload_url"`
+	ChunkBytes int            `json:"chunk_bytes"`
 	Connection string         `json:"connection"`
 	Schema     string         `json:"schema"`
 	Table      string         `json:"table"`
@@ -219,8 +241,67 @@ func (s *Server) call(ctx context.Context, name string, raw json.RawMessage) (an
 			return nil, fmt.Errorf("database error: %w", err)
 		}
 		return res, nil
+	case "fetch_file":
+		return s.fetchFile(ctx, src, a)
 	}
 	return nil, fmt.Errorf("%w: %s", errUnknownTool, name)
+}
+
+// fetchFile sends one attached file, read in chunks from the granted file
+// table by its key, to an Ask Chief upload session; never the whole file in
+// memory.
+func (s *Server) fetchFile(ctx context.Context, src db.Source, a args) (any, error) {
+	fs, ok := src.(db.FileSource)
+	if !ok {
+		return nil, errors.New("this connection can't read files")
+	}
+	if a.Key == "" || a.UploadURL == "" {
+		return nil, errors.New("key and upload_url are required")
+	}
+	allowed := false
+	prefixes := s.UploadTo
+	if prefixes == nil {
+		prefixes = UploadPrefixes
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(a.UploadURL, p) {
+			allowed = true
+		}
+	}
+	if !allowed {
+		return nil, errors.New("upload_url is not an Ask Chief upload session")
+	}
+	chunk := a.ChunkBytes
+	if chunk <= 0 {
+		chunk = DefaultChunkBytes
+	}
+	chunk = min(chunk, MaxChunkBytes) / upload.Quantum * upload.Quantum
+	if chunk == 0 {
+		chunk = upload.Quantum
+	}
+	limit := s.MaxFileBytes
+	if limit <= 0 {
+		limit = DefaultMaxFile
+	}
+	size, err := fs.FileSize(ctx, a.Key)
+	if err != nil {
+		return nil, err
+	}
+	if size > limit {
+		return nil, fmt.Errorf("the file is %d MB, over this bridge's %d MB limit", size>>20, limit>>20)
+	}
+	u := s.Uploader
+	if u == nil {
+		u = &upload.Uploader{}
+	}
+	read := func(ctx context.Context, off int64, n int) ([]byte, error) {
+		return fs.FileChunk(ctx, a.Key, off, n)
+	}
+	res, err := u.Send(ctx, a.UploadURL, size, chunk, read)
+	if err != nil {
+		return nil, fmt.Errorf("sending the file: %w", err)
+	}
+	return res, nil
 }
 
 func (s *Server) tools() []any {
@@ -240,6 +321,13 @@ func (s *Server) tools() []any {
 				"sql":        map[string]any{"type": "string"},
 				"params":     map[string]any{"type": "object", "description": "Values for @name parameters: strings, numbers, booleans or null."},
 			}, "connection", "sql"),
+		tool("fetch_file", "Send one attached file, by its key in the granted file table, to an Ask Chief upload session (in chunks; nothing is written to the database).",
+			map[string]any{
+				"connection":  conn,
+				"key":         map[string]any{"type": "string", "description": "The file's key (e.g. its GUID)."},
+				"upload_url":  map[string]any{"type": "string", "description": "The resumable upload session Ask Chief created."},
+				"chunk_bytes": map[string]any{"type": "integer", "description": "Chunk size, a multiple of 256 KiB (default 8 MiB)."},
+			}, "connection", "key", "upload_url"),
 		tool("execute", "Writes. Off on this bridge: always refused.",
 			map[string]any{"connection": conn}, "connection"),
 	}
