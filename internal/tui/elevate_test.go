@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/lateralus-ai/askchief-local/internal/configure"
@@ -137,8 +138,17 @@ func TestAnUnreadableDatabaseIsListedToCheck(t *testing.T) {
 	drain(m, m.Init())
 	see(t, m, `+ BDEMO on localhost\SQLEXPRESS: check what it is`, "+ Add a database")
 	press(t, m, "enter")
-	see(t, m, "Check what's in BDEMO", "but can't read inside it from", "Sign in with a SQL Server login",
-		"Continue as administrator", "Back", "Admin login")
+	// Continuing as administrator is first and selected; the login's
+	// fields show only once its option is chosen.
+	see(t, m, "Check what's in BDEMO", "but can't read inside it from", "▸ Continue as administrator",
+		"Windows will ask for permission (recommended)", "Sign in with a SQL Server login", "Back")
+	notOn(t, m, "Admin login")
+	if v := m.View(); strings.Index(v, "Continue as administrator") > strings.Index(v, "Sign in with a SQL Server login") ||
+		strings.Index(v, "Sign in with a SQL Server login") > strings.Index(v, "Back") {
+		t.Fatalf("order:\n%s", v)
+	}
+	press(t, m, "down")
+	see(t, m, "▸ Sign in with a SQL Server login", "Admin login")
 	press(t, m, "tab", "sa", "tab", "pw", "enter")
 	last := f.listed[len(f.listed)-1]
 	if last.AdminUser != "sa" || last.AdminPassword != "pw" {
@@ -168,9 +178,7 @@ func TestTheFoundScreenListsWhatToCheck(t *testing.T) {
 	see(t, m, "Found on this machine", "DANAOS  DANAOS_PROD on", `BDEMO on localhost\SQLEXPRESS: check what it is`, "Enter set it up")
 	notOn(t, m, "[x]")
 	press(t, m, "down", "enter")
-	see(t, m, "Check what's in BDEMO")
-	press(t, m, "down")
-	see(t, m, "▸ Continue as administrator")
+	see(t, m, "Check what's in BDEMO", "▸ Continue as administrator")
 	press(t, m, "enter")
 	run(m, elevatedMsg{f.ContinueElevated(*m.pending)})
 	if r := f.resumes[0]; r.Step != "scan" {

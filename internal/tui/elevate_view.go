@@ -21,7 +21,7 @@ func (m *Model) viewElevate() string {
 	}
 	b.WriteString(indent(wrap(why, m.textWidth()-4), 2) + "\n\n")
 	title, how := m.adminWords()
-	b.WriteString(m.item(m.elevateCursor == 0, fmt.Sprintf("%-32s %s", title, sDim.Render(how))) + "\n")
+	b.WriteString(m.item(m.elevateCursor == 0, fmt.Sprintf("%-32s %s", title, sDim.Render(how+" (recommended)"))) + "\n")
 	b.WriteString(m.item(m.elevateCursor == 1, fmt.Sprintf("%-32s %s", "Go back", sDim.Render("choose another way to sign in"))))
 	return b.String()
 }
@@ -46,7 +46,7 @@ func (m *Model) viewCheck() string {
 				b.WriteString(field("  Password", m.adminPass.View(), m.checkFocus == 2) + "\n")
 			}
 		case "elevate":
-			b.WriteString(m.item(on, fmt.Sprintf("%-32s %s", title, sDim.Render(how))) + "\n")
+			b.WriteString(m.item(on, fmt.Sprintf("%-32s %s", title, sDim.Render(how+" (recommended)"))) + "\n")
 		case "back":
 			b.WriteString(m.item(on, "Back"))
 		}

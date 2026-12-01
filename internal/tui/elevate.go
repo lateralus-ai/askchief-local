@@ -176,11 +176,13 @@ func (m *Model) toCheck(f foundDB, back screen) {
 }
 
 func (m *Model) checkOpts() []string {
-	opts := []string{"admin"}
+	// Continuing as administrator comes first and is the default: on this
+	// machine it is usually the shortest way in.
+	var opts []string
 	if m.canElevate && !m.elevated {
 		opts = append(opts, "elevate")
 	}
-	return append(opts, "back")
+	return append(opts, "admin", "back")
 }
 
 func (m *Model) focusCheck() {
