@@ -17,6 +17,66 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+  fuzz:
+    # Every fuzz target for a short while on each change; a crash fails the
+    # check and prints the input (go test writes it under testdata/fuzz).
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - ./internal/sqlguard FuzzCheck
+          - ./internal/mcp FuzzHandle
+          - ./internal/catalog FuzzParse
+          - ./internal/catalog FuzzOpenTampered
+          - ./internal/catalog FuzzEnvelopeJSON
+          - ./internal/grants FuzzQuote
+          - ./internal/grants FuzzScript
+          - ./internal/config FuzzLoad
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: fuzz 30 s
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -- $TARGET
+          go test -run='^$' -fuzz="^$2\$" -fuzztime=30s "$1"
+  sql-server:
+    # Against a real SQL Server: every query the guard accepts (its corpus and
+    # a minute of fuzzing) runs as a sysadmin and must change nothing; and the
+    # grant scripts, over odd names in two collations, leave the login with
+    # exactly the selection.
+    runs-on: ubuntu-latest
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Fuzz-Pass-1!Aa
+        ports:
+          - 1433:1433
+    env:
+      ASKCHIEF_FUZZ_SQL: sqlserver://sa:Fuzz-Pass-1!Aa@localhost:1433?encrypt=true&TrustServerCertificate=true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: wait for SQL Server
+        run: for i in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/1433) 2>/dev/null && sleep 10 && exit 0; sleep 2; done; exit 1
+      - name: guard corpus against SQL Server
+        run: go test -count=1 -run=FuzzCheck ./internal/sqlguard
+      - name: guard fuzz against SQL Server (60 s)
+        run: go test -run='^$' -fuzz='^FuzzCheck$' -fuzztime=60s -parallel=1 ./internal/sqlguard
+      - name: grants round trip (default collation)
+        run: go test -count=1 -run=TestGrantsRoundTripOnSQLServer ./internal/db
+      - name: grants round trip (Greek_CI_AS)
+        env:
+          ASKCHIEF_FUZZ_COLLATION: Greek_CI_AS
+        run: go test -count=1 -run=TestGrantsRoundTripOnSQLServer ./internal/db
   windows:
     # Windows: unit tests (DPAPI included), then the self-installing bridge
     # end to end with SQL Server Express: setup as the user, install as the
