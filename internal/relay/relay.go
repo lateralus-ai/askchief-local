@@ -368,3 +368,14 @@ func (c *Client) heartbeat(ctx context.Context, send func([]byte) error, cache *
 	}
 	c.state(true, nil)
 }
+
+// Enroll exchanges a one-time enrollment token for the bridge's id and
+// permanent token, as the service does on its first connection. The
+// configuration screen uses it so that, on a fresh install, it can fetch the
+// signed detection catalog (which needs the bridge token) before the service
+// has ever run.
+func Enroll(ctx context.Context, relayURL, version, enrollment string) (bridgeID, token string, err error) {
+	c := &Client{RelayURL: relayURL, Version: version, Server: mcp.NewServer(version, nil)}
+	c.defaults()
+	return c.enroll(ctx, enrollment)
+}
