@@ -156,7 +156,15 @@ function syncMode() {
 }
 $("f-mode").onchange = syncMode; $("f-auth").onchange = syncMode;
 $("add").onclick = () => { for (const id of ["f-name", "f-server", "f-port", "f-database", "f-login", "f-loginpw", "f-admin", "f-adminpw"]) $(id).value = ""; showForm(); };
-function editConn(x) { $("f-name").value = x.name; $("f-server").value = x.server; $("f-database").value = x.database; $("f-login").value = x.login || ""; $("f-auth").value = x.auth || "sql"; showForm(); }
+function editConn(x) {
+  $("f-name").value = x.name; $("f-server").value = x.server; $("f-port").value = x.port || ""; $("f-database").value = x.database;
+  $("f-encrypt").value = x.encrypt || "true"; $("f-trust").value = x.trust_server_certificate ? "1" : "0";
+  $("f-login").value = x.login || ""; $("f-auth").value = x.auth || "sql";
+  // A login the screen created is managed here again; one a DBA made stays "existing".
+  $("f-mode").value = x.created_login || (x.auth === "windows") ? "create" : "existing";
+  $("f-loginpw").value = ""; $("f-admin").value = ""; $("f-adminpw").value = "";
+  showForm();
+}
 function showForm() { $("form-card").classList.remove("hidden"); $("objects-card").classList.add("hidden"); $("result-card").classList.add("hidden"); $("footer").classList.add("hidden"); syncMode(); $("f-name").focus(); }
 
 function readDraft() {
@@ -283,7 +291,13 @@ function showResult(res) {
     else {
       const lines = [];
       if (c.missing && c.missing.length) lines.push("Missing: " + c.missing.join(", "));
-      if (c.extra && c.extra.length) lines.push("Also readable: " + c.extra.slice(0, 30).join(", ") + (c.extra.length > 30 ? " and " + (c.extra.length - 30) + " more" : ""));
+      if (c.extra && c.extra.length) {
+        const pub = new Set((res.public_readable || []).map(k => k.toLowerCase()));
+        const viaPublic = c.extra.filter(e => pub.has(e.split(/[ (]/)[0].toLowerCase()));
+        const other = c.extra.filter(e => !viaPublic.includes(e));
+        if (other.length) lines.push("Also readable: " + other.slice(0, 30).join(", ") + (other.length > 30 ? " and " + (other.length - 30) + " more" : ""));
+        if (viaPublic.length) lines.push("Readable by everyone through the public role (revoke it from public to remove it): " + viaPublic.slice(0, 30).join(", "));
+      }
       if (c.roles && c.roles.length) lines.push("Role memberships: " + c.roles.join(", "));
       if (c.sysadmin) lines.push("The login is a sysadmin.");
       if (c.database_wide && c.database_wide.length) lines.push("Database-wide permissions: " + c.database_wide.join(", "));

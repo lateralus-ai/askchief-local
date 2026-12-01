@@ -152,12 +152,13 @@ func (a *Admin) Permissions(ctx context.Context, principal string) ([]grants.Per
 }
 
 const wideSQL = `
-SELECT CASE dp.class WHEN 0 THEN 'DATABASE' ELSE 'SCHEMA::' + SCHEMA_NAME(dp.major_id) END + ' ' + dp.permission_name
+SELECT (CASE dp.class WHEN 0 THEN N'DATABASE' ELSE N'SCHEMA::' + SCHEMA_NAME(dp.major_id) COLLATE DATABASE_DEFAULT END
+        + N' ' + dp.permission_name COLLATE DATABASE_DEFAULT) COLLATE DATABASE_DEFAULT
 FROM sys.database_permissions dp
 WHERE dp.class IN (0, 3) AND dp.state IN ('G', 'W') AND dp.permission_name <> 'CONNECT'
   AND dp.grantee_principal_id = DATABASE_PRINCIPAL_ID(@p)
 UNION ALL
-SELECT 'ROLE ' + r.name
+SELECT (N'ROLE ' + r.name COLLATE DATABASE_DEFAULT) COLLATE DATABASE_DEFAULT
 FROM sys.database_role_members m
 JOIN sys.database_principals r ON r.principal_id = m.role_principal_id
 WHERE m.member_principal_id = DATABASE_PRINCIPAL_ID(@p)`

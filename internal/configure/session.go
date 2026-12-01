@@ -313,6 +313,10 @@ type Result struct {
 	Statements []string   `json:"statements"`
 	Created    bool       `json:"created"`
 	Check      *db.Report `json:"check,omitempty"`
+	// PublicReadable are objects anyone can read through the public role:
+	// they show as extra in the check, and only revoking them from public
+	// removes them.
+	PublicReadable []string `json:"public_readable,omitempty"`
 	// Note explains a check that couldn't run from the screen.
 	Note string `json:"note,omitempty"`
 }
@@ -368,6 +372,9 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 		res.Statements = grants.Script(user, current, grants.Desired(objs))
 		if err := a.Apply(ctx, res.Statements); err != nil {
 			return nil, fmt.Errorf("applying the grants (nothing was changed): %w", err)
+		}
+		if res.PublicReadable, err = a.PublicReadable(ctx); err != nil {
+			return nil, err
 		}
 	}
 	sel := &config.Selection{Objects: objs, CatalogVersion: cat.Version, AppliedAt: s.now()}
@@ -432,14 +439,18 @@ func (s *Session) save(conn config.Connection) error {
 
 // Summary describes the saved connections (no credentials).
 type Summary struct {
-	Name      string    `json:"name"`
-	Server    string    `json:"server"`
-	Database  string    `json:"database"`
-	Auth      string    `json:"auth"`
-	Login     string    `json:"login"`
-	Product   string    `json:"product,omitempty"`
-	Objects   int       `json:"objects"`
-	AppliedAt time.Time `json:"applied_at,omitempty"`
+	Name                   string    `json:"name"`
+	Server                 string    `json:"server"`
+	Port                   int       `json:"port,omitempty"`
+	Encrypt                string    `json:"encrypt,omitempty"`
+	TrustServerCertificate bool      `json:"trust_server_certificate,omitempty"`
+	CreatedLogin           bool      `json:"created_login,omitempty"`
+	Database               string    `json:"database"`
+	Auth                   string    `json:"auth"`
+	Login                  string    `json:"login"`
+	Product                string    `json:"product,omitempty"`
+	Objects                int       `json:"objects"`
+	AppliedAt              time.Time `json:"applied_at,omitempty"`
 }
 
 // Connections lists the saved connections.
@@ -448,7 +459,8 @@ func (s *Session) Connections() []Summary {
 	defer s.mu.Unlock()
 	out := []Summary{}
 	for _, c := range s.Cfg.Connections {
-		sum := Summary{Name: c.Name, Server: c.Server, Database: c.Database, Auth: c.Auth, Login: c.User}
+		sum := Summary{Name: c.Name, Server: c.Server, Port: c.Port, Encrypt: c.Encrypt, TrustServerCertificate: c.TrustServerCertificate,
+			CreatedLogin: c.CreatedLogin, Database: c.Database, Auth: c.Auth, Login: c.User}
 		if sum.Auth == "" {
 			sum.Auth = "sql"
 		}
