@@ -24,6 +24,7 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/relay"
 	"github.com/lateralus-ai/askchief-local/internal/sqllocal"
 	"github.com/lateralus-ai/askchief-local/internal/status"
+	"github.com/lateralus-ai/askchief-local/internal/update"
 )
 
 // Backend is what the screens do; tests give a fake.
@@ -86,6 +87,10 @@ type Status struct {
 	// Chief, or rotated without this bridge saving the new token).
 	Revoked bool
 	Reason  string
+	// Version is the running bridge's, Update what its updates are doing
+	// ("" when nothing).
+	Version string
+	Update  string
 }
 
 // Live is the real backend: the configuration file, the relay and SQL Server.
@@ -152,7 +157,7 @@ func (l *Live) ForgetLocal() error {
 	l.Cfg.BridgeName, l.Cfg.OrgName = "", ""
 	l.Cfg.Connections = nil
 	var first error
-	for _, p := range []string{l.Path, status.PathFor(l.Path), filepath.Join(filepath.Dir(l.Path), "install-result.json")} {
+	for _, p := range []string{l.Path, status.PathFor(l.Path), update.StatePathFor(l.Path), update.RunsPathFor(l.Path), filepath.Join(filepath.Dir(l.Path), "install-result.json")} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
 			first = err
 		}
@@ -161,6 +166,12 @@ func (l *Live) ForgetLocal() error {
 }
 
 func (l *Live) Status() Status {
+	out := l.linkStatus()
+	out.Update = update.Describe(update.LoadState(update.StatePathFor(l.Path)))
+	return out
+}
+
+func (l *Live) linkStatus() Status {
 	st, err := status.Read(status.PathFor(l.Path))
 	if err != nil {
 		return Status{Reason: "not running yet"}
@@ -168,13 +179,13 @@ func (l *Live) Status() Status {
 	ok, why := status.Healthy(st, time.Now())
 	switch {
 	case !st.Connected && strings.Contains(st.Error, relay.ErrRejected.Error()):
-		return Status{Revoked: true, Reason: st.Error}
+		return Status{Revoked: true, Reason: st.Error, Version: st.Version}
 	case ok:
-		return Status{Online: true}
+		return Status{Online: true, Version: st.Version}
 	case !st.Connected && st.Error != "" && time.Since(st.At) <= status.FreshFor:
-		return Status{Unreachable: true, Reason: st.Error}
+		return Status{Unreachable: true, Reason: st.Error, Version: st.Version}
 	default:
-		return Status{Reason: why}
+		return Status{Reason: why, Version: st.Version}
 	}
 }
 

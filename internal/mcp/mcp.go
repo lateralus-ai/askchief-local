@@ -1,6 +1,7 @@
 // Package mcp is the bridge's MCP server: the JSON-RPC 2.0 messages the relay
 // sends over the tunnel (initialize, tools/list, tools/call) and the bridge's
-// own notifications (bridge/rotate_token, bridge/set_writes).
+// own notifications (bridge/rotate_token, bridge/set_writes, and the care
+// ones: bridge/desired_version, bridge/restart, bridge/diagnostics).
 package mcp
 
 import (
@@ -9,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/lateralus-ai/askchief-local/internal/db"
 	"github.com/lateralus-ai/askchief-local/internal/sqlguard"
@@ -44,6 +47,67 @@ type Server struct {
 	Uploader     *upload.Uploader
 	UploadTo     []string
 	MaxFileBytes int64
+	// OnDesiredVersion, OnRestart and OnDiagnostics are the relay's care
+	// notifications (each with its raw params); unset, they are ignored.
+	OnDesiredVersion func(params json.RawMessage)
+	OnRestart        func()
+	OnDiagnostics    func(params json.RawMessage)
+
+	callMu   sync.Mutex
+	draining bool
+	calls    int           // tool calls in flight
+	idle     chan struct{} // closed when the last call in flight ends, while draining
+}
+
+// ErrDraining is a tool call's answer while the bridge restarts.
+var ErrDraining = errors.New("the bridge is restarting (an update or a restart); try again in a minute")
+
+// Drain stops new tool calls (they are answered ErrDraining) and waits for
+// those in flight, at most until ctx ends.
+func (s *Server) Drain(ctx context.Context) {
+	s.callMu.Lock()
+	s.draining = true
+	if s.calls == 0 {
+		s.callMu.Unlock()
+		return
+	}
+	if s.idle == nil {
+		s.idle = make(chan struct{})
+	}
+	idle := s.idle
+	s.callMu.Unlock()
+	select {
+	case <-idle:
+	case <-ctx.Done():
+	}
+}
+
+// enter counts a tool call in flight, unless draining.
+func (s *Server) enter() bool {
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	if s.draining {
+		return false
+	}
+	s.calls++
+	return true
+}
+
+func (s *Server) leave() {
+	s.callMu.Lock()
+	defer s.callMu.Unlock()
+	s.calls--
+	if s.calls == 0 && s.idle != nil {
+		close(s.idle)
+		s.idle = nil
+	}
+}
+
+// DrainFor drains with a time limit.
+func (s *Server) DrainFor(d time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	s.Drain(ctx)
 }
 
 // NewServer makes a server over the given connections.
@@ -129,6 +193,18 @@ func (s *Server) notification(m message) {
 		if json.Unmarshal(m.Params, &p) == nil {
 			s.writes.Store(p.Enabled)
 		}
+	case "bridge/desired_version":
+		if s.OnDesiredVersion != nil {
+			s.OnDesiredVersion(m.Params)
+		}
+	case "bridge/restart":
+		if s.OnRestart != nil {
+			s.OnRestart()
+		}
+	case "bridge/diagnostics":
+		if s.OnDiagnostics != nil {
+			s.OnDiagnostics(m.Params)
+		}
 	}
 }
 
@@ -162,6 +238,10 @@ func (s *Server) request(ctx context.Context, m message) (any, *rpcError) {
 		if err := json.Unmarshal(m.Params, &p); err != nil {
 			return nil, &rpcError{-32602, "invalid params"}
 		}
+		if !s.enter() {
+			return toolError(ErrDraining), nil
+		}
+		defer s.leave()
 		out, err := s.call(ctx, p.Name, p.Arguments)
 		if err != nil {
 			return toolError(err), nil

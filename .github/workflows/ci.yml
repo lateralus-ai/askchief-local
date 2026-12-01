@@ -124,6 +124,14 @@ jobs:
           go build -o "$env:RUNNER_TEMP\askchief-bridge.exe" ./cmd/askchief-bridge
           $env:ASKCHIEF_BRIDGE_EXE = "$env:RUNNER_TEMP\askchief-bridge.exe"
           go test -count=1 -v -timeout 15m ./internal/install/it
+      - name: automatic updates, end to end
+        # A release key made by the test, a local release server: v1 updates
+        # to v2 and comes back healthy, restart and diagnostics, and a v3
+        # that crashes is rolled back.
+        shell: pwsh
+        env:
+          ASKCHIEF_UPDATE_IT: "1"
+        run: go test -count=1 -v -timeout 25m -run TestUpdatesAndRemoteCare ./internal/install/it
   linux-install:
     # Linux: the same end to end as a systemd service under its own user,
     # with SQL Server in a container.
@@ -153,6 +161,10 @@ jobs:
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/askchief-bridge" ./cmd/askchief-bridge
           export ASKCHIEF_BRIDGE_EXE="$RUNNER_TEMP/askchief-bridge"
           go test -count=1 -v -timeout 15m ./internal/install/it
+      - name: automatic updates, end to end
+        env:
+          ASKCHIEF_UPDATE_IT: "1"
+        run: go test -count=1 -v -timeout 25m -run TestUpdatesAndRemoteCare ./internal/install/it
   build:
     needs: test
     runs-on: ubuntu-latest

@@ -52,9 +52,14 @@ func (windowsPlatform) Name() string { return "Windows" }
 
 func (windowsPlatform) Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
+// BinaryPath is inside the configuration's folder (bin\), which the service's
+// account may change: it replaces its own binary on updates. (Before v0.4 it
+// was under Program Files; installing removes that folder, legacyBinaryDir.)
 func (windowsPlatform) BinaryPath() string {
-	return filepath.Join(programFiles(), "AskChief", "Bridge", "askchief-bridge.exe")
+	return filepath.Join(programData(), "AskChief", "Bridge", "bin", "askchief-bridge.exe")
 }
+
+func legacyBinaryDir() string { return filepath.Join(programFiles(), "AskChief", "Bridge") }
 
 func (windowsPlatform) ConfigPath() string {
 	return filepath.Join(programData(), "AskChief", "Bridge", "config.json")
@@ -64,7 +69,13 @@ func (windowsPlatform) Installed() bool { st, err := winsvc.State(); return err 
 
 func (windowsPlatform) Running() bool { st, _ := winsvc.State(); return st == "running" }
 
-func (w windowsPlatform) PlaceBinary() (bool, error) { return placeBinary(w.BinaryPath()) }
+func (w windowsPlatform) PlaceBinary() (bool, error) {
+	changed, err := placeBinary(w.BinaryPath())
+	if err == nil {
+		removeAll(legacyBinaryDir()) //nolint:errcheck // an older install's, best effort
+	}
+	return changed, err
+}
 
 func (windowsPlatform) PrepareAccount() error { return nil }
 
@@ -128,19 +139,20 @@ func (windowsPlatform) RemoveService() error { return winsvc.Uninstall() }
 // is the installed program, its folder is deleted by a short-lived cmd.exe
 // once this process has exited.
 func (w windowsPlatform) RemoveFiles(keepConfig bool) error {
+	removeAll(legacyBinaryDir()) //nolint:errcheck
+	// The binary's folder is inside the configuration's: without keepConfig
+	// the whole folder goes.
+	target := filepath.Dir(w.BinaryPath())
 	if !keepConfig {
-		if err := removeAll(filepath.Dir(w.ConfigPath())); err != nil {
-			return err
-		}
+		target = filepath.Dir(w.ConfigPath())
 	}
-	bin := filepath.Dir(w.BinaryPath())
 	self, _ := os.Executable()
 	if strings.EqualFold(filepath.Clean(self), filepath.Clean(w.BinaryPath())) {
-		cmd := exec.Command("cmd.exe", "/C", "ping -n 4 127.0.0.1 >nul & rmdir /S /Q \""+bin+"\"")
+		cmd := exec.Command("cmd.exe", "/C", "ping -n 4 127.0.0.1 >nul & rmdir /S /Q \""+target+"\"")
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
 		return cmd.Start()
 	}
-	return removeAll(bin)
+	return removeAll(target)
 }
 
 func (windowsPlatform) RemoveAccount() error { return nil }

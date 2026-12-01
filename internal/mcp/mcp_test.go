@@ -129,3 +129,76 @@ func TestProtocolErrors(t *testing.T) {
 		t.Fatal("answered a response")
 	}
 }
+
+// blockingSource holds each query until released.
+type blockingSource struct {
+	fakeSource
+	started, release chan struct{}
+}
+
+func (b *blockingSource) Query(ctx context.Context, q string, args map[string]any) (*db.Result, error) {
+	b.started <- struct{}{}
+	<-b.release
+	return b.fakeSource.Query(ctx, q, args)
+}
+
+func TestDrainWaitsForCallsInFlightAndRefusesNewOnes(t *testing.T) {
+	src := &blockingSource{started: make(chan struct{}), release: make(chan struct{})}
+	s := NewServer("1.0.0", []db.Source{src})
+	q := `{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"query","arguments":{"connection":"erp","sql":"SELECT TOP 5 ID FROM work_orders"}}}`
+	first := make(chan map[string]any)
+	go func() {
+		out := s.Handle(context.Background(), []byte(q))
+		var m map[string]any
+		json.Unmarshal(out, &m)
+		first <- m
+	}()
+	<-src.started
+	drained := make(chan struct{})
+	go func() { s.Drain(context.Background()); close(drained) }()
+
+	// A call after the drain began is refused, and does not wait.
+	for {
+		s.callMu.Lock()
+		d := s.draining
+		s.callMu.Unlock()
+		if d {
+			break
+		}
+	}
+	later := call(t, s, q)["result"].(map[string]any)
+	if later["isError"] != true || !strings.Contains(later["content"].([]any)[0].(map[string]any)["text"].(string), "restarting") {
+		t.Fatalf("a call during the drain: %v", later)
+	}
+	select {
+	case <-drained:
+		t.Fatal("the drain ended with a call in flight")
+	default:
+	}
+	close(src.release)
+	if res := (<-first)["result"].(map[string]any); res["isError"] == true {
+		t.Fatalf("the call in flight failed: %v", res)
+	}
+	<-drained
+}
+
+func TestCareNotificationsReachTheirHooks(t *testing.T) {
+	s := NewServer("1.0.0", nil)
+	var got []string
+	s.OnDesiredVersion = func(p json.RawMessage) { got = append(got, "version "+string(p)) }
+	s.OnRestart = func() { got = append(got, "restart") }
+	s.OnDiagnostics = func(p json.RawMessage) { got = append(got, "diagnostics "+string(p)) }
+	for _, m := range []string{
+		`{"jsonrpc":"2.0","method":"bridge/desired_version","params":{"version":"v2"}}`,
+		`{"jsonrpc":"2.0","method":"bridge/restart"}`,
+		`{"jsonrpc":"2.0","method":"bridge/diagnostics","params":{"request_id":"d1"}}`,
+	} {
+		if out := s.Handle(context.Background(), []byte(m)); out != nil {
+			t.Fatalf("a notification was answered: %s", out)
+		}
+	}
+	want := `version {"version":"v2"}|restart|diagnostics {"request_id":"d1"}`
+	if strings.Join(got, "|") != want {
+		t.Fatalf("got %v", got)
+	}
+}

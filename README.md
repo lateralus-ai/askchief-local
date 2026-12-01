@@ -191,11 +191,16 @@ running it.
 
 | | Windows | Linux |
 |---|---|---|
-| Program | `C:\Program Files\AskChief\Bridge\askchief-bridge.exe` | `/usr/local/bin/askchief-bridge` |
+| Program | `C:\ProgramData\AskChief\Bridge\bin\askchief-bridge.exe` | `/var/lib/askchief-bridge/bin/askchief-bridge` (and `/usr/local/bin/askchief-bridge`, a link to it) |
 | Service | **askchief-bridge**: automatic (delayed) start, restarted on failure | systemd `askchief-bridge.service`, restarted on failure, system read-only but its folder |
 | Runs as | its virtual account **`NT SERVICE\askchief-bridge`**, never LocalSystem | the system user **`askchief-bridge`** (no home, no login shell) |
 | Configuration | `C:\ProgramData\AskChief\Bridge`: SYSTEM, Administrators and the service's account only; passwords encrypted with DPAPI for the machine | `/etc/askchief-bridge` (0700, the service's user) |
-| Logs | `bridge.log` beside the configuration, and the Event Log (source `askchief-bridge`) | `journalctl -u askchief-bridge` |
+| Logs | `bridge.log` beside the configuration, and the Event Log (source `askchief-bridge`) | `bridge.log` beside the configuration, and `journalctl -u askchief-bridge` |
+
+The program sits in a folder the service's account may change, so that it can
+update itself (see [Updates](#updates)). Versions before v0.4 were in
+`C:\Program Files\AskChief\Bridge` and `/usr/local/bin`; `askchief-bridge
+install` moves them.
 
 With **Windows authentication** the setup grants the tables to the login
 `NT SERVICE\askchief-bridge`, the service's own account, which exists only
@@ -218,6 +223,38 @@ Other commands:
   `ASKCHIEF_ADMIN_PASSWORD`, asked for when not set).
 - `askchief-bridge run`: run in the foreground, without installing (testing).
 - `askchief-bridge status`: is the installed bridge connected?
+
+### Updates
+
+An installed service keeps itself on the version Ask Chief chose for it.
+Ask Chief offers a new version over the bridge's connection; the bridge takes
+it only if all of this holds:
+
+- it is a download from this repository's releases, for this platform;
+- the release's `SHA256SUMS` is signed by the release key built into the
+  bridge (`internal/update/release_key.go`; the signature is the release's
+  `SHA256SUMS.sig`), and lists the downloaded binary with its SHA-256.
+
+It updates inside the maintenance window set for it (in the server's local
+time), waits for the queries in flight, keeps the running program as
+`askchief-bridge.prev` beside it and restarts into the new one. The new
+version must connect to Ask Chief and stay connected within 5 minutes; if it
+does not, or stops three times, the previous one is put back and that version
+is never taken again. Ask Chief decides which version and when (and may pin a
+version); nothing on your server needs changing. A release published without
+the signature (its notes say "unsigned-updates") is never taken by itself:
+update to it with `askchief-bridge install`.
+
+A bridge run in a window (`askchief-bridge run`) or in Docker never replaces
+itself: Ask Chief only shows that a new version is available.
+
+Ask Chief can also restart the service (once its queries in flight finish)
+and, for support, collect its log files: credentials are removed first and
+at most the newest 2 MB is sent. Ask Chief keeps them 7 days. The bridge never
+logs query results or parameters.
+
+The setup's Home screen shows the running version and what its updates are
+doing.
 
 ### With Docker
 

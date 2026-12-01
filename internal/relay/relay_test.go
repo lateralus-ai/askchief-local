@@ -293,3 +293,57 @@ func TestBackoffResetsOnceConnected(t *testing.T) {
 		t.Fatalf("after an accepted connection the wait is %v", d)
 	}
 }
+
+func TestHeartbeatCarriesExtraAndNotifyReachesTheRelay(t *testing.T) {
+	relay := &fakeRelay{t: t, got: make(chan map[string]any, 64)}
+	srv := httptest.NewServer(relay)
+	defer srv.Close()
+	creds := &memCreds{token: "tok-1", enrolled: make(chan struct{}), rotated: make(chan struct{})}
+	c := &Client{
+		RelayURL: srv.URL, Version: "v1", Credentials: creds,
+		Server: mcp.NewServer("v1", []db.Source{src{}}),
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Extra: func() map[string]any {
+			return map[string]any{"runtime": "systemd", "version": "spoofed", "crash_loop": true}
+		},
+	}
+	if err := c.Notify("bridge/diagnostics_report", map[string]any{}); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("notify before connecting: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { _ = c.Run(ctx); close(done) }()
+	var hb map[string]any
+	for hb == nil {
+		select {
+		case m := <-relay.got:
+			if m["method"] == "bridge/heartbeat" {
+				hb = m["params"].(map[string]any)
+			}
+		case <-ctx.Done():
+			t.Fatal("no heartbeat")
+		}
+	}
+	if hb["runtime"] != "systemd" || hb["crash_loop"] != true || hb["version"] != "v1" {
+		t.Fatalf("heartbeat %v", hb)
+	}
+	if err := c.Notify("bridge/diagnostics_report", map[string]any{"request_id": "d1"}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case m := <-relay.got:
+			if m["method"] == "bridge/diagnostics_report" {
+				if _, hasID := m["id"]; hasID || m["params"].(map[string]any)["request_id"] != "d1" {
+					t.Fatalf("notification %v", m)
+				}
+				cancel()
+				<-done
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("the notification did not arrive")
+		}
+	}
+}

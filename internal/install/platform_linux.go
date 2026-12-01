@@ -16,8 +16,12 @@ import (
 )
 
 const (
-	linuxUser   = "askchief-bridge"
-	linuxBinary = "/usr/local/bin/askchief-bridge"
+	linuxUser = "askchief-bridge"
+	// The binary lives where the service's own user can replace it (updates);
+	// /usr/local/bin/askchief-bridge points at it for the command line.
+	linuxState  = "/var/lib/askchief-bridge"
+	linuxBinary = linuxState + "/bin/askchief-bridge"
+	linuxLink   = "/usr/local/bin/askchief-bridge"
 	linuxConfig = "/etc/askchief-bridge/config.json"
 	linuxUnit   = "/etc/systemd/system/askchief-bridge.service"
 )
@@ -57,7 +61,21 @@ func (l linuxPlatform) Running() bool {
 	return l.run("systemctl", "is-active", "--quiet", "askchief-bridge") == nil
 }
 
-func (linuxPlatform) PlaceBinary() (bool, error) { return placeBinary(linuxBinary) }
+func (linuxPlatform) PlaceBinary() (bool, error) {
+	changed, err := placeBinary(linuxBinary)
+	if err != nil {
+		return false, err
+	}
+	// The command line's name for it: a link (replacing a binary an older
+	// version installed there).
+	if target, err := os.Readlink(linuxLink); err != nil || target != linuxBinary {
+		os.Remove(linuxLink) //nolint:errcheck
+		if err := os.Symlink(linuxBinary, linuxLink); err != nil {
+			return changed, err
+		}
+	}
+	return changed, nil
+}
 
 // PrepareAccount creates the system user the service runs as: no home, no
 // login shell.
@@ -82,14 +100,14 @@ After=network-online.target
 [Service]
 User=askchief-bridge
 Group=askchief-bridge
-ExecStart=/usr/local/bin/askchief-bridge run -config /etc/askchief-bridge/config.json
+ExecStart=/var/lib/askchief-bridge/bin/askchief-bridge run -config /etc/askchief-bridge/config.json
 Restart=always
 RestartSec=10
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/etc/askchief-bridge
+ReadWritePaths=/etc/askchief-bridge /var/lib/askchief-bridge
 
 [Install]
 WantedBy=multi-user.target
@@ -121,6 +139,15 @@ func (linuxPlatform) SecureData() error {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return err
 	}
+	// Its binary's folder: the service's user replaces the binary on updates.
+	if err := filepath.Walk(linuxState, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(p, uid, gid)
+	}); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -150,7 +177,10 @@ func (l linuxPlatform) RemoveService() error {
 }
 
 func (linuxPlatform) RemoveFiles(keepConfig bool) error {
-	if err := os.Remove(linuxBinary); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if target, err := os.Readlink(linuxLink); err == nil && target == linuxBinary {
+		os.Remove(linuxLink) //nolint:errcheck
+	}
+	if err := os.RemoveAll(linuxState); err != nil {
 		return err
 	}
 	if !keepConfig {
