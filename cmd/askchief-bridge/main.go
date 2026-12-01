@@ -85,6 +85,23 @@ func configureCmd(args []string, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("%w (install the bridge first: its configuration file holds the relay's address and the bridge's credential)", err)
 	}
+	// On a fresh install the file holds only the one-time enrollment token:
+	// enroll now (as the service would on its first connection) so the
+	// screen can fetch the signed detection catalog with the bridge token.
+	if cfg.BridgeToken == "" && cfg.EnrollmentToken != "" && *catalogFile == "" {
+		ectx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		id, token, err := relay.Enroll(ectx, cfg.RelayURL, version, cfg.EnrollmentToken)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Could not enroll with Ask Chief yet (", err, "); the screen uses its built-in catalog.")
+		} else {
+			cfg.BridgeID, cfg.BridgeToken, cfg.EnrollmentToken = id, token, ""
+			if err := cfg.Save(*path); err != nil {
+				return fmt.Errorf("saving the bridge token: %w", err)
+			}
+			fmt.Println("Enrolled with Ask Chief.")
+		}
+	}
 	s := &configure.Session{Path: *path, Cfg: cfg, Log: log}
 	if *catalogFile != "" {
 		c, err := catalog.ReadSigned(*catalogFile)
