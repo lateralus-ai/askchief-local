@@ -343,7 +343,7 @@ func TestALaterRunOpensOnHome(t *testing.T) {
 		Auth: "sql", Login: "askchief", Product: "Benefit ERP", Objects: 51}},
 		changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA", Grants: 3, Revokes: 1, ResetPassword: true}}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server", OrgName: "Delia Shipping"})
-	see(t, m, "Bridge", "Office server", "Organization", "Delia Shipping", "● Offline", "Databases this bridge reads",
+	see(t, m, "Bridge", "Office server", "Organization", "Delia Shipping", "Registered", "Running", "not yet: start the bridge to connect it", "Databases this bridge reads",
 		"BDELIA", "DELIA-01 · Benefit ERP · 51 tables", "+ Add a database")
 	press(t, m, "enter")
 	see(t, m, "Sign in as an administrator to change what's shared")
@@ -568,20 +568,55 @@ func TestTrustFollowsTheServerUntilChangedByHand(t *testing.T) {
 	}
 }
 
-func TestHomeShowsWhetherTheBridgeIsOnline(t *testing.T) {
-	f := &fake{status: Status{Online: true}}
-	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", OrgName: "Lateralus"})
-	see(t, m, "GCP Test", "Lateralus", "● Online", "+ Add a database")
-	f.status = Status{Unreachable: true, Reason: "dial tcp: lookup relay.askchief.ai: no such host"}
-	see(t, m, "● Can't reach Ask Chief", "no such host")
-	f.status = Status{Reason: "not running yet"}
-	see(t, m, "● Offline", "not running yet")
+func TestHomeSaysWhetherTheBridgeRuns(t *testing.T) {
+	bdemo := []configure.Summary{{Name: "BDEMO", Server: `localhost\SQLEXPRESS`, Database: "BDEMO", Product: "Benefit ERP", Objects: 68}}
+	cases := []struct {
+		name      string
+		status    Status
+		conns     []configure.Summary
+		service   string
+		installed bool
+		want      []string
+		notWant   []string
+	}{
+		{"set up halfway, no database", Status{Reason: "not running yet"}, nil, "Windows service", false,
+			[]string{"Registered", "✓ with Ask Chief", "Running", "not yet: it starts once you add a database and install it"},
+			[]string{"Offline", "offline"}},
+		{"database added, not installed", Status{Reason: "not running yet"}, bdemo, "Windows service", false,
+			[]string{"✓ with Ask Chief", "not yet: install it as a service (i)"}, []string{"offline"}},
+		{"installed and connected", Status{Online: true}, bdemo, "Windows service", true,
+			[]string{"● online as a Windows service"}, nil},
+		{"installed under systemd", Status{Online: true}, bdemo, "systemd service", true,
+			[]string{"● online as a systemd service"}, nil},
+		{"running in a window", Status{Online: true}, bdemo, "Windows service", false,
+			[]string{"● online in a window"}, nil},
+		{"installed but can't reach Ask Chief", Status{Unreachable: true, Reason: "dial tcp: lookup relay.askchief.ai: no such host"}, bdemo, "Windows service", true,
+			[]string{"● offline: dial tcp: lookup relay.askchief.ai: no such host"}, nil},
+		{"installed but not running", Status{Reason: "last connected 5m0s ago: is the bridge running?"}, bdemo, "Windows service", true,
+			[]string{"● offline: last connected 5m0s ago: is the bridge running?"}, nil},
+		{"revoked", Status{Revoked: true, Reason: "the relay rejected this bridge's credential (403)"}, bdemo, "Windows service", true,
+			[]string{"✗ revoked in Ask Chief", "✗ this bridge was revoked in Ask Chief: remove it (r) and set it up again with a new code"},
+			[]string{"✓ with Ask Chief", "● offline"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fake{status: c.status, conns: c.conns}
+			m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", OrgName: "Lateralus", Service: c.service, ServiceInstalled: c.installed})
+			see(t, m, append([]string{"GCP Test", "Lateralus"}, c.want...)...)
+			v := m.View()
+			for _, w := range c.notWant {
+				if strings.Contains(v, w) {
+					t.Fatalf("%q shown:\n%s", w, v)
+				}
+			}
+		})
+	}
 }
 
 func TestHomeWithNoDatabaseYet(t *testing.T) {
 	f := &fake{}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service"})
-	see(t, m, "None yet. Add the database Ask Chief should read.", "▸ + Add a database", "not installed (add a database first)")
+	see(t, m, "None yet. Add the database Ask Chief should read.", "▸ + Add a database", "not yet: it starts once you add a database and install it")
 	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")}); cmd != nil { // nothing to install yet
 		t.Fatal("install started with no database")
 	}
@@ -598,7 +633,7 @@ func TestHomeWithNoDatabaseYet(t *testing.T) {
 func TestHomeFinishesAnInterruptedInstall(t *testing.T) {
 	f := &fake{conns: []configure.Summary{{Name: "BDEMO", Server: `localhost\SQLEXPRESS`, Database: "BDEMO", Product: "Benefit ERP", Objects: 68}}}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service"})
-	see(t, m, "Service", "not installed", "i install it as a Windows service", "BDEMO", `localhost\SQLEXPRESS · Benefit ERP · 68 tables`)
+	see(t, m, "not yet: install it as a service (i)", "BDEMO", `localhost\SQLEXPRESS · Benefit ERP · 68 tables`)
 	// "i" hands the terminal to the install (tea.Exec); the program then
 	// delivers its result, as here.
 	f.noInstall = true
@@ -609,7 +644,7 @@ func TestHomeFinishesAnInterruptedInstall(t *testing.T) {
 	see(t, m, "Not installed: the administrator prompt was declined")
 	f.noInstall = false
 	run(m, installMsg{f.Install()})
-	see(t, m, "✓ Installed as a Windows service", "installed (Windows service)")
+	see(t, m, "✓ Installed as a Windows service")
 	if !m.serviceInstalled || m.scr != scrHome {
 		t.Fatalf("installed %v screen %v", m.serviceInstalled, m.scr)
 	}
