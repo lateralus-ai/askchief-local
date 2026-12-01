@@ -216,3 +216,18 @@ func TestBackoff(t *testing.T) {
 		t.Fatalf("rejected backoff %v, want near the max", d)
 	}
 }
+
+// The configuration screen enrolls on its own on a fresh install; the token
+// is single-use, so the service then connects with the saved bridge token.
+func TestEnrollStandalone(t *testing.T) {
+	relay := &fakeRelay{t: t, got: make(chan map[string]any, 16)}
+	srv := httptest.NewServer(relay)
+	defer srv.Close()
+	id, tok, err := Enroll(context.Background(), srv.URL, "test", "enr-1")
+	if err != nil || id != "br_1" || tok != "tok-1" {
+		t.Fatalf("Enroll = %q %q %v", id, tok, err)
+	}
+	if _, _, err := Enroll(context.Background(), srv.URL, "test", "enr-1"); !errors.Is(err, ErrRejected) {
+		t.Fatalf("a used enrollment token: %v", err)
+	}
+}
