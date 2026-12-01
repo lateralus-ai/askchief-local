@@ -34,13 +34,17 @@ command -v docker >/dev/null 2>&1 || die "Docker is not installed (https://docs.
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is missing ('docker compose version' failed)."
 docker info >/dev/null 2>&1 || die "Docker isn't running, or this user can't use it (try: sudo ./install.sh)."
 
-[ -f config/config.json ] || die "config/config.json is missing: run this from the folder you downloaded from Ask Chief's Connectors page."
-
-say "Giving ./config to the bridge's own user (65532)"
+# ./config belongs to the bridge's user (65532, mode 0700) after the first
+# run, so this user may not be able to look inside it: everything touching it
+# goes through sudo (chosen first) when not root.
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
   if command -v sudo >/dev/null 2>&1; then SUDO="sudo"; else die "run as root (the config folder must belong to user 65532)"; fi
 fi
+
+$SUDO test -f config/config.json || die "config/config.json is missing: run this from the folder you downloaded from Ask Chief's Connectors page."
+
+say "Giving ./config to the bridge's own user (65532)"
 $SUDO chown -R 65532:65532 config
 $SUDO chmod 700 config
 $SUDO chmod 600 config/config.json
