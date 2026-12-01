@@ -117,8 +117,8 @@ that can reach your database:
 ```
 
 It checks Docker, gives `./config` to the bridge's own unprivileged user
-(65532), builds the bridge from this repository's source (signed images
-replace this with the first release), then opens the **configuration screen**:
+(65532), downloads the bridge's signed release image (named by its digest in
+`docker-compose.yml`), then opens the **configuration screen**:
 served on the server's `127.0.0.1` only, at an address with a one-time token
 that it prints. There you add your database, choose what Ask Chief may read and
 apply it. It then starts the bridge and waits until it is connected
@@ -184,8 +184,9 @@ cosign verify ghcr.io/lateralus-ai/askchief-local:v0.1.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Windows Authenticode signing is not in place yet. (Until the first release,
-the installer builds the image from source; you can read exactly what it builds.)
+Windows Authenticode signing is not in place yet. The installer runs exactly
+the image digest named in `docker-compose.yml`; verify that digest as above
+before installing.
 
 ## Security
 
