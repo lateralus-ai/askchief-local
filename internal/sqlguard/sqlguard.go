@@ -193,12 +193,14 @@ func tokenize(s string) ([]token, error) {
 			out = append(out, token{kind: tVariable, text: string(r[i:j])})
 			i = j
 		case isDigit(c):
-			j := i
-			for j < n && (isWordRune(r[j]) || r[j] == '.') {
-				j++
-			}
+			j := numberEnd(r, i)
 			out = append(out, token{kind: tNumber, text: string(r[i:j])})
 			i = j
+		case c == '$' && (i+1 >= n || !isLetter(r[i+1])):
+			// A money literal's sign ($12.5): the number after it is read
+			// as a number. $ before a letter is a pseudo-column ($IDENTITY).
+			out = append(out, token{kind: tOther, text: "$"})
+			i++
 		case isWordStart(c):
 			j := i
 			for j < n && isWordRune(r[j]) {
@@ -222,6 +224,47 @@ func tokenize(s string) ([]token, error) {
 		}
 	}
 	return out, nil
+}
+
+// numberEnd returns where the numeric literal starting at r[i] ends, the way
+// SQL Server reads one: 0x and hex digits, or digits, a decimal part and an
+// exponent. What follows it is a token of its own, as it is to SQL Server:
+// "SELECT 0DELETE t" is SELECT 0 followed by DELETE t, so the guard must see
+// the DELETE. An exponent's E is taken even without digits after it, so that
+// "1eDELETE" also leaves a DELETE to refuse.
+func numberEnd(r []rune, i int) int {
+	n := len(r)
+	if r[i] == '0' && i+1 < n && (r[i+1] == 'x' || r[i+1] == 'X') {
+		j := i + 2
+		for j < n && isHexDigit(r[j]) {
+			j++
+		}
+		return j
+	}
+	j := i
+	for j < n && isDigit(r[j]) {
+		j++
+	}
+	if j < n && r[j] == '.' {
+		j++
+		for j < n && isDigit(r[j]) {
+			j++
+		}
+	}
+	if j < n && (r[j] == 'e' || r[j] == 'E') {
+		j++
+		if j < n && (r[j] == '+' || r[j] == '-') {
+			j++
+		}
+		for j < n && isDigit(r[j]) {
+			j++
+		}
+	}
+	return j
+}
+
+func isHexDigit(c rune) bool {
+	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 // closeQuote reads a quoted run starting at r[i] (the opening quote) up to its
