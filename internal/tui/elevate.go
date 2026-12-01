@@ -1,0 +1,259 @@
+package tui
+
+import (
+	"errors"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/lateralus-ai/askchief-local/internal/configure"
+)
+
+// Windows uses an administrator's rights only in a window started as
+// administrator: SQL Server, which lets the Administrators group in, then
+// doesn't know the account from an ordinary window. The setup offers to
+// continue in an administrator window (Linux: as root, with sudo), where it
+// resumes at the same step with the same choices.
+
+// ErrDeclined: the administrator prompt was declined (or sudo refused);
+// nothing changed.
+var ErrDeclined = errors.New("the administrator prompt was declined")
+
+// Resume is where an elevated run of the setup picks up. It holds no
+// password: only Windows sign-in, which has none, is resumed.
+type Resume struct {
+	// Step: "inspect", the sign-in's reading of the database(s); "scan",
+	// looking through this machine's SQL Servers again.
+	Step     string          `json:"step"`
+	Draft    configure.Draft `json:"draft"`
+	Batch    []ResumeJob     `json:"batch,omitempty"`
+	Bi       int             `json:"bi,omitempty"`
+	Fast     bool            `json:"fast,omitempty"`
+	Changing bool            `json:"changing,omitempty"`
+	FromHome bool            `json:"from_home,omitempty"`
+}
+
+// ResumeJob is one of several databases being set up together.
+type ResumeJob struct {
+	Draft   configure.Draft `json:"draft"`
+	Product string          `json:"product"`
+}
+
+type elevatedMsg struct{ err error }
+
+func clean(d configure.Draft) configure.Draft {
+	d.AdminUser, d.AdminPassword, d.LoginPassword = "", "", ""
+	return d
+}
+
+// resumeHere is the state to resume the sign-in's reading at.
+func (m *Model) resumeHere() Resume {
+	r := Resume{Step: "inspect", Draft: clean(m.draft), Bi: m.bi, Fast: m.fast, Changing: m.changing, FromHome: m.fromHome}
+	for _, j := range m.batch {
+		r.Batch = append(r.Batch, ResumeJob{Draft: clean(j.draft), Product: j.product})
+	}
+	return r
+}
+
+// mayElevate: the error is Windows refusing the screen's own account in an
+// ordinary window, and an administrator window can be offered.
+func (m *Model) mayElevate(err error, d configure.Draft) bool {
+	return err != nil && m.canElevate && !m.elevated && ownWindows(d) && denied(err)
+}
+
+// toElevate shows "Administrator rights needed"; Go back returns to back.
+func (m *Model) toElevate(why string, r Resume, back screen) {
+	m.scr, m.err, m.errRaw, m.notice = scrElevate, "", "", ""
+	m.elevateWhy, m.pending, m.elevateBack, m.elevateCursor = why, &r, back, 0
+}
+
+func (m *Model) elevateKey(s string) (tea.Model, tea.Cmd) {
+	switch s {
+	case "up", "k":
+		m.elevateCursor = 0
+	case "down", "j":
+		m.elevateCursor = 1
+	case "esc":
+		m.err = ""
+		m.scr = m.elevateBack
+	case "enter":
+		if m.elevateCursor == 1 {
+			m.err = ""
+			m.scr = m.elevateBack
+			return m, nil
+		}
+		return m, m.continueElevated(*m.pending)
+	}
+	return m, nil
+}
+
+// continueElevated hands the terminal to the elevated run (sudo asks for its
+// password there; Windows opens a window of its own) and waits for it.
+func (m *Model) continueElevated(r Resume) tea.Cmd {
+	m.err = ""
+	return tea.Exec(execFunc(func() error { return m.be.ContinueElevated(r) }), func(err error) tea.Msg { return elevatedMsg{err} })
+}
+
+func (m *Model) handleElevated(msg elevatedMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case msg.err == nil:
+		m.scr, m.continued = scrContinued, true
+		return m, tea.Quit
+	case errors.Is(msg.err, ErrDeclined):
+		m.err = "Nothing was changed: the administrator prompt was declined."
+	default:
+		m.err = "It couldn't be started as administrator: " + msg.err.Error()
+	}
+	return m, nil
+}
+
+// Continued reports that the setup went on in an administrator window (or
+// as root): this one has nothing left to do.
+func (m *Model) Continued() bool { return m.continued }
+
+// resume picks up an elevated run where the ordinary window left off.
+func (m *Model) resume(r Resume) tea.Cmd {
+	m.fast, m.changing, m.fromHome = r.Fast, r.Changing, r.FromHome
+	if r.Step == "scan" {
+		return m.startScan()
+	}
+	m.draft = r.Draft
+	m.server.SetValue(r.Draft.Server)
+	m.database.SetValue(r.Draft.Database)
+	m.trustCert = r.Draft.TrustServerCertificate
+	if len(r.Batch) > 0 {
+		m.batch = nil
+		for _, j := range r.Batch {
+			m.batch = append(m.batch, &job{draft: j.Draft, product: j.Product})
+		}
+		m.signinOpts = nil
+		for _, o := range m.defaultSignin {
+			if o != optDBA {
+				m.signinOpts = append(m.signinOpts, o)
+			}
+		}
+		// Databases on servers signed in to before this one need their
+		// sign-in again (passwords aren't kept): from the first server.
+		bi := min(max(r.Bi, 0), len(m.batch)-1)
+		first := !m.batchHasEarlierServer(bi)
+		if !first {
+			bi = 0
+		}
+		m.signinOpt = m.optIndex(optWindows)
+		m.signinFor(bi)
+		if !first {
+			return nil
+		}
+		m.signinOpt = m.optIndex(optWindows)
+		return m.batchInspect()
+	}
+	m.signinOpt = m.optIndex(optWindows)
+	m.toSigninKeep()
+	m.signinOpt = m.optIndex(optWindows)
+	if strings.TrimSpace(r.Draft.Database) == "" {
+		return m.listDatabases()
+	}
+	return m.inspect()
+}
+
+func (m *Model) batchHasEarlierServer(bi int) bool {
+	for i := 0; i < bi; i++ {
+		if !strings.EqualFold(m.batch[i].draft.Server, m.batch[bi].draft.Server) {
+			return true
+		}
+	}
+	return false
+}
+
+// toCheck: a database seen on this machine whose inside couldn't be read,
+// so what it is isn't known: sign in to check it.
+func (m *Model) toCheck(f foundDB, back screen) {
+	m.scr, m.err, m.errRaw = scrCheck, "", ""
+	m.checkDB, m.checkBack, m.checkOpt = f, back, 0
+	m.server.SetValue(f.Server)
+	m.checkFocus = 0
+	m.focusCheck()
+}
+
+func (m *Model) checkOpts() []string {
+	opts := []string{"admin"}
+	if m.canElevate && !m.elevated {
+		opts = append(opts, "elevate")
+	}
+	return append(opts, "back")
+}
+
+func (m *Model) focusCheck() {
+	m.adminUser.Blur()
+	m.adminPass.Blur()
+	switch m.checkFocus {
+	case 1:
+		m.adminUser.Focus()
+	case 2:
+		m.adminPass.Focus()
+	}
+}
+
+func (m *Model) checkKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	opts := m.checkOpts()
+	opt := opts[m.checkOpt]
+	fields := 0
+	if opt == "admin" {
+		fields = 2
+	}
+	switch k.String() {
+	case "esc":
+		m.err = ""
+		m.scr = m.checkBack
+		return m, nil
+	case "up", "shift+tab":
+		if m.checkFocus > 0 {
+			m.checkFocus--
+		} else if m.checkOpt > 0 {
+			m.checkOpt--
+		}
+		m.focusCheck()
+		return m, nil
+	case "down", "tab":
+		if m.checkFocus == 0 && k.String() == "down" && m.checkOpt < len(opts)-1 {
+			m.checkOpt++
+		} else if m.checkFocus < fields {
+			m.checkFocus++
+		}
+		m.focusCheck()
+		return m, nil
+	case "enter":
+		switch opt {
+		case "back":
+			m.err = ""
+			m.scr = m.checkBack
+			return m, nil
+		case "elevate":
+			m.pending = &Resume{Step: "scan", FromHome: m.checkBack == scrHome}
+			return m, m.continueElevated(*m.pending)
+		}
+		if m.checkFocus < fields {
+			m.checkFocus++
+			m.focusCheck()
+			return m, nil
+		}
+		user := strings.TrimSpace(m.adminUser.Value())
+		if user == "" {
+			m.err = "Enter an administrator login and its password."
+			return m, nil
+		}
+		m.keepAdmin = true
+		srv := m.checkDB.Server
+		m.busy, m.err = "Checking what's in "+m.checkDB.Database+"…", ""
+		return m, m.scan([]string{srv}, configure.Draft{Auth: "sql", Mode: "create", AdminUser: user, AdminPassword: m.adminPass.Value()}, false, false)
+	}
+	var cmd tea.Cmd
+	switch m.checkFocus {
+	case 1:
+		m.adminUser, cmd = m.adminUser.Update(k)
+	case 2:
+		m.adminPass, cmd = m.adminPass.Update(k)
+	}
+	m.err = ""
+	return m, cmd
+}

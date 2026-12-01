@@ -24,7 +24,9 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -261,7 +263,18 @@ func configureCmd(args []string, log *slog.Logger) error {
 	catalogFile := fs.String("catalog", "", "a signed catalog file to use instead of fetching it from the relay")
 	code := fs.String("code", "", "the bridge's one-time setup code, from Ask Chief's Connectors page (asked for when there is no configuration yet)")
 	relayURL := fs.String("relay", "", "the relay's address (default "+config.DefaultRelayURL+")")
+	resumeFile := fs.String("resume", "", "continue a setup started in an ordinary window (the setup passes it when it continues as administrator)")
 	fs.Parse(args) //nolint:errcheck
+	var resume *tui.Resume
+	if *resumeFile != "" {
+		r, err := tui.ReadResume(*resumeFile)
+		if err != nil {
+			return fmt.Errorf("continuing the setup: %w", err)
+		}
+		resume = r
+		defer giveBack(*path)
+		defer pauseIfOwnWindow()
+	}
 	if *path == serviceConfigPath() {
 		// The installed service's configuration (an administrator changing
 		// it): passwords protected for the service, not this user.
@@ -307,8 +320,29 @@ func configureCmd(args []string, log *slog.Logger) error {
 		BridgeName: cfg.BridgeName, OrgName: cfg.OrgName,
 		Code:    strings.TrimSpace(*code),
 		Windows: runtime.GOOS == "windows",
+		Resume:  resume,
 	}
-	opts.Service, opts.Elevation, live.InstallService = serviceChoice(*path)
+	opts.Elevated = install.System().Elevated()
+	opts.Service, opts.Elevation, live.InstallService = serviceChoice(ctx, *path, opts.Elevated)
+	if opts.Service != "" && !opts.Elevated {
+		// "Continue as administrator": this setup again, elevated, resuming
+		// where this one stands.
+		opts.CanElevate = true
+		live.Relaunch = func(file string) error {
+			args := []string{"configure", "-config", *path, "-resume", file}
+			if *catalogFile != "" {
+				args = append(args, "-catalog", *catalogFile)
+			}
+			if *relayURL != "" {
+				args = append(args, "-relay", *relayURL)
+			}
+			_, err := install.Elevate(args...)
+			if errors.Is(err, install.ErrDeclined) {
+				return tui.ErrDeclined
+			}
+			return err
+		}
+	}
 	opts.ServiceInstalled = install.System().Installed()
 	live.Uninstall = uninstallService
 	if opts.Service == "" {
@@ -324,6 +358,9 @@ func configureCmd(args []string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if app.Continued() {
+		return nil
+	}
 	// "Just run it in this window" (or no service to install, as in a
 	// container): the bridge runs in the foreground from here.
 	if app.RunHere() || (opts.Service == "" && cfg.BridgeToken != "" && len(cfg.Connections) > 0) {
@@ -338,7 +375,7 @@ func configureCmd(args []string, log *slog.Logger) error {
 // (install.InstallElevated: UAC or sudo; declined, nothing is touched). In a
 // container, or when configuring the installed service's own configuration:
 // nothing.
-func serviceChoice(path string) (string, string, func() error) {
+func serviceChoice(ctx context.Context, path string, elevated bool) (string, string, func() error) {
 	if path == serviceConfigPath() {
 		return "", "", nil
 	}
@@ -354,6 +391,12 @@ func serviceChoice(path string) (string, string, func() error) {
 	default:
 		return "", "", nil
 	}
+	if elevated {
+		// Already an administrator (continued as one): no second prompt.
+		return service, "", func() error {
+			return install.Install(ctx, install.System(), install.Options{FromSetup: path}, io.Discard)
+		}
+	}
 	return service, elevation, func() error {
 		r, err := install.InstallElevated(path)
 		if err != nil {
@@ -363,6 +406,25 @@ func serviceChoice(path string) (string, string, func() error) {
 			return errors.New(r.Error)
 		}
 		return nil
+	}
+}
+
+// giveBack returns a setup's files that root wrote (continued with sudo) to
+// the user who started it.
+func giveBack(path string) {
+	uid, gid := os.Getenv("SUDO_UID"), os.Getenv("SUDO_GID")
+	if runtime.GOOS != "linux" || uid == "" {
+		return
+	}
+	u, err1 := strconv.Atoi(uid)
+	g, err2 := strconv.Atoi(gid)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	for _, p := range []string{path, filepath.Dir(path)} {
+		if _, err := os.Stat(p); err == nil {
+			os.Chown(p, u, g) //nolint:errcheck
+		}
 	}
 }
 

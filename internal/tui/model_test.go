@@ -34,6 +34,14 @@ type fake struct {
 	dbErr        error
 	windowsLists bool
 	listed       []configure.Draft
+	// windowsDBs: what the screen's own Windows account lists, when not
+	// dbs (it sees databases it can't read inside).
+	windowsDBs []configure.DatabaseChoice
+	// windowsDenied: the screen's own Windows account can't open the
+	// database (an ordinary window); resumes: what ContinueElevated saved.
+	windowsDenied bool
+	resumes       []Resume
+	elevateErr    error
 	// removal
 	noUninstall     bool
 	uninstalled     bool
@@ -88,6 +96,9 @@ func (f *fake) Databases(_ context.Context, d configure.Draft) ([]configure.Data
 	if f.dbErr != nil {
 		return nil, f.dbErr
 	}
+	if d.Auth == "windows" && d.AdminUser == "" && f.windowsDBs != nil {
+		return f.windowsDBs, nil
+	}
 	return f.dbs, nil
 }
 
@@ -99,7 +110,14 @@ func deliaDBs() []configure.DatabaseChoice {
 
 func (f *fake) Inspect(_ context.Context, d configure.Draft) (*configure.Inspection, error) {
 	f.inspected = append(f.inspected, d)
+	if f.windowsDenied && d.Auth == "windows" && d.AdminUser == "" {
+		return nil, errors.New(`connecting to ` + d.Server + `/` + d.Database + `: mssql: login error: Cannot open database "` + d.Database + `" requested by the login. The login failed.`)
+	}
 	return f.inspection, nil
+}
+func (f *fake) ContinueElevated(r Resume) error {
+	f.resumes = append(f.resumes, r)
+	return f.elevateErr
 }
 func (f *fake) Changes(d configure.Draft, c []configure.Choice) (*configure.Changes, error) {
 	f.choices = c

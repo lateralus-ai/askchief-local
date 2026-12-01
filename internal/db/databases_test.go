@@ -40,6 +40,9 @@ func TestDatabasesListsThemAndReadsTheTablesOfThoseItCanEnter(t *testing.T) {
 	if len(byName["BDELIA"].Tables) != 2 || byName["ACC]OUNTS"].Tables != nil || byName["LOCKED"].Tables != nil {
 		t.Fatalf("tables %+v", got)
 	}
+	if !byName["ACC]OUNTS"].Unread || !byName["LOCKED"].Unread || byName["BDELIA"].Unread || byName["master"].Unread {
+		t.Fatalf("unread %+v", got)
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
 	}

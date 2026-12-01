@@ -1,0 +1,92 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/lateralus-ai/askchief-local/internal/configure"
+)
+
+// Driver errors read as what happened and what to do; the driver's own
+// words are kept for the details line.
+
+// who says whose sign-in a draft uses: an administrator login, the
+// screen's own Windows account, or the login itself.
+func who(d configure.Draft) string {
+	switch {
+	case d.AdminUser != "":
+		return `The login "` + d.AdminUser + `"`
+	case d.Auth == "windows":
+		return "Your Windows account"
+	case d.Login != "":
+		return `The login "` + d.Login + `"`
+	}
+	return "The login"
+}
+
+// ownWindows: the draft signs in as the account running the screen.
+func ownWindows(d configure.Draft) bool { return d.Auth == "windows" && d.AdminUser == "" }
+
+// denied: the server answered but refused the sign-in or the database.
+func denied(err error) bool {
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "cannot open database") || strings.Contains(s, "login failed") ||
+		strings.Contains(s, "is not able to access the database")
+}
+
+// readable turns err, met signing in as d to database (on d's server),
+// into a sentence; raw is the driver's text ("" when the sentence is it).
+func readable(err error, d configure.Draft, database string) (text, raw string) {
+	if err == nil {
+		return "", ""
+	}
+	raw = err.Error()
+	s := strings.ToLower(raw)
+	server := d.Server
+	if server == "" {
+		server = "the server"
+	}
+	if database == "" {
+		database = d.Database
+	}
+	w := who(d)
+	where := ""
+	if ownWindows(d) {
+		where = " from this window"
+	}
+	switch {
+	case strings.Contains(s, "certificate"):
+		text = "The server's certificate isn't trusted. For a server on this machine or your own network, go back (Esc) and tick \"Trust the server's certificate\"."
+	case strings.Contains(s, "cannot open database") || strings.Contains(s, "is not able to access the database"):
+		if ownWindows(d) {
+			text = w + " can't open " + database + where + "."
+		} else {
+			text = w + " can't open " + database + ": it has no access to that database. Sign in with a login that has, or ask your DBA."
+		}
+	case strings.Contains(s, "login failed"):
+		if ownWindows(d) {
+			text = w + " can't sign in to " + server + where + "."
+		} else {
+			text = w + " can't sign in to " + server + ": check the name and password."
+		}
+	case strings.Contains(s, "no such host"), strings.Contains(s, "lookup "), strings.Contains(s, "connection refused"),
+		strings.Contains(s, "actively refused"), strings.Contains(s, "i/o timeout"), strings.Contains(s, "unable to open tcp connection"),
+		strings.Contains(s, "deadline exceeded"), strings.Contains(s, "connectex"), strings.Contains(s, "unable to get instances"),
+		strings.Contains(s, "no route to host"), strings.Contains(s, "network is unreachable"):
+		text = "Can't reach " + server + ": check its name, that SQL Server is running and accepts TCP connections, and that no firewall is in the way."
+	case strings.Contains(s, "permission was denied") || strings.Contains(s, "permission denied"):
+		text = w + " isn't allowed to do this on " + database + ". Sign in with an administrator login, or ask your DBA."
+	default:
+		return raw, ""
+	}
+	return text, raw
+}
+
+// fail shows err as a sentence, its driver text on the details line.
+func (m *Model) fail(err error, d configure.Draft, database string) {
+	m.err, m.errRaw = readable(err, d, database)
+	if m.elevated {
+		// An administrator's window already: a real permission problem.
+		m.err = strings.Replace(m.err, " from this window.", ": it has no access there, even as administrator. Ask your DBA, or choose another way to sign in.", 1)
+	}
+	m.errFor = m.err
+}

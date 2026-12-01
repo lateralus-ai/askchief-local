@@ -383,6 +383,9 @@ type Database struct {
 	// Tables are the database's table names, read when the login can enter
 	// it (nil otherwise): enough to recognise a product.
 	Tables []string
+	// Unread: a user database this login can see but not read inside (no
+	// access, or its tables couldn't be listed), so what it is isn't known.
+	Unread bool
 }
 
 // maxProbed caps how many databases have their tables read to recognise a
@@ -419,13 +422,19 @@ func (a *Admin) Databases(ctx context.Context) ([]Database, error) {
 	}
 	probed := 0
 	for i := range out {
-		if out[i].System || !access[i] || probed >= maxProbed {
+		if out[i].System || probed >= maxProbed {
+			continue
+		}
+		if !access[i] {
+			out[i].Unread = true
 			continue
 		}
 		probed++
 		q := "SELECT name FROM " + quoteName(out[i].Name) + ".sys.tables"
 		if names, err := a.strings(ctx, q); err == nil {
 			out[i].Tables = names
+		} else {
+			out[i].Unread = true
 		}
 	}
 	return out, nil

@@ -25,9 +25,17 @@ func (m *Model) viewFound() string {
 	for _, f := range rem {
 		prodW = max(prodW, lipgloss.Width(f.Product))
 	}
-	several := len(rem) > 1
+	several := m.knownCount() > 1
 	for i, f := range rem {
 		line := fmt.Sprintf("%-*s  %s on %s", prodW, f.Product, f.Database, f.Server)
+		if f.Unread {
+			line = fmt.Sprintf("%s on %s: check what it is", f.Database, f.Server)
+			if several {
+				line = "    " + line
+			}
+			b.WriteString(m.item(i == m.foundCursor, line) + "\n")
+			continue
+		}
 		if several {
 			box := "[ ]"
 			if m.foundTicked[i] {
@@ -41,7 +49,9 @@ func (m *Model) viewFound() string {
 	if several {
 		count := map[string]int{}
 		for _, f := range rem {
-			count[f.Product]++
+			if !f.Unread {
+				count[f.Product]++
+			}
 		}
 		for p, n := range count {
 			if n > 1 {

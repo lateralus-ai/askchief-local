@@ -38,6 +38,9 @@ const (
 	scrDone
 	scrRemove
 	scrRemoved
+	scrElevate
+	scrCheck
+	scrContinued
 )
 
 // Sign-in choices on the "How the bridge reads the database" screen.
@@ -75,6 +78,11 @@ type Options struct {
 	Service, Elevation string
 	// ServiceInstalled: the service is installed already (a later run).
 	ServiceInstalled bool
+	// Elevated: this run is an administrator's (or root's). CanElevate: the
+	// setup can continue in an administrator window (Backend.ContinueElevated).
+	Elevated, CanElevate bool
+	// Resume: an elevated run picks up here.
+	Resume *Resume
 }
 
 // Run choices on the "Run the bridge" screen.
@@ -85,14 +93,28 @@ const (
 
 // Model is the app's state.
 type Model struct {
-	be                  Backend
-	ctx                 context.Context
-	windows             bool
-	scr                 screen
-	width, height       int
-	busy, err, notice   string
-	bridgeName, orgName string
-	enrolled, laterRun  bool
+	be                Backend
+	ctx               context.Context
+	windows           bool
+	scr               screen
+	width, height     int
+	busy, err, notice string
+	// errRaw is the driver's own text of err (errFor), for the details line.
+	errRaw, errFor string
+	// elevated: this run is an administrator's (or root); canElevate: an
+	// administrator window can be offered. pending is the state an elevated
+	// run resumes; startResume the one this run was started with.
+	elevated, canElevate bool
+	pending, startResume *Resume
+	elevateWhy           string
+	elevateBack          screen
+	elevateCursor        int
+	continued            bool
+	checkDB              foundDB
+	checkBack            screen
+	checkOpt, checkFocus int
+	bridgeName, orgName  string
+	enrolled, laterRun   bool
 
 	code textinput.Model
 
@@ -114,10 +136,10 @@ type Model struct {
 	// one under the cursor (len(dbChoices): "Other…", typed by hand), why
 	// they couldn't be listed, and whether it came before the sign-in (the
 	// screen's own Windows account could list them).
-	dbChoices []configure.DatabaseChoice
-	dbCursor  int
-	dbListErr string
-	dbFirst   bool
+	dbChoices            []configure.DatabaseChoice
+	dbCursor             int
+	dbListErr, dbListRaw string
+	dbFirst              bool
 
 	// The fast path ("Found on this machine"): the SQL Servers here, the
 	// known systems found in them, the one under the cursor and which are
@@ -183,7 +205,8 @@ func New(ctx context.Context, o Options) *Model {
 	host, _ := os.Hostname()
 	m := &Model{be: o.Backend, ctx: ctx, windows: o.Windows, enrolled: o.Enrolled, hostname: host,
 		bridgeName: o.BridgeName, orgName: o.OrgName, finish: o.Finish,
-		service: o.Service, elevation: o.Elevation, serviceInstalled: o.ServiceInstalled}
+		service: o.Service, elevation: o.Elevation, serviceInstalled: o.ServiceInstalled,
+		elevated: o.Elevated, canElevate: o.CanElevate, startResume: o.Resume}
 	m.code = input("ACB-XXXX-XXXX-XXXX-XXXX-XXXX", false)
 	m.code.CharLimit = 64
 	m.code.SetValue(o.Code)
@@ -231,6 +254,13 @@ func input(placeholder string, secret bool) textinput.Model {
 // Init starts the cursor blinking, and enrolls a code given on the command
 // line.
 func (m *Model) Init() tea.Cmd {
+	if r := m.startResume; r != nil {
+		m.startResume = nil
+		if cmd := m.resume(*r); cmd != nil {
+			return tea.Batch(textinput.Blink, cmd)
+		}
+		return textinput.Blink
+	}
 	if m.scr == scrCode && strings.TrimSpace(m.code.Value()) != "" {
 		return tea.Batch(textinput.Blink, m.enroll())
 	}
@@ -316,13 +346,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case reachMsg:
 		m.busy = ""
 		if msg.err != nil {
-			m.err = msg.err.Error()
+			m.fail(msg.err, configure.Draft{Server: strings.TrimSpace(m.server.Value())}, "")
 			return m, nil
 		}
 		return m, m.afterServer()
 	case scanMsg:
 		m.scanned(msg)
 		return m, nil
+	case elevatedMsg:
+		return m.handleElevated(msg)
 	case batchInspectMsg:
 		m.batchInspected(msg)
 		return m, nil
@@ -351,7 +383,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
-			m.toDatabase(nil, msg.err.Error())
+			if m.mayElevate(msg.err, m.draft) {
+				m.toElevate("Your Windows account can't list the databases on "+m.draft.Server+" from this window.", m.resumeHere(), scrSignin)
+				return m, nil
+			}
+			text, raw := readable(msg.err, m.draft, "")
+			m.toDatabase(nil, text)
+			m.dbListRaw = raw
 		} else {
 			m.toDatabase(msg.dbs, "")
 		}
@@ -359,10 +397,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case inspectMsg:
 		m.busy = ""
 		if msg.err != nil {
-			m.err = msg.err.Error()
-			if strings.Contains(m.err, "certificate") && !m.draft.TrustServerCertificate {
-				m.err += " — the server's certificate isn't trusted: go back (Esc) and tick \"Trust the server's certificate\"."
+			if m.mayElevate(msg.err, m.draft) {
+				m.toElevate("Your Windows account can't open "+m.draft.Database+" from this window.", m.resumeHere(), scrSignin)
+				return m, nil
 			}
+			m.fail(msg.err, m.draft, "")
 			return m, nil
 		}
 		m.insp = msg.in
@@ -429,7 +468,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case loginMsg:
 		m.busy = ""
 		if msg.err != nil {
-			m.loginErr = msg.err.Error()
+			m.loginErr, _ = readable(msg.err, m.draft, "")
 		} else {
 			m.loginRes = msg.res
 		}
@@ -438,7 +477,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case applyMsg:
 		m.busy = ""
 		if msg.err != nil {
-			m.err = msg.err.Error()
+			m.fail(msg.err, m.draft, "")
 			return m, nil
 		}
 		m.result = msg.res
@@ -491,6 +530,12 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.findLoginKey(k)
 	case scrFound:
 		return m.foundKey(s)
+	case scrElevate:
+		return m.elevateKey(s)
+	case scrCheck:
+		return m.checkKey(k)
+	case scrContinued:
+		return m, tea.Quit
 	case scrServer:
 		return m.serverKey(k)
 	case scrSignin:
@@ -713,6 +758,12 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if k := m.homeCursor - len(conns); k < len(rem) {
+			if rem[k].Unread {
+				// Seen here, not read inside: check what it is.
+				m.keepAdmin = false
+				m.toCheck(rem[k], scrHome)
+				return m, nil
+			}
 			// A known system found here and not set up yet.
 			m.keepAdmin = false
 			m.startOne(rem[k])
@@ -910,7 +961,7 @@ func (m *Model) listDatabases() tea.Cmd {
 // is under the cursor; none listed (or listing failed: why), "Other…".
 func (m *Model) toDatabase(dbs []configure.DatabaseChoice, listErr string) {
 	m.scr, m.err = scrDatabase, ""
-	m.dbChoices, m.dbListErr = dbs, listErr
+	m.dbChoices, m.dbListErr, m.dbListRaw = dbs, listErr, ""
 	m.dbCursor = len(dbs)
 	for i, d := range dbs {
 		if !d.System && d.Product != "" {

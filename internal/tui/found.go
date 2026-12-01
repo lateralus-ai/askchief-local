@@ -17,9 +17,11 @@ import (
 // Several can be set up at once: one sign-in per server, the choices per
 // database in turn, one combined review.
 
-// foundDB is a known system found in a database on this machine.
+// foundDB is a user database on this machine: a known system (Product), one
+// that couldn't be read inside to tell (Unread), or neither (not listed).
 type foundDB struct {
 	Product, Database, Server string
+	Unread                    bool
 }
 
 // job is one database of several set up together.
@@ -77,8 +79,8 @@ func (m *Model) scan(servers []string, d configure.Draft, silent, home bool) tea
 			}
 			out.listed++
 			for _, x := range dbs {
-				if !x.System && x.Product != "" {
-					out.found = append(out.found, foundDB{Product: x.Product, Database: x.Name, Server: srv})
+				if !x.System {
+					out.found = append(out.found, foundDB{Product: x.Product, Database: x.Name, Server: srv, Unread: x.Unread})
 				}
 			}
 		}
@@ -132,11 +134,13 @@ func (m *Model) scanned(msg scanMsg) {
 			m.toFindLogin()
 			return
 		}
-		m.err = "The databases couldn't be listed"
 		if msg.err != nil {
-			m.err += ": " + msg.err.Error()
+			m.fail(msg.err, configure.Draft{Server: strings.TrimSpace(m.server.Value()), AdminUser: strings.TrimSpace(m.adminUser.Value()), Auth: "sql"}, "master")
+			m.errFor = m.err + " The databases couldn't be listed: check the login, or press Esc to go back."
+			m.err = m.errFor
+		} else {
+			m.err = "The databases couldn't be listed. Check the login, or press Esc to go back."
 		}
-		m.err += ". Check the login, or press Esc to set it up by hand."
 		return
 	}
 	if len(m.remaining()) > 0 {
@@ -146,16 +150,22 @@ func (m *Model) scanned(msg scanMsg) {
 	m.toServer()
 }
 
+// mergeFound adds a look's databases to what was found: a database read
+// inside replaces one that couldn't be, never the other way round.
 func mergeFound(have, add []foundDB) []foundDB {
-	seen := map[string]bool{}
+	at := map[string]int{}
 	key := func(f foundDB) string { return strings.ToLower(f.Server + "|" + f.Database) }
-	for _, f := range have {
-		seen[key(f)] = true
+	for i, f := range have {
+		at[key(f)] = i
 	}
 	for _, f := range add {
-		if !seen[key(f)] {
-			seen[key(f)] = true
+		i, ok := at[key(f)]
+		switch {
+		case !ok:
+			at[key(f)] = len(have)
 			have = append(have, f)
+		case have[i].Unread || !f.Unread:
+			have[i] = f
 		}
 	}
 	return have
@@ -173,12 +183,33 @@ func (m *Model) remaining() []foundDB {
 				break
 			}
 		}
-		if !done {
+		if !done && (f.Product != "" || f.Unread) {
 			out = append(out, f)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].Product < out[j].Product })
+	// The known systems by name, then those to check.
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Unread != out[j].Unread {
+			return !out[i].Unread
+		}
+		if out[i].Unread {
+			return out[i].Database < out[j].Database
+		}
+		return out[i].Product < out[j].Product
+	})
 	return out
+}
+
+// knownCount: how many of the remaining are known systems (the rest are
+// to check).
+func (m *Model) knownCount() int {
+	n := 0
+	for _, f := range m.remaining() {
+		if !f.Unread {
+			n++
+		}
+	}
+	return n
 }
 
 // toFindLogin asks once for an administrator login to look through this
@@ -258,10 +289,12 @@ func (m *Model) toFound() {
 	m.foundTicked = make([]bool, len(rem))
 	count := map[string]int{}
 	for _, f := range rem {
-		count[f.Product]++
+		if !f.Unread {
+			count[f.Product]++
+		}
 	}
 	for i, f := range rem {
-		m.foundTicked[i] = count[f.Product] == 1
+		m.foundTicked[i] = !f.Unread && count[f.Product] == 1
 	}
 }
 
@@ -277,7 +310,7 @@ func (m *Model) foundKey(s string) (tea.Model, tea.Cmd) {
 			m.foundCursor++
 		}
 	case " ":
-		if len(rem) > 1 && m.foundCursor < len(rem) {
+		if m.knownCount() > 1 && m.foundCursor < len(rem) && !rem[m.foundCursor].Unread {
 			m.foundTicked[m.foundCursor] = !m.foundTicked[m.foundCursor]
 		}
 	case "esc":
@@ -293,8 +326,12 @@ func (m *Model) foundKey(s string) (tea.Model, tea.Cmd) {
 			m.toServer()
 			return m, nil
 		}
-		if len(rem) == 1 {
-			m.startOne(rem[0])
+		if rem[m.foundCursor].Unread {
+			m.toCheck(rem[m.foundCursor], scrFound)
+			return m, nil
+		}
+		if m.knownCount() == 1 {
+			m.startOne(rem[m.foundCursor])
 			return m, nil
 		}
 		var sel []foundDB
@@ -402,7 +439,17 @@ func (m *Model) batchInspect() tea.Cmd {
 func (m *Model) batchInspected(msg batchInspectMsg) {
 	m.busy = ""
 	if msg.err != nil {
-		m.err = msg.errDB + ": " + msg.err.Error()
+		d := m.draft
+		for _, x := range msg.drs {
+			if x.Database == msg.errDB {
+				d = x
+			}
+		}
+		if m.mayElevate(msg.err, d) {
+			m.toElevate("Your Windows account can't open "+msg.errDB+" from this window.", m.resumeHere(), scrSignin)
+			return
+		}
+		m.fail(msg.err, d, msg.errDB)
 		return
 	}
 	for k, i := range msg.idx {
@@ -578,7 +625,7 @@ func (m *Model) batchApply() tea.Cmd {
 			out.res = append(out.res, res)
 			e := ""
 			if err != nil {
-				e = err.Error()
+				e, _ = readable(err, o.d, "")
 			}
 			out.errs = append(out.errs, e)
 		}
@@ -615,7 +662,7 @@ func (m *Model) batchLogin() tea.Cmd {
 		for _, o := range all {
 			res, err := m.be.Apply(m.ctx, o.d, o.choices)
 			if err != nil {
-				out.errs[o.i] = err.Error()
+				out.errs[o.i], _ = readable(err, o.d, "")
 			} else {
 				out.res[o.i] = res
 			}

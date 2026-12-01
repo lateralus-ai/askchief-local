@@ -84,7 +84,21 @@ recognised by its tables.
 - **Something else…**, or nothing found: the steps below.
 
 Systems found later and not set up yet are listed on Home
-(`+ DANAOS found in DANAOS_PROD: add it`). The steps, for a database set up
+(`+ DANAOS found in DANAOS_PROD: add it`). A database your account can see
+but not read inside isn't hidden: it is listed to check
+(`+ BDEMO on localhost\SQLEXPRESS: check what it is`), with an administrator
+login or by continuing as administrator.
+
+**Administrator windows.** Windows uses an administrator's rights only in a
+window started as administrator, so SQL Server, which lets the
+Administrators group in, may not let your account in from an ordinary
+window. When Windows sign-in can't open the database for that reason, the
+setup offers **Continue as administrator**: after the UAC prompt it carries
+on in an administrator window at the same step, with the same choices (and
+installing the service there asks nothing more); declined, nothing has
+changed. On Linux the same is done with sudo. Errors from SQL Server are
+shown as what happened and what to do, with the driver's own text on a
+details line. The steps, for a database set up
 by hand:
 
 1. **Database server:** a SQL Server found on this machine is suggested
