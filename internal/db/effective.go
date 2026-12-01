@@ -25,7 +25,8 @@ type Effective struct {
 }
 
 // SQL Server shows a login only the objects it holds some permission on, so
-// sys.objects, read as the login, is the list to check.
+// sys.objects, read as the login, is the list to check. A column's name goes
+// to HAS_PERMS_BY_NAME quoted: unquoted, a name holding ] or " reads as NULL.
 const effectiveSQL = `
 SELECT s.name, o.name, RTRIM(o.type),
        HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'SELECT'),
@@ -46,7 +47,7 @@ JOIN sys.schemas s ON s.schema_id = o.schema_id
 CROSS APPLY (SELECT QUOTENAME(s.name) + '.' + QUOTENAME(o.name) AS n) q
 WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V')
   AND HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'SELECT') = 0
-  AND HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'SELECT', c.name, 'COLUMN') = 1`
+  AND HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'SELECT', QUOTENAME(c.name), 'COLUMN') = 1`
 
 const rolesSQL = `
 SELECT r.name FROM sys.database_role_members m

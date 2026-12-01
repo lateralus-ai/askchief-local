@@ -163,7 +163,7 @@ SELECT c.name, t.name, c.max_length, c.is_nullable
 FROM sys.columns c
 JOIN sys.types t ON t.user_type_id = c.user_type_id
 WHERE c.object_id = OBJECT_ID(QUOTENAME(@schema) + '.' + QUOTENAME(@name))
-  AND HAS_PERMS_BY_NAME(QUOTENAME(@schema) + '.' + QUOTENAME(@name), 'OBJECT', 'SELECT', c.name, 'COLUMN') = 1
+  AND HAS_PERMS_BY_NAME(QUOTENAME(@schema) + '.' + QUOTENAME(@name), 'OBJECT', 'SELECT', QUOTENAME(c.name), 'COLUMN') = 1
 ORDER BY c.column_id`
 
 // Describe lists the readable columns of one table or view.

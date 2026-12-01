@@ -1,0 +1,83 @@
+name: Fuzz (nightly)
+# Every fuzz target for longer each night, the corpus kept between nights in
+# the Actions cache. A crash fails the run and opens a pull request adding the
+# failing input under testdata/fuzz, so it becomes a regression test.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes per target
+        default: "10"
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - ./internal/sqlguard FuzzCheck
+          - ./internal/mcp FuzzHandle
+          - ./internal/catalog FuzzParse
+          - ./internal/catalog FuzzOpenTampered
+          - ./internal/catalog FuzzEnvelopeJSON
+          - ./internal/grants FuzzQuote
+          - ./internal/grants FuzzScript
+          - ./internal/config FuzzLoad
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Fuzz-Pass-1!Aa
+        ports:
+          - 1433:1433
+    env:
+      TARGET: ${{ matrix.target }}
+      MINUTES: ${{ inputs.minutes || '10' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: corpus cache key
+        id: key
+        run: echo "name=fuzz-$(echo "$TARGET" | tr ' /.' '---')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build/fuzz
+          key: ${{ steps.key.outputs.name }}-${{ github.run_id }}
+          restore-keys: ${{ steps.key.outputs.name }}-
+      - name: wait for SQL Server
+        run: for i in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/1433) 2>/dev/null && sleep 10 && exit 0; sleep 2; done; exit 1
+      - name: fuzz
+        id: fuzz
+        run: |
+          set -- $TARGET
+          if [ "$2" = FuzzCheck ]; then
+            # The guard's target runs every accepted query against SQL Server.
+            export ASKCHIEF_FUZZ_SQL='sqlserver://sa:Fuzz-Pass-1!Aa@localhost:1433?encrypt=true&TrustServerCertificate=true'
+            PARALLEL=-parallel=1
+          fi
+          go test -run='^$' -fuzz="^$2\$" -fuzztime="${MINUTES}m" $PARALLEL "$1"
+      - name: open a pull request with the failing input
+        if: failure() && steps.fuzz.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -- $TARGET
+          files=$(git status --porcelain -- "$1/testdata/fuzz" | awk '{print $2}')
+          [ -n "$files" ] || exit 0
+          branch="fuzz/$2-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -- $files
+          git commit -m "fuzz: failing input for $2 from the nightly run"
+          git push origin "$branch"
+          gh pr create --title "Fuzz: $2 found a failing input" --body "The nightly fuzz run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} found an input $2 fails on. This adds it under testdata/fuzz so it is tested on every change; fix the code until it passes."
