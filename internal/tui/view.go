@@ -90,8 +90,65 @@ func (m *Model) body() string {
 		return m.viewRun()
 	case scrDone:
 		return m.viewDone()
+	case scrRemove:
+		return m.viewRemove()
+	case scrRemoved:
+		return m.viewRemoved()
 	}
 	return ""
+}
+
+func (m *Model) viewRemove() string {
+	var b strings.Builder
+	name := m.bridgeName
+	if name == "" {
+		name = "this bridge"
+	}
+	b.WriteString(" " + sTitle.Render("Remove the bridge from this server") + "\n\n")
+	b.WriteString("  This will:\n")
+	if m.serviceInstalled {
+		line := "    • stop and uninstall the service"
+		switch m.service {
+		case "Windows service":
+			line += "  " + sDim.Render("(Windows asks for administrator permission)")
+		case "systemd service":
+			line += "  " + sDim.Render("(it asks for your password: sudo)")
+		}
+		b.WriteString(line + "\n")
+	}
+	for _, c := range m.createdLogins() {
+		b.WriteString(fmt.Sprintf("    • drop the SQL login %q it created on %s  ", c.Login, c.Server) + sDim.Render("(needs the SQL admin login once)") + "\n")
+	}
+	for _, c := range m.be.Connections() {
+		if !(c.CreatedLogin && c.Auth == "sql") {
+			b.WriteString("    " + sDim.Render(fmt.Sprintf("· the login %q on %s is left alone: the setup didn't create it", c.Login, c.Server)) + "\n")
+		}
+	}
+	b.WriteString("    • delete its settings from this server\n")
+	b.WriteString("    • tell Ask Chief to revoke it\n\n")
+	i := 0
+	if len(m.createdLogins()) > 0 {
+		b.WriteString(field("Admin login", m.rmAdminUser.View(), m.rmFocus == 0) + "\n")
+		b.WriteString(field("Password", m.rmAdminPass.View(), m.rmFocus == 1) + "\n\n")
+		i = 2
+	}
+	b.WriteString("  To continue, type the bridge's name (" + name + "):  ")
+	if m.rmFocus == i {
+		b.WriteString(sCursor.Render(m.rmName.View()))
+	} else {
+		b.WriteString(m.rmName.View())
+	}
+	return b.String()
+}
+
+func (m *Model) viewRemoved() string {
+	var b strings.Builder
+	b.WriteString(" " + sTitle.Render("Removed") + "\n\n")
+	for _, l := range m.rmDone {
+		b.WriteString("  " + l + "\n")
+	}
+	b.WriteString("\n  " + sDim.Render("The next time you run askchief-bridge, it starts fresh with a setup code."))
+	return b.String()
 }
 
 func (m *Model) help() string {
@@ -106,9 +163,13 @@ func (m *Model) help() string {
 		return "Enter check the code · Ctrl+C quit"
 	case scrHome:
 		if m.canInstallFromHome() {
-			return "↑↓ move · Enter open · i install the service · q quit"
+			return "↑↓ move · Enter open · i install the service · r remove the bridge · q quit"
 		}
-		return "↑↓ move · Enter open · q quit"
+		return "↑↓ move · Enter open · r remove the bridge from this server · q quit"
+	case scrRemove:
+		return "Tab next field · Enter continue · Esc back"
+	case scrRemoved:
+		return "Enter exit"
 	case scrType:
 		return "Enter next · Esc back · q quit"
 	case scrServer:

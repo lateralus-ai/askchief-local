@@ -207,6 +207,30 @@ func (c *Client) enrollFull(ctx context.Context, enrollment string) (*Enrollment
 	return &out, nil
 }
 
+// SelfRevoke tells Ask Chief this bridge is removed from its server: the
+// relay revokes it and closes its tunnel. A token the relay no longer takes
+// (already revoked) counts as done.
+func SelfRevoke(ctx context.Context, relayURL, version, token string) error {
+	c := &Client{RelayURL: relayURL, Version: version, Server: mcp.NewServer(version, nil)}
+	c.defaults()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(relayURL, "/")+"/bridges/self/revoke", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Bridge-Version", version)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("telling Ask Chief: %w", err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16)) //nolint:errcheck
+	if resp.StatusCode/100 == 2 || resp.StatusCode == http.StatusUnauthorized {
+		return nil
+	}
+	return fmt.Errorf("telling Ask Chief: the relay answered %d", resp.StatusCode)
+}
+
 func wsURL(relay string) (string, error) {
 	u, err := url.Parse(strings.TrimRight(relay, "/") + "/bridges/connect")
 	if err != nil {
