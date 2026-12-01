@@ -1,0 +1,677 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+)
+
+var (
+	accent   = lipgloss.AdaptiveColor{Light: "#1d4ed8", Dark: "#7aa2ff"}
+	sTitle   = lipgloss.NewStyle().Bold(true)
+	sHeader  = lipgloss.NewStyle().Bold(true).Foreground(accent)
+	sDim     = lipgloss.NewStyle().Faint(true)
+	sOK      = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#15803d", Dark: "#4ade80"})
+	sWarn    = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#b45309", Dark: "#fbbf24"})
+	sErr     = lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#b91c1c", Dark: "#f87171"})
+	sCursor  = lipgloss.NewStyle().Foreground(accent).Bold(true)
+	sBox     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(accent).Padding(0, 2)
+	sKeyHelp = lipgloss.NewStyle().Faint(true)
+)
+
+// View renders the current screen.
+func (m *Model) View() string {
+	var b strings.Builder
+	b.WriteString(m.header())
+	b.WriteString("\n\n")
+	b.WriteString(m.body())
+	if m.busy != "" {
+		b.WriteString("\n\n  " + sDim.Render(m.busy))
+	}
+	if m.err != "" {
+		b.WriteString("\n\n" + indent(sErr.Render(wrap(m.err, m.textWidth()-4)), 2))
+	}
+	if m.notice != "" {
+		b.WriteString("\n\n  " + sOK.Render(m.notice))
+	}
+	if h := m.help(); h != "" {
+		b.WriteString("\n\n" + sKeyHelp.Render(" "+h))
+	}
+	return b.String() + "\n"
+}
+
+func (m *Model) textWidth() int {
+	if m.width <= 0 {
+		return 78
+	}
+	return min(m.width-2, 100)
+}
+
+func (m *Model) header() string {
+	name := "Ask Chief bridge"
+	if m.bridgeName != "" {
+		name += " · " + m.bridgeName
+	}
+	return " " + sHeader.Render(name)
+}
+
+func (m *Model) step(n int, title string) string {
+	return " " + sTitle.Render(fmt.Sprintf("Step %d of 5 · %s", n, title))
+}
+
+func (m *Model) body() string {
+	switch m.scr {
+	case scrCode:
+		return m.viewCode()
+	case scrHome:
+		return m.viewHome()
+	case scrType:
+		return m.viewType()
+	case scrServer:
+		return m.viewServer()
+	case scrSignin:
+		return m.viewSignin()
+	case scrDetected:
+		return m.viewDetected()
+	case scrModules:
+		return m.viewModules()
+	case scrTables:
+		return m.viewTables()
+	case scrColumns:
+		return m.viewColumns()
+	case scrReview:
+		return m.viewReview()
+	case scrDBA:
+		return m.viewDBA()
+	case scrApplied:
+		return m.viewApplied()
+	case scrRun:
+		return m.viewRun()
+	case scrDone:
+		return m.viewDone()
+	}
+	return ""
+}
+
+func (m *Model) help() string {
+	if m.busy != "" {
+		return ""
+	}
+	switch m.scr {
+	case scrCode:
+		if m.enrolled {
+			return "Enter next · Ctrl+C quit"
+		}
+		return "Enter check the code · Ctrl+C quit"
+	case scrHome:
+		return "↑↓ move · Enter open · q quit"
+	case scrType:
+		return "Enter next · Esc back · q quit"
+	case scrServer:
+		return "Tab next field · Space tick · Enter next · Esc back"
+	case scrSignin:
+		return "↑↓ choose · Tab fields · Enter next · Esc back"
+	case scrDetected:
+		return "Enter next · Esc back"
+	case scrModules:
+		return "↑↓ move · Space tick · Enter see tables · c continue · Esc back"
+	case scrTables:
+		return "↑↓ move · Space read · w write · Enter columns · Esc back"
+	case scrColumns:
+		return "↑↓ move · Space tick · Esc back"
+	case scrReview:
+		if m.draft.Mode == "dba" {
+			return "v view the SQL · Enter save the script · Esc back"
+		}
+		return "v view the SQL · s save it to a file · type yes + Enter to apply · Esc back"
+	case scrDBA:
+		return "Tab next field · Enter check · Esc back"
+	case scrApplied:
+		return "Enter next"
+	case scrRun:
+		return "↑↓ choose · Enter go"
+	case scrDone:
+		return "Enter exit"
+	}
+	return ""
+}
+
+func (m *Model) viewCode() string {
+	var b strings.Builder
+	b.WriteString(" " + sTitle.Render("Ask Chief bridge setup") + "\n\n")
+	b.WriteString("  Setup code:  " + m.code.View() + "\n\n")
+	b.WriteString("  " + sDim.Render("(Ask Chief → Connectors → Organization → Bridges → New bridge)"))
+	if m.enrolled {
+		who := "✓ This is \"" + m.bridgeName + "\""
+		if m.orgName != "" {
+			who += ", for " + m.orgName
+		}
+		b.WriteString("\n\n  " + sOK.Render(who))
+		b.WriteString("\n\n" + indent(wrap("The bridge lets Ask Chief read only the database tables you choose next. It connects out to Ask Chief; no port is opened on this server.", m.textWidth()-4), 2))
+	}
+	return b.String()
+}
+
+func (m *Model) viewHome() string {
+	var b strings.Builder
+	who := "Connected to Ask Chief"
+	if m.orgName != "" {
+		who += " for " + m.orgName
+	}
+	b.WriteString("  " + sOK.Render("● "+who) + "\n\n")
+	b.WriteString("  " + sTitle.Render("Connections") + "\n")
+	conns := m.be.Connections()
+	for i, c := range conns {
+		prod := c.Product
+		if prod == "" {
+			prod = "SQL Server"
+		}
+		line := fmt.Sprintf("%-14s %-16s %d tables shared", c.Database, prod, c.Objects)
+		b.WriteString(m.item(i == m.homeCursor, line) + "\n")
+	}
+	b.WriteString(m.item(m.homeCursor == len(conns), "+ Add a connection"))
+	return b.String()
+}
+
+func (m *Model) item(selected bool, text string) string {
+	if selected {
+		return "  " + sCursor.Render("▸ "+text)
+	}
+	return "    " + text
+}
+
+func (m *Model) viewType() string {
+	name := m.bridgeName
+	if name == "" {
+		name = "This bridge"
+	}
+	return " " + sTitle.Render(name+" · new connection") + "\n\n" +
+		"  What should it connect to?\n\n" +
+		"  " + sCursor.Render("◉") + " SQL Server  " + sDim.Render("(e.g. Benefit ERP, DANAOS)") + "\n" +
+		"  " + sDim.Render("○ More types coming")
+}
+
+func (m *Model) viewServer() string {
+	box := "[ ]"
+	if m.trustCert {
+		box = "[x]"
+	}
+	return m.step(1, "Database server") + "\n\n" +
+		field("Server", m.server.View(), m.serverFocus == 0) + "\n" +
+		field("Database", m.database.View(), m.serverFocus == 1) + "\n" +
+		field("", box+" Trust the server's certificate", m.serverFocus == 2) + "\n" +
+		indent(sDim.Render(wrap("Tick it when the SQL Server uses its own self-signed certificate (common; the connection is still encrypted). A named instance is written SERVER\\INSTANCE.", m.textWidth()-18)), 15)
+}
+
+func field(label, value string, focused bool) string {
+	l := fmt.Sprintf("  %-12s", label)
+	if focused {
+		l = sCursor.Render(l)
+	}
+	return l + " " + value
+}
+
+func (m *Model) viewSignin() string {
+	var b strings.Builder
+	b.WriteString(m.step(2, "How the bridge reads "+m.draft.Database) + "\n\n")
+	b.WriteString("  " + sWarn.Render("⚠ Setting this up CHANGES your SQL Server. Nothing is changed until you") + "\n")
+	b.WriteString("  " + sWarn.Render("  confirm on the review screen, and you'll see every change first.") + "\n\n")
+	for i, opt := range m.signinOpts {
+		dot := "○"
+		if i == m.signinOpt {
+			dot = sCursor.Render("◉")
+		}
+		var title, desc string
+		switch opt {
+		case optCreate:
+			title = "Let the setup make the changes  " + sDim.Render("(recommended)")
+			desc = "Creates a new login \"askchief\" and a user for it in " + m.draft.Database + ", then grants it read access to the tables you choose. Needs an administrator's login once; its password is never saved."
+			if m.changing {
+				title = "Sign in as an administrator to change what's shared"
+				desc = "Changes the grants of the bridge's login \"" + m.draft.Login + "\" to match your choices."
+			}
+		case optWindows:
+			title = "Use Windows sign-in for the bridge's service account"
+			desc = "Same changes; the login is NT SERVICE\\askchief-bridge (no password). Your own Windows account must be a SQL Server administrator."
+			if m.service != "" && !m.serviceInstalled {
+				desc += " That account exists once the bridge is installed as a service, so its login is set up right after installing."
+			}
+		case optDBA:
+			title = "Change nothing: give me the SQL for our DBA"
+			desc = "You choose the tables as normal; the setup saves the script for your DBA to review and run. A login that can see the database is used only to list its tables."
+		}
+		b.WriteString("  " + dot + " " + title + "\n")
+		b.WriteString(indent(wrap(desc, m.textWidth()-8), 6) + "\n")
+		if i == m.signinOpt && opt != optWindows {
+			label := "Admin login"
+			if opt == optDBA {
+				label = "Login"
+			}
+			b.WriteString(field("    "+label, m.adminUser.View(), m.signinFocus == 1) + "\n")
+			b.WriteString(field("    Password", m.adminPass.View(), m.signinFocus == 2) + "\n")
+		}
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (m *Model) viewDetected() string {
+	var b strings.Builder
+	b.WriteString(m.step(3, "What's in "+m.draft.Database) + "\n\n")
+	if p := m.insp.Product; p != nil {
+		b.WriteString("  " + sOK.Render(fmt.Sprintf("This looks like %s (%d of %d characteristic tables found).", p.Name, p.Found, p.Of)) + "\n")
+		b.WriteString("  Ask Chief has suggested the parts it needs. You decide next.")
+	} else {
+		b.WriteString("  This isn't a system Ask Chief knows. Nothing is suggested; choose the tables yourself.")
+	}
+	return b.String()
+}
+
+func (m *Model) viewModules() string {
+	var b strings.Builder
+	b.WriteString(m.step(4, "What Ask Chief may read") + "\n\n")
+	mods := m.modules()
+	nameW := 0
+	for _, mod := range mods {
+		nameW = max(nameW, lipgloss.Width(mod.Name))
+	}
+	for i, mod := range mods {
+		box, n, note := m.moduleState(mod.ID)
+		label := mod.Name
+		count := fmt.Sprintf("%d tables", n)
+		if mod.ID == otherModule {
+			count = fmt.Sprintf("%d tables not used by Ask Chief", n)
+		}
+		line := fmt.Sprintf("[%s] %-*s  %-10s", box, nameW, label, count)
+		if note != "" {
+			if strings.HasPrefix(note, "⚠") {
+				line += " " + sWarn.Render(note)
+			} else {
+				line += " " + sDim.Render(note)
+			}
+		}
+		b.WriteString(m.item(i == m.modCursor, line) + "\n")
+	}
+	tables, writable := m.totals()
+	access := "read only"
+	if writable > 0 {
+		access = fmt.Sprintf("%d writable", writable)
+	}
+	b.WriteString("  " + strings.Repeat("─", min(m.textWidth()-4, 74)) + "\n")
+	b.WriteString(fmt.Sprintf("  %d tables · %s", tables, access))
+	return b.String()
+}
+
+func (m *Model) moduleName(id string) string {
+	for _, mod := range m.modules() {
+		if mod.ID == id {
+			return mod.Name
+		}
+	}
+	return id
+}
+
+func (m *Model) viewTables() string {
+	var b strings.Builder
+	b.WriteString(" " + sTitle.Render(m.moduleName(m.curModule)) + "\n\n")
+	idx := m.rowsIn(m.curModule)
+	start, end := window(m.tabCursor, len(idx), m.listHeight())
+	for p := start; p < end; p++ {
+		r := m.rows[idx[p]]
+		box := " "
+		if r.Read {
+			box = "x"
+			if r.Partial {
+				box = "~"
+			}
+		}
+		write := "[ ] Write"
+		if r.Write {
+			write = "[x] Write"
+		}
+		if r.Kind != "table" {
+			write = sDim.Render("function")
+		}
+		desc, warn := r.Purpose, false
+		if r.Partial && r.Read {
+			n := 0
+			for _, c := range r.Columns {
+				if c.Ticked {
+					n++
+				}
+			}
+			desc = fmt.Sprintf("%d of %d columns", n, len(r.Columns))
+		}
+		if !r.Read && r.Sensitive != "" {
+			desc, warn = "⚠ "+r.Sensitive, true
+		}
+		if r.New {
+			desc = "new · " + desc
+		}
+		// Padded first, styled after: a style's codes would count as width.
+		cell := fmt.Sprintf("%-38s", trunc(desc, 38))
+		if warn {
+			cell = sWarn.Render(cell)
+		}
+		line := fmt.Sprintf("[%s] %-22s %s %s", box, trunc(r.Name, 22), cell, write)
+		b.WriteString(m.item(p == m.tabCursor, line) + "\n")
+	}
+	if len(idx) > end-start {
+		b.WriteString("  " + sDim.Render(fmt.Sprintf("%d–%d of %d", start+1, end, len(idx))))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (m *Model) listHeight() int {
+	if m.height <= 0 {
+		return 16
+	}
+	return max(5, m.height-10)
+}
+
+// window picks the visible slice of a list around the cursor.
+func window(cursor, n, h int) (int, int) {
+	if n <= h {
+		return 0, n
+	}
+	start := cursor - h/2
+	start = max(0, min(start, n-h))
+	return start, start + h
+}
+
+func (m *Model) viewColumns() string {
+	r := m.rows[m.curRow]
+	var b strings.Builder
+	b.WriteString(" " + sTitle.Render(r.Name+" · columns") + "\n\n")
+	start, end := window(m.colCursor, len(r.Columns), m.listHeight())
+	for p := start; p < end; p++ {
+		c := r.Columns[p]
+		box := " "
+		if c.Ticked {
+			box = "x"
+		}
+		line := fmt.Sprintf("[%s] %-28s", box, c.Name)
+		if c.Excluded != "" {
+			line += " " + sWarn.Render("⚠ "+c.Excluded)
+		}
+		b.WriteString(m.item(p == m.colCursor, line) + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (m *Model) viewReview() string {
+	c := m.changes
+	var b strings.Builder
+	b.WriteString(m.step(5, "Review") + "\n\n")
+	what := fmt.Sprintf("read %d tables", c.Tables)
+	if c.Partial > 0 {
+		what += fmt.Sprintf(" (%d of them limited to some columns)", c.Partial)
+	}
+	if m.draft.Mode == "dba" {
+		b.WriteString("  " + sOK.Render("Nothing will be changed on "+c.Server+".") + "\n\n")
+		b.WriteString("  The script for your DBA creates the login \"" + c.Login + "\" and its user in " + c.Database + ",\n")
+		b.WriteString("  and lets it " + what + ". Enter saves it to a file.\n")
+		return b.String()
+	}
+	if c.None() {
+		b.WriteString("  Nothing to change: the login already has exactly this access.")
+		return b.String()
+	}
+	b.WriteString("  These changes will be made to SQL Server " + sTitle.Render(c.Server) + ":\n")
+	var lines []string
+	if c.CreateLogin {
+		if c.Windows {
+			lines = append(lines, "create login \""+c.Login+"\" (the bridge's Windows service account)")
+		} else {
+			lines = append(lines, "create login \""+c.Login+"\" (random password, stored encrypted on this server)")
+		}
+	}
+	if c.ResetPassword {
+		lines = append(lines, "give login \""+c.Login+"\" a new random password (stored encrypted on this server)")
+	}
+	if c.CreateUser {
+		lines = append(lines, "create user \""+c.Login+"\" in database "+c.Database)
+	}
+	if c.FirstTime {
+		lines = append(lines, "grant it SELECT on "+fmt.Sprintf("%d tables", c.Tables)+partialText(c.Partial))
+		if c.Functions > 0 {
+			lines = append(lines, fmt.Sprintf("grant it EXECUTE on %d function%s", c.Functions, plural(c.Functions)))
+		}
+		if c.Writable > 0 {
+			lines = append(lines, fmt.Sprintf("grant it INSERT and UPDATE on %d table%s", c.Writable, plural(c.Writable)))
+		}
+	} else {
+		if c.Grants > 0 {
+			lines = append(lines, fmt.Sprintf("grant %d permission%s it doesn't have yet", c.Grants, plural(c.Grants)))
+		}
+		if c.Revokes > 0 {
+			lines = append(lines, fmt.Sprintf("revoke %d permission%s you unticked", c.Revokes, plural(c.Revokes)))
+		}
+	}
+	for _, l := range lines {
+		b.WriteString("    • " + l + "\n")
+	}
+	b.WriteString("    " + sDim.Render("Nothing else is changed: no tables, data, roles or other logins.") + "\n\n")
+	b.WriteString("  Ask Chief will then be able to " + what)
+	if c.Writable == 0 {
+		b.WriteString(", and change nothing.")
+	} else {
+		b.WriteString(fmt.Sprintf(", and write to %d table%s (writes stay off in Ask Chief).", c.Writable, plural(c.Writable)))
+	}
+	b.WriteString("\n")
+	if m.showSQL {
+		b.WriteString("\n" + m.sqlView(c.Statements) + "\n")
+	} else {
+		b.WriteString("\n  " + sDim.Render(fmt.Sprintf("v view the exact SQL (%d lines)   s save it to a file", len(c.Statements))) + "\n")
+	}
+	if m.savedPath != "" {
+		b.WriteString("  " + sOK.Render("Saved: "+m.savedPath) + "\n")
+	}
+	b.WriteString("\n  To apply these changes, type  " + sTitle.Render("yes") + "  and press Enter:  " + m.yes.View())
+	return b.String()
+}
+
+func (m *Model) sqlView(statements []string) string {
+	h := max(4, m.listHeight()-6)
+	start := min(m.sqlScroll, max(0, len(statements)-h))
+	end := min(len(statements), start+h)
+	var b strings.Builder
+	for _, s := range statements[start:end] {
+		b.WriteString("    " + sDim.Render(trunc(s, m.textWidth()-6)) + "\n")
+	}
+	if len(statements) > h {
+		b.WriteString("    " + sDim.Render(fmt.Sprintf("lines %d–%d of %d · PgUp/PgDn", start+1, end, len(statements))))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func partialText(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d of them limited to some columns)", n)
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+func (m *Model) viewDBA() string {
+	var b strings.Builder
+	b.WriteString(" " + sTitle.Render("For your DBA") + "\n\n")
+	b.WriteString("  " + sOK.Render("Saved: "+m.scriptPath) + "\n")
+	b.WriteString(indent(wrap("It creates a login, a user in "+m.draft.Database+", and grants read access to the tables you chose; each part is commented. Nothing has been changed.", m.textWidth()-4), 2) + "\n\n")
+	b.WriteString("  When your DBA has run it, enter the login they created:\n")
+	b.WriteString(field("    Login", m.dbaLogin.View(), m.dbaFocus == 1) + "\n")
+	b.WriteString(field("    Password", m.dbaPass.View(), m.dbaFocus == 2) + "\n\n")
+	b.WriteString("  " + sDim.Render("Not run yet? Press Ctrl+C and run askchief-bridge configure again later."))
+	return b.String()
+}
+
+func (m *Model) viewApplied() string {
+	r := m.result
+	var b strings.Builder
+	if m.verifyOnly {
+		b.WriteString(" " + sTitle.Render("Checking the DBA's login") + "\n")
+	} else {
+		if m.deferLogin() {
+			b.WriteString(" " + sTitle.Render("Saved") + "\n")
+			b.WriteString(indent(wrap(r.Note, m.textWidth()-6), 3))
+			return b.String()
+		}
+		b.WriteString(" " + sTitle.Render("Applied to "+m.draft.Server) + "\n")
+		if r.Created {
+			b.WriteString("   " + sOK.Render("✓ login \""+m.draft.Login+"\" created") + "\n")
+		}
+		if m.changes != nil && m.changes.CreateUser {
+			b.WriteString("   " + sOK.Render("✓ user \""+m.draft.Login+"\" created in "+m.draft.Database) + "\n")
+		}
+		b.WriteString("   " + sOK.Render(fmt.Sprintf("✓ %d permission change%s applied", len(r.Statements), plural(len(r.Statements)))) + "\n")
+	}
+	if r.Check != nil {
+		b.WriteString(" " + sTitle.Render("Checked, signed in as "+m.draft.Login) + "\n")
+		c := r.Check
+		switch {
+		case c.Error != "":
+			b.WriteString("   " + sErr.Render("✗ the check failed: "+c.Error) + "\n")
+		case len(c.Missing) == 0:
+			b.WriteString("   " + sOK.Render("✓ can read exactly what was chosen") + "\n")
+		default:
+			b.WriteString("   " + sErr.Render(fmt.Sprintf("✗ %d chosen permission%s missing (e.g. %s)", len(c.Missing), plural(len(c.Missing)), c.Missing[0])) + "\n")
+		}
+		if !c.Sysadmin && len(c.Roles) == 0 && len(c.DatabaseWide) == 0 {
+			b.WriteString("   " + sOK.Render("✓ has no admin rights and no roles") + "\n")
+		} else {
+			b.WriteString("   " + sWarn.Render("⚠ it holds more than chosen: "+strings.Join(append(append([]string{}, c.Roles...), c.DatabaseWide...), ", ")) + "\n")
+		}
+		extra := len(c.Extra) - len(r.PublicReadable)
+		if extra > 0 {
+			b.WriteString("   " + sWarn.Render(fmt.Sprintf("⚠ it can read %d more object%s than chosen", extra, plural(extra))) + "\n")
+		}
+	} else if r.Note != "" {
+		b.WriteString("   " + sDim.Render(r.Note) + "\n")
+	}
+	if n := len(r.PublicReadable); n > 0 {
+		b.WriteString("   " + sWarn.Render(fmt.Sprintf("⚠ %d table%s readable by everyone through \"public\" (your DBA's call): %s", n, plural(n), strings.Join(first(r.PublicReadable, 3), ", "))) + "\n")
+	}
+	if !m.verifyOnly {
+		b.WriteString("\n   " + sDim.Render("To undo all of this later:  askchief-bridge uninstall --database"))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (m *Model) viewRun() string {
+	var b strings.Builder
+	b.WriteString(" " + sTitle.Render("Run the bridge") + "\n\n")
+	b.WriteString("  The bridge needs to keep running so Ask Chief can reach " + m.draft.Database + ".\n\n")
+	if m.deferLogin() {
+		b.WriteString(indent(wrap("With Windows sign-in, installing also sets up its login on "+m.draft.Server+" right after.", m.textWidth()-4), 2) + "\n\n")
+	}
+	opts := []struct{ title, desc string }{
+		{"Install it as a " + m.service + "  " + sDim.Render("(recommended)"),
+			"Starts with the server and runs with minimal rights.\n" + m.elevation},
+		{"Just run it in this window for now",
+			"Stops when you close this window. You can install it later with\naskchief-bridge install."},
+	}
+	for i, o := range opts {
+		dot := "○"
+		if i == m.runOpt {
+			dot = sCursor.Render("◉")
+		}
+		b.WriteString("  " + dot + " " + o.title + "\n")
+		b.WriteString(indent(wrap(o.desc, m.textWidth()-8), 6) + "\n\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func first(s []string, n int) []string {
+	if len(s) > n {
+		return append(append([]string{}, s[:n]...), "…")
+	}
+	return s
+}
+
+func (m *Model) viewDone() string {
+	tables, _ := m.totals()
+	prod := ""
+	if m.insp != nil && m.insp.Product != nil {
+		prod = m.insp.Product.Name + ", "
+	}
+	name := m.bridgeName
+	if name == "" {
+		name = "This bridge"
+	}
+	var lines []string
+	lines = append(lines, sOK.Render(fmt.Sprintf("✓ Ask Chief sees: %s → %s (%s%d tables)", name, m.draft.Database, prod, tables)))
+	finish := m.finish
+	switch {
+	case m.installed:
+		finish = "The bridge is installed as a " + m.service + ", running, and starts with the server."
+	case m.runHere:
+		finish = "The bridge runs in this window once you press Enter; it stops when you close it. Install it later with askchief-bridge install."
+	case finish == "":
+		finish = "Saved."
+	}
+	lines = append(lines, sOK.Render(wrap("✓ "+finish, 70)))
+	switch {
+	case m.loginErr != "":
+		lines = append(lines, sErr.Render(wrap("✗ The Windows sign-in's login wasn't set up on "+m.draft.Server+": "+m.loginErr+". Run askchief-bridge configure again to set it up.", 70)))
+	case m.loginRes != nil:
+		lines = append(lines, sOK.Render(wrap(fmt.Sprintf("✓ Windows sign-in set up: login %s, %d permission change%s applied", m.draft.Login, len(m.loginRes.Statements), plural(len(m.loginRes.Statements))), 70)))
+	}
+	if !m.laterRun {
+		lines = append(lines, "")
+		connect := "Connect"
+		if m.insp != nil && m.insp.Product != nil {
+			connect = m.insp.Product.Name + " → Connect"
+		}
+		lines = append(lines, wrap("Last step, in Ask Chief: Connectors → Organization → "+connect+", and pick \""+name+" → "+m.draft.Database+"\".", 70))
+	}
+	lines = append(lines, "", sDim.Render("To change what's shared later, run:  askchief-bridge configure"))
+	return " " + sTitle.Render("All set") + "\n" + sBox.Render(strings.Join(lines, "\n"))
+}
+
+func trunc(s string, n int) string {
+	if n <= 1 || lipgloss.Width(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	if len(r) > n-1 {
+		r = r[:n-1]
+	}
+	return string(r) + "…"
+}
+
+func indent(s string, n int) string {
+	pad := strings.Repeat(" ", n)
+	return pad + strings.ReplaceAll(s, "\n", "\n"+pad)
+}
+
+// wrap breaks text into lines of at most n columns.
+func wrap(s string, n int) string {
+	if n < 20 {
+		n = 20
+	}
+	var out []string
+	for _, para := range strings.Split(s, "\n") {
+		line := ""
+		for _, w := range strings.Fields(para) {
+			if line != "" && lipgloss.Width(line)+1+lipgloss.Width(w) > n {
+				out = append(out, line)
+				line = w
+				continue
+			}
+			if line == "" {
+				line = w
+			} else {
+				line += " " + w
+			}
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}

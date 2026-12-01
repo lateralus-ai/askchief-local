@@ -32,6 +32,10 @@ type Config struct {
 	// enrollment. The token can be rotated or revoked from the Connectors page.
 	BridgeID    string `json:"bridge_id,omitempty"`
 	BridgeToken string `json:"bridge_token,omitempty"`
+	// BridgeName and OrgName are how Ask Chief names this bridge and its
+	// organization (from enrolling), for the setup screens.
+	BridgeName string `json:"bridge_name,omitempty"`
+	OrgName    string `json:"org_name,omitempty"`
 	// Connections are the local databases this bridge may read.
 	Connections []Connection `json:"connections"`
 }

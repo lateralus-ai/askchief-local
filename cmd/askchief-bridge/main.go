@@ -20,15 +20,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/lateralus-ai/askchief-local/internal/catalog"
 	"github.com/lateralus-ai/askchief-local/internal/config"
@@ -39,6 +40,7 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/relay"
 	"github.com/lateralus-ai/askchief-local/internal/secret"
 	"github.com/lateralus-ai/askchief-local/internal/status"
+	"github.com/lateralus-ai/askchief-local/internal/tui"
 	"github.com/lateralus-ai/askchief-local/internal/winsvc"
 )
 
@@ -138,29 +140,7 @@ func setupCmd(log *slog.Logger) error {
 		fmt.Println("then restart the service; to update the program, run: askchief-bridge install")
 		return nil
 	}
-	path := install.UserConfigPath()
-	if err := configureCmd([]string{"-config", path}, log); err != nil {
-		return err
-	}
-	fmt.Print("Install it as a service (starts with the server; asks for an administrator)? [Y/n] ")
-	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	if a := strings.ToLower(strings.TrimSpace(answer)); a == "n" || a == "no" {
-		fmt.Println("Not installed. Run it in a window with: askchief-bridge run   (or install later: askchief-bridge install --from-setup " + path + ")")
-		return nil
-	}
-	r, err := install.InstallElevated(path)
-	if errors.Is(err, install.ErrDeclined) {
-		fmt.Println("Not installed (the administrator prompt was declined). Run it in this window with: askchief-bridge run")
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !r.OK {
-		return errors.New(r.Error)
-	}
-	fmt.Println("✓ Installed and running.")
-	return nil
+	return configureCmd([]string{"-config", install.UserConfigPath()}, log)
 }
 
 // runCmd runs the bridge in the foreground (no service, no administrator).
@@ -276,49 +256,22 @@ func pauseIfOwnWindow() {
 func configureCmd(args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("configure", flag.ExitOnError)
 	path := fs.String("config", install.UserConfigPath(), "path to the configuration file")
-	selection := fs.String("selection", "", "apply a selection file instead of opening the screen")
+	selection := fs.String("selection", "", "apply a selection file instead of opening the setup app (unattended)")
 	catalogFile := fs.String("catalog", "", "a signed catalog file to use instead of fetching it from the relay")
-	port := fs.Int("port", 0, "local port for the screen (default: a random free port)")
-	noBrowser := fs.Bool("no-browser", false, "don't open a browser; print the address")
-	listen := fs.String("listen", "127.0.0.1", "address to listen on; anything but 127.0.0.1 needs -in-container")
-	inContainer := fs.Bool("in-container", false, "running in a container whose port is published on the host's 127.0.0.1 only (lets -listen 0.0.0.0)")
 	code := fs.String("code", "", "the bridge's one-time setup code, from Ask Chief's Connectors page (asked for when there is no configuration yet)")
 	relayURL := fs.String("relay", "", "the relay's address (default "+config.DefaultRelayURL+")")
 	fs.Parse(args) //nolint:errcheck
-	if *listen != "127.0.0.1" && *listen != "localhost" {
-		if !*inContainer {
-			return errors.New("-listen other than 127.0.0.1 is only allowed with -in-container, where the container's port is published on the host's 127.0.0.1 alone")
-		}
-		if *port == 0 {
-			return errors.New("-listen in a container needs a fixed -port (the one published on the host)")
-		}
-	}
 	if *path == serviceConfigPath() {
 		// The installed service's configuration (an administrator changing
 		// it): passwords protected for the service, not this user.
 		secret.UseMachineScope()
 	}
-	cfg, err := setupConfig(*path, *code, *relayURL, os.Stdin, os.Stdout)
+	cfg, fresh, err := loadConfig(*path, *relayURL)
 	if err != nil {
 		return err
 	}
-	// On a fresh install the file holds only the one-time enrollment token:
-	// enroll now (as the service would on its first connection) so the
-	// screen can fetch the signed detection catalog with the bridge token.
-	if cfg.BridgeToken == "" && cfg.EnrollmentToken != "" && *catalogFile == "" {
-		ectx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		id, token, err := relay.Enroll(ectx, cfg.RelayURL, version, cfg.EnrollmentToken)
-		cancel()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "Could not enroll with Ask Chief yet (", err, "); the screen uses its built-in catalog.")
-		} else {
-			cfg.BridgeID, cfg.BridgeToken, cfg.EnrollmentToken = id, token, ""
-			if err := cfg.Save(*path); err != nil {
-				return fmt.Errorf("saving the bridge token: %w", err)
-			}
-			fmt.Println("Enrolled with Ask Chief.")
-		}
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	s := &configure.Session{Path: *path, Cfg: cfg, Log: log}
 	if *catalogFile != "" {
 		c, err := catalog.ReadSigned(*catalogFile)
@@ -327,67 +280,105 @@ func configureCmd(args []string, log *slog.Logger) error {
 		}
 		s.UseCatalog(c, "file "+*catalogFile)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	live := &tui.Live{Path: *path, Cfg: cfg, Session: s, Version: version}
 	if *selection != "" {
+		// Unattended: enroll with the code first (when given), then apply.
+		if strings.TrimSpace(*code) != "" {
+			ectx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			e, err := live.Enroll(ectx, *code)
+			cancel()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Enrolled with Ask Chief as %q (%s).\n", e.Name, e.OrgName)
+		} else if fresh {
+			return errors.New("no configuration yet: give the bridge's setup code (-code) from Ask Chief's Connectors page")
+		}
 		return configure.RunUnattended(ctx, s, *selection, os.Stdout)
 	}
-	srv := &configure.Server{
-		Session: s, Port: *port, OpenBrowser: !*noBrowser && !*inContainer, Listen: *listen,
-		Ready: func(url string) {
-			fmt.Println("The configuration screen is open at:")
-			fmt.Println("  " + url)
-			fmt.Println("(only from this machine; press Ctrl+C or click Done to finish)")
-		},
+	if strings.TrimSpace(*code) != "" {
+		// A new code (re)enrolls: this server becomes the bridge it names.
+		cfg.BridgeID, cfg.BridgeToken = "", ""
 	}
-	return srv.Run(ctx)
+	opts := tui.Options{
+		Backend:    live,
+		Enrolled:   cfg.BridgeToken != "",
+		BridgeName: cfg.BridgeName, OrgName: cfg.OrgName,
+		Code:    strings.TrimSpace(*code),
+		Windows: runtime.GOOS == "windows",
+	}
+	opts.Service, opts.Elevation, live.InstallService = serviceChoice(*path)
+	opts.ServiceInstalled = install.System().Installed()
+	if opts.Service == "" {
+		opts.Finish = "The bridge starts now and keeps running here."
+	}
+	app := tui.New(ctx, opts)
+	// Inline, not the alternate screen: the last screen (what was set up)
+	// stays in the terminal after the app ends.
+	_, err = tea.NewProgram(app, tea.WithContext(ctx)).Run()
+	if errors.Is(err, tea.ErrProgramKilled) || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// "Just run it in this window" (or no service to install, as in a
+	// container): the bridge runs in the foreground from here.
+	if app.RunHere() || (opts.Service == "" && cfg.BridgeToken != "" && len(cfg.Connections) > 0) {
+		fmt.Println("The bridge is running. Press Ctrl+C to stop it.")
+		return run(ctx, *path, log)
+	}
+	return nil
 }
 
-// setupConfig loads the configuration, or creates it from the bridge's
-// one-time setup code (from Ask Chief's Connectors page; asked for on the
-// console when not given). A new code given for an existing configuration
-// replaces its credential: the bridge enrolls again as the bridge that code
-// belongs to.
-func setupConfig(path, code, relayURL string, in io.Reader, out io.Writer) (*config.Config, error) {
-	code = strings.TrimSpace(code)
-	cfg, err := config.Load(path)
+// serviceChoice is what the "Run the bridge" screen offers on this machine:
+// the service it installs, what that asks for, and the install itself
+// (install.InstallElevated: UAC or sudo; declined, nothing is touched). In a
+// container, or when configuring the installed service's own configuration:
+// nothing.
+func serviceChoice(path string) (string, string, func() error) {
+	if path == serviceConfigPath() {
+		return "", "", nil
+	}
+	var service, elevation string
+	switch runtime.GOOS {
+	case "windows":
+		service, elevation = "Windows service", "Windows will ask for administrator permission for this step only."
+	case "linux":
+		if _, err := os.Stat("/.dockerenv"); err == nil {
+			return "", "", nil
+		}
+		service, elevation = "systemd service", "It asks for your password (sudo) for this step only."
+	default:
+		return "", "", nil
+	}
+	return service, elevation, func() error {
+		r, err := install.InstallElevated(path)
+		if err != nil {
+			return err
+		}
+		if !r.OK {
+			return errors.New(r.Error)
+		}
+		return nil
+	}
+}
+
+// loadConfig loads the configuration file, or starts a new one (fresh,
+// not saved until the bridge enrolls with its setup code).
+func loadConfig(path, relayURL string) (cfg *config.Config, fresh bool, err error) {
+	cfg, err = config.Load(path)
 	switch {
 	case err == nil:
-		if code != "" {
-			cfg.EnrollmentToken, cfg.BridgeID, cfg.BridgeToken = code, "", ""
-		}
-		if relayURL != "" {
-			cfg.RelayURL = relayURL
-		}
-		if code == "" && relayURL == "" {
-			return cfg, nil
-		}
 	case errors.Is(err, os.ErrNotExist):
-		if code == "" {
-			fmt.Fprint(out, "Setup code (shown once when the bridge was created on Ask Chief's Connectors page): ")
-			line, _ := bufio.NewReader(in).ReadString('\n')
-			code = strings.TrimSpace(line)
-		}
-		if code == "" {
-			return nil, errors.New("no configuration yet: give the bridge's setup code (-code) from Ask Chief's Connectors page")
-		}
-		if relayURL == "" {
-			relayURL = config.DefaultRelayURL
-		}
-		cfg = &config.Config{RelayURL: relayURL, EnrollmentToken: code, Connections: []config.Connection{}}
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return nil, err
-		}
+		cfg, fresh = &config.Config{RelayURL: config.DefaultRelayURL, Connections: []config.Connection{}}, true
 	default:
-		return nil, err
+		return nil, false, err
 	}
-	if err := cfg.Validate(); err != nil {
-		return nil, err
+	if relayURL != "" {
+		cfg.RelayURL = relayURL
 	}
-	if err := cfg.Save(path); err != nil {
-		return nil, err
-	}
-	return cfg, nil
+	return cfg, fresh, nil
 }
 
 func run(ctx context.Context, path string, log *slog.Logger) error {
