@@ -10,12 +10,17 @@ vulnerability"). Please don't open a public issue for a vulnerability.
 
 **Where the limits are enforced.** Three layers, from strongest:
 
-1. **Your database.** The bridge connects with a login you create and grant.
-   SQL Server enforces its permissions; the bridge cannot see a table or
-   column you didn't grant. Grant per table (and per column for tables that
-   mix needed and personal data), not database-wide roles such as
-   `db_datareader`, and never `EXECUTE` on everything: a procedure or function
-   runs with its owner's rights over the tables it touches.
+1. **Your database.** The bridge connects with a login whose permissions are
+   exactly what you ticked on the configuration screen. SQL Server enforces
+   them; the bridge cannot see a table or column you didn't grant. The screen
+   grants per table (and per column for tables that mix needed and personal
+   data), never database-wide roles such as `db_datareader`, never views, and
+   never `EXECUTE` on everything: a procedure or function runs with its
+   owner's rights over the tables it touches, so only functions you tick get
+   `EXECUTE`. It shows the statements before running them, then signs in as
+   the login to check, and the bridge re-checks daily. Objects readable by
+   everyone through the `public` role are readable by the bridge's login too;
+   the screen lists them.
 2. **The transaction.** Every query runs inside a transaction that is always
    rolled back.
 3. **The query check.** Only a single `SELECT` / `WITH … SELECT` is accepted;
@@ -30,7 +35,13 @@ accepts no connections.
 **Credentials.**
 
 - The database login's password stays in the configuration file on your
-  server (readable by its owner only) and is never sent anywhere.
+  server (readable by its owner only; on Windows also encrypted with DPAPI for
+  this machine) and is never sent anywhere. For a login the screen created,
+  the bridge changes the password itself every 30 days.
+- The administrator login you give the configuration screen is used for that
+  run only and never written anywhere.
+- The configuration screen listens on 127.0.0.1 only, behind a one-time link,
+  and refuses requests from other hosts or web pages.
 - The bridge's own credential is a token issued for this bridge alone. The
   download carries a one-time enrollment token, exchanged on first connection
   for the permanent token, so a copy of the downloaded file can't be used
@@ -40,7 +51,9 @@ accepts no connections.
 **What a compromised Ask Chief relay could do.** Send read-only queries on the
 tables you granted, within the limits above. It cannot change what the login
 may read, add a database connection, or make the bridge write: writes are
-refused by this version regardless of any setting.
+refused by this version regardless of any setting. The detection catalog it
+serves only proposes what to tick on the screen, and it is checked against a
+signing key built into the bridge.
 
 **What this bridge does not protect against.** Someone with administrator
 access to the server it runs on can read its configuration file, including
