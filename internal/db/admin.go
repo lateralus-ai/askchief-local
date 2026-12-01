@@ -215,7 +215,7 @@ func (a *Admin) strings(ctx context.Context, q string, args ...any) ([]string, e
 // login that exists, resets its password. With windows, the login is the
 // Windows account name and has no password. It reports whether the login was
 // created.
-func (a *Admin) EnsureLogin(ctx context.Context, name, password string, windows bool) (created bool, err error) {
+func (a *Admin) EnsureLogin(ctx context.Context, name, password string, windows, keepPassword bool) (created bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
 	defer cancel()
 	var sid sql.NullInt64
@@ -231,7 +231,7 @@ func (a *Admin) EnsureLogin(ctx context.Context, name, password string, windows 
 		_, err = a.db.ExecContext(ctx, fmt.Sprintf("CREATE LOGIN %s WITH PASSWORD = %s, CHECK_POLICY = ON, CHECK_EXPIRATION = OFF, DEFAULT_DATABASE = %s",
 			grants.Quote(name), literal(password), grants.Quote(a.database)))
 		created = true
-	case !windows:
+	case !windows && !keepPassword:
 		_, err = a.db.ExecContext(ctx, fmt.Sprintf("ALTER LOGIN %s WITH PASSWORD = %s", grants.Quote(name), literal(password)))
 	}
 	if err != nil {

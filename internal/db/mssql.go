@@ -64,6 +64,10 @@ func (m *MSSQL) pool() *sql.DB {
 }
 
 // usePassword reopens the pool with a new password.
+// UsePassword switches the connection to a new password (another
+// connection sharing its login rotated it).
+func (m *MSSQL) UsePassword(pw string) error { return m.usePassword(pw) }
+
 func (m *MSSQL) usePassword(pw string) error {
 	db, err := openPool(m.conn, m.conn.User, pw)
 	if err != nil {

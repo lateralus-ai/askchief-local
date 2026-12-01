@@ -68,7 +68,7 @@ func (s *Session) Changes(d Draft, choices []Choice) (*Changes, error) {
 		return c, nil
 	}
 	c.CreateLogin = d.Mode == "create" && !in.loginExists
-	c.ResetPassword = d.Mode == "create" && d.Auth == "sql" && in.loginExists
+	c.ResetPassword = d.Mode == "create" && d.Auth == "sql" && in.loginExists && s.sharedLogin(d) == nil
 	c.CreateUser = !in.userExists
 	c.FirstTime = len(in.current) == 0
 	c.Statements = grants.Script(in.user, in.current, grants.Desired(objs))

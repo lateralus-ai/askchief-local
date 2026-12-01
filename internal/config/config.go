@@ -252,3 +252,35 @@ func getSecret(plain, protected string) (string, error) {
 	}
 	return plain, nil
 }
+
+// SharesLogin reports whether two connections use the same SQL login the
+// setup created on the same server (several databases on one server share
+// the bridge's "askchief" login, each with its own user and grants): its
+// password is one, so it is reused and rotated for all of them together.
+func (c Connection) SharesLogin(o Connection) bool {
+	return !strings.EqualFold(c.Name, o.Name) && c.CreatedLogin && o.CreatedLogin &&
+		c.Auth != "windows" && o.Auth != "windows" &&
+		strings.EqualFold(c.Server, o.Server) && c.Port == o.Port && strings.EqualFold(c.User, o.User)
+}
+
+// ShareRotation gives every connection sharing connection i's login the
+// password i was rotated to, and returns their indexes.
+func (cfg *Config) ShareRotation(i int) ([]int, error) {
+	pw, err := cfg.Connections[i].Secret()
+	if err != nil {
+		return nil, err
+	}
+	var out []int
+	for j := range cfg.Connections {
+		if j == i || !cfg.Connections[i].SharesLogin(cfg.Connections[j]) {
+			continue
+		}
+		if err := cfg.Connections[j].SetPassword(pw); err != nil {
+			return out, err
+		}
+		cfg.Connections[j].SetNextPassword("") //nolint:errcheck
+		cfg.Connections[j].PasswordRotatedAt = cfg.Connections[i].PasswordRotatedAt
+		out = append(out, j)
+	}
+	return out, nil
+}

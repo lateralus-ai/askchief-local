@@ -495,6 +495,23 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 					log.Warn("rotating the login's password failed; the current one is kept", "connection", m.Name(), "err", err)
 				} else if err == nil {
 					log.Info("rotated the login's password", "connection", m.Name())
+					// Other databases on the server sharing the login: the
+					// same new password.
+					creds.mu.Lock()
+					shared, serr := cfg.ShareRotation(i)
+					if serr == nil && len(shared) > 0 {
+						serr = cfg.Save(creds.path)
+					}
+					pw, _ := cfg.Connections[i].Secret()
+					creds.mu.Unlock()
+					if serr != nil {
+						log.Warn("giving the rotated password to the connections sharing the login failed", "connection", m.Name(), "err", serr)
+					}
+					for _, j := range shared {
+						if j < len(conns) {
+							conns[j].UsePassword(pw) //nolint:errcheck
+						}
+					}
 				}
 			}
 		}

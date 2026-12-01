@@ -291,6 +291,26 @@ func (s *Session) Inspect(ctx context.Context, d Draft) (*Inspection, error) {
 	return out, nil
 }
 
+// sharedLogin is another saved connection on the draft's server that uses
+// the login the setup creates for it, or nil.
+func (s *Session) sharedLogin(d Draft) *config.Connection {
+	if d.Mode != "create" || d.Auth != "sql" {
+		return nil
+	}
+	me := d.connection()
+	me.CreatedLogin = true
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Cfg.Connections {
+		if c := s.Cfg.Connections[i]; me.SharesLogin(c) {
+			if pw, err := c.Secret(); err == nil && pw != "" {
+				return &c
+			}
+		}
+	}
+	return nil
+}
+
 func (d *Draft) hash() string {
 	return strings.ToLower(fmt.Sprintf("%s|%s|%d|%s|%s|%s", d.Name, d.Server, d.Port, d.Database, d.Auth, d.Login))
 }
@@ -390,6 +410,10 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 	res := &Result{}
 	conn := d.connection()
 	password := d.LoginPassword
+	// Another database on this server already uses the login the setup
+	// created: its password is reused (never reset, which would lock that
+	// connection out), and it rotates with it.
+	shared := s.sharedLogin(d)
 	if d.hasAdmin() && d.Stage != "config" {
 		a, err := s.open(ctx, &d)
 		if err != nil {
@@ -398,12 +422,17 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 		defer a.Close()
 		user := d.Login
 		if d.Mode == "create" {
-			if d.Auth == "sql" {
+			switch {
+			case shared != nil:
+				if password, err = shared.Secret(); err != nil {
+					return nil, err
+				}
+			case d.Auth == "sql":
 				if password, err = db.NewPassword(); err != nil {
 					return nil, err
 				}
 			}
-			if res.Created, err = a.EnsureLogin(ctx, d.Login, password, d.Auth == "windows"); err != nil {
+			if res.Created, err = a.EnsureLogin(ctx, d.Login, password, d.Auth == "windows", shared != nil); err != nil {
 				return nil, fmt.Errorf("creating the login: %w", err)
 			}
 		}
@@ -430,6 +459,9 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 	conn.CreatedLogin = d.Mode == "create" && d.Auth == "sql"
 	if conn.CreatedLogin {
 		conn.PasswordRotatedAt = s.now()
+		if shared != nil {
+			conn.PasswordRotatedAt = shared.PasswordRotatedAt
+		}
 	}
 	if err := conn.SetPassword(password); err != nil {
 		return nil, err

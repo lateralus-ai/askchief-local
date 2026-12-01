@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const valid = `{
@@ -103,5 +104,42 @@ func TestPasswordRoundTrip(t *testing.T) {
 	}
 	if got, _ := c.NextSecret(); got != "" {
 		t.Errorf("NextSecret: %q", got)
+	}
+}
+
+func TestASharedLoginRotatesForEveryDatabaseUsingIt(t *testing.T) {
+	mk := func(name, server, user string, created bool) Connection {
+		return Connection{Name: name, Type: "mssql", Server: server, Database: name, Auth: "sql", User: user, CreatedLogin: created}
+	}
+	cfg := &Config{Connections: []Connection{
+		mk("BDEMO", `localhost\SQLEXPRESS`, "askchief", true),
+		mk("DANAOS", `LOCALHOST\sqlexpress`, "askchief", true),
+		mk("OTHER", "DB-02", "askchief", true),                   // another server
+		mk("DBAMADE", `localhost\SQLEXPRESS`, "askchief", false), // a DBA's login
+	}}
+	if !cfg.Connections[0].SharesLogin(cfg.Connections[1]) || cfg.Connections[0].SharesLogin(cfg.Connections[2]) ||
+		cfg.Connections[0].SharesLogin(cfg.Connections[3]) || cfg.Connections[0].SharesLogin(cfg.Connections[0]) {
+		t.Fatal("SharesLogin")
+	}
+	for i := range cfg.Connections {
+		if err := cfg.Connections[i].SetPassword("old"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cfg.Connections[0].SetPassword("new"); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Connections[0].PasswordRotatedAt = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	got, err := cfg.ShareRotation(0)
+	if err != nil || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("shared %v %v", got, err)
+	}
+	if pw, _ := cfg.Connections[1].Secret(); pw != "new" || !cfg.Connections[1].PasswordRotatedAt.Equal(cfg.Connections[0].PasswordRotatedAt) {
+		t.Fatalf("DANAOS %q", pw)
+	}
+	for _, i := range []int{2, 3} {
+		if pw, _ := cfg.Connections[i].Secret(); pw != "old" {
+			t.Fatalf("%s changed", cfg.Connections[i].Name)
+		}
 	}
 }
