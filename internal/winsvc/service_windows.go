@@ -249,3 +249,30 @@ func (t *tee) Write(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// State is the service's state: "" when it is not installed, else
+// "running", "stopped" or "pending".
+func State() (string, error) {
+	m, err := mgr.Connect()
+	if err != nil {
+		return "", err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(Name)
+	if err != nil {
+		return "", nil
+	}
+	defer s.Close()
+	st, err := s.Query()
+	if err != nil {
+		return "", err
+	}
+	switch st.State {
+	case svc.Running:
+		return "running", nil
+	case svc.Stopped:
+		return "stopped", nil
+	default:
+		return "pending", nil
+	}
+}
