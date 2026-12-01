@@ -26,7 +26,12 @@ type fake struct {
 	inspection *configure.Inspection
 	changes    *configure.Changes
 	noInstall  bool
+	local      []string
+	status     Status
 }
+
+func (f *fake) LocalServers(context.Context) []string { return f.local }
+func (f *fake) Status() Status                        { return f.status }
 
 func (f *fake) Enroll(_ context.Context, code string) (*relay.Enrollment, error) {
 	f.codes = append(f.codes, code)
@@ -122,6 +127,10 @@ func press(t *testing.T, m *Model, keys ...string) {
 			msg = tea.KeyMsg{Type: tea.KeyUp}
 		case "space":
 			msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
+		case "left":
+			msg = tea.KeyMsg{Type: tea.KeyLeft}
+		case "right":
+			msg = tea.KeyMsg{Type: tea.KeyRight}
 		default:
 			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 		}
@@ -177,7 +186,11 @@ func TestAFreshInstallOpensOnTheSetupCode(t *testing.T) {
 		t.Fatalf("codes %v", f.codes)
 	}
 	press(t, m, "enter")
-	see(t, m, "What should it connect to?", "SQL Server")
+	// One kind of connection so far: no "What should it connect to?".
+	see(t, m, "Step 1 of 5 · Database server")
+	if m.scr != scrServer {
+		t.Fatalf("screen %v", m.scr)
+	}
 }
 
 func TestACodeOnTheCommandLineIsCheckedAtOnce(t *testing.T) {
@@ -193,7 +206,7 @@ func TestTheFirstRun(t *testing.T) {
 		CreateLogin: true, CreateUser: true, FirstTime: true, Tables: 3, Partial: 1, Functions: 1,
 		Statements: []string{"GRANT SELECT ON OBJECT::[dbo].[PLWO] TO [askchief];"}}}
 	m := newApp(f, Options{Finish: "The bridge is installed as a Windows service and starts with the server."})
-	press(t, m, "ACB-GOOD", "enter", "enter", "enter")
+	press(t, m, "ACB-GOOD", "enter", "enter")
 	see(t, m, "Step 1 of 5 · Database server")
 	press(t, m, `DELIA-01\SQLEXPRESS`, "enter", "BDELIA", "enter")
 	see(t, m, "Step 2 of 5 · How the bridge reads BDELIA", "CHANGES your SQL Server", "Change nothing: give me the SQL for our DBA")
@@ -300,7 +313,8 @@ func TestALaterRunOpensOnHome(t *testing.T) {
 		Auth: "sql", Login: "askchief", Product: "Benefit ERP", Objects: 51}},
 		changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA", Grants: 3, Revokes: 1, ResetPassword: true}}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server", OrgName: "Delia Shipping"})
-	see(t, m, "Connected to Ask Chief for Delia Shipping", "BDELIA", "Benefit ERP", "51 tables shared", "+ Add a connection")
+	see(t, m, "Bridge", "Office server", "Organization", "Delia Shipping", "● Offline", "Databases this bridge reads",
+		"BDELIA", "DELIA-01 · Benefit ERP · 51 tables", "+ Add a database")
 	press(t, m, "enter")
 	see(t, m, "Sign in as an administrator to change what's shared")
 	press(t, m, "tab", "sa", "tab", "pw", "enter")
@@ -467,5 +481,106 @@ func TestANewConnectionNeverTakesAnotherOnesName(t *testing.T) {
 	f.conns = append(f.conns, configure.Summary{Name: "BDEMO-2", Server: "x", Database: "BDEMO"})
 	if got := m.newName("BDEMO", "backup", "BDEMO"); got != "BDEMO-3" {
 		t.Fatalf("named %q", got)
+	}
+}
+
+// A SQL Server on this machine is suggested, and its own certificate trusted.
+func TestALocalSQLServerIsSuggested(t *testing.T) {
+	f := &fake{inspection: benefit(), local: []string{"localhost", `localhost\SQLEXPRESS`}}
+	m := newApp(f, Options{})
+	press(t, m, "ACB-GOOD", "enter", "enter")
+	if m.server.Value() != "localhost" || !m.trustCert {
+		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
+	}
+	see(t, m, "Found on this machine: localhost, localhost\\SQLEXPRESS", "[x] Trust the server's certificate", "Ticked for a SQL Server on this machine")
+	press(t, m, "right")
+	if m.server.Value() != `localhost\SQLEXPRESS` || !m.trustCert {
+		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
+	}
+	press(t, m, "right") // "Other…": typed by hand
+	if m.server.Value() != "" || m.trustCert {
+		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
+	}
+	press(t, m, "DELIA-01")
+	see(t, m, "[ ] Trust the server's certificate")
+	press(t, m, "left") // back to a suggestion
+	if m.server.Value() != `localhost\SQLEXPRESS` || !m.trustCert {
+		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
+	}
+	press(t, m, "enter", "BDEMO", "enter", "tab", "sa", "tab", "pw", "enter")
+	if d := f.inspected[0]; d.Server != `localhost\SQLEXPRESS` || !d.TrustServerCertificate {
+		t.Fatalf("draft %+v", d)
+	}
+}
+
+// A server on another machine isn't trusted unless ticked, and a box changed
+// by hand stays as it was.
+func TestTrustFollowsTheServerUntilChangedByHand(t *testing.T) {
+	f := &fake{inspection: benefit()}
+	m := newApp(f, Options{Enrolled: true})
+	m.hostname = "BRIDGE-01"
+	press(t, m, "enter")
+	if m.scr != scrServer || m.trustCert {
+		t.Fatalf("screen %v trust %v", m.scr, m.trustCert)
+	}
+	press(t, m, `BRIDGE-01\SQLEXPRESS`)
+	if !m.trustCert {
+		t.Fatal("this machine's own name should be trusted")
+	}
+	press(t, m, "tab", "tab", "space") // untick by hand
+	if m.trustCert {
+		t.Fatal("still ticked")
+	}
+	press(t, m, "tab")
+	press(t, m, "x")
+	if m.trustCert {
+		t.Fatal("re-ticked after a hand change")
+	}
+}
+
+func TestHomeShowsWhetherTheBridgeIsOnline(t *testing.T) {
+	f := &fake{status: Status{Online: true}}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", OrgName: "Lateralus"})
+	see(t, m, "GCP Test", "Lateralus", "● Online", "+ Add a database")
+	f.status = Status{Unreachable: true, Reason: "dial tcp: lookup relay.askchief.ai: no such host"}
+	see(t, m, "● Can't reach Ask Chief", "no such host")
+	f.status = Status{Reason: "not running yet"}
+	see(t, m, "● Offline", "not running yet")
+}
+
+func TestHomeWithNoDatabaseYet(t *testing.T) {
+	f := &fake{}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service"})
+	see(t, m, "None yet. Add the database Ask Chief should read.", "▸ + Add a database", "not installed (add a database first)")
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")}); cmd != nil { // nothing to install yet
+		t.Fatal("install started with no database")
+	}
+	if m.scr != scrHome || m.installed {
+		t.Fatal("installed with no database")
+	}
+	press(t, m, "enter")
+	if m.scr != scrServer {
+		t.Fatalf("screen %v", m.scr)
+	}
+}
+
+// A setup closed before its install step: Home offers the install.
+func TestHomeFinishesAnInterruptedInstall(t *testing.T) {
+	f := &fake{conns: []configure.Summary{{Name: "BDEMO", Server: `localhost\SQLEXPRESS`, Database: "BDEMO", Product: "Benefit ERP", Objects: 68}}}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service"})
+	see(t, m, "Service", "not installed", "i install it as a Windows service", "BDEMO", `localhost\SQLEXPRESS · Benefit ERP · 68 tables`)
+	// "i" hands the terminal to the install (tea.Exec); the program then
+	// delivers its result, as here.
+	f.noInstall = true
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")}); cmd == nil {
+		t.Fatal("no install started")
+	}
+	run(m, installMsg{f.Install()})
+	see(t, m, "Not installed: the administrator prompt was declined")
+	f.noInstall = false
+	run(m, installMsg{f.Install()})
+	see(t, m, "✓ Installed as a Windows service", "installed (Windows service)")
+	if !m.serviceInstalled || m.scr != scrHome {
+		t.Fatalf("installed %v screen %v", m.serviceInstalled, m.scr)
 	}
 }

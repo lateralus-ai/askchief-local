@@ -19,6 +19,8 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
+	"github.com/lateralus-ai/askchief-local/internal/sqllocal"
+	"github.com/lateralus-ai/askchief-local/internal/status"
 )
 
 // Backend is what the screens do; tests give a fake.
@@ -40,6 +42,22 @@ type Backend interface {
 	// hands it the terminal while it runs; its failure (a declined prompt
 	// among them) is shown, and the other choices stay open.
 	Install() error
+	// LocalServers are the SQL Server instances found on this machine, to
+	// suggest on the server screen ("localhost", `localhost\SQLEXPRESS`).
+	LocalServers(ctx context.Context) []string
+	// Status is whether the running bridge is online with Ask Chief, and if
+	// not, why (from its status file).
+	Status() Status
+}
+
+// Status is the bridge's link to Ask Chief as Home shows it.
+type Status struct {
+	// Online: connected, with a recent heartbeat.
+	Online bool
+	// Unreachable: running but can't reach Ask Chief (Reason says why);
+	// otherwise offline (not running, or no recent heartbeat).
+	Unreachable bool
+	Reason      string
 }
 
 // Live is the real backend: the configuration file, the relay and SQL Server.
@@ -54,6 +72,31 @@ type Live struct {
 	// InstallService installs the bridge as a service from this setup's
 	// configuration (install.InstallElevated); nil: not offered here.
 	InstallService func() error
+	// FindLocal finds this machine's SQL Server instances; nil: sqllocal.Here.
+	FindLocal func(ctx context.Context) []string
+}
+
+func (l *Live) Status() Status {
+	st, err := status.Read(status.PathFor(l.Path))
+	if err != nil {
+		return Status{Reason: "not running yet"}
+	}
+	ok, why := status.Healthy(st, time.Now())
+	switch {
+	case ok:
+		return Status{Online: true}
+	case !st.Connected && st.Error != "" && time.Since(st.At) <= status.FreshFor:
+		return Status{Unreachable: true, Reason: st.Error}
+	default:
+		return Status{Reason: why}
+	}
+}
+
+func (l *Live) LocalServers(ctx context.Context) []string {
+	if l.FindLocal != nil {
+		return l.FindLocal(ctx)
+	}
+	return sqllocal.Here(ctx)
 }
 
 func (l *Live) Enroll(ctx context.Context, code string) (*relay.Enrollment, error) {
