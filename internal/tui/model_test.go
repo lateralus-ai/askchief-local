@@ -28,6 +28,12 @@ type fake struct {
 	noInstall  bool
 	local      []string
 	status     Status
+	// databases: what Databases lists; windowsLists: the screen's own
+	// Windows account may list them; listed: the drafts it was asked with.
+	dbs          []configure.DatabaseChoice
+	dbErr        error
+	windowsLists bool
+	listed       []configure.Draft
 	// removal
 	noUninstall     bool
 	uninstalled     bool
@@ -74,6 +80,23 @@ func (f *fake) Connections() []configure.Summary { return f.conns }
 func (f *fake) Reachable(context.Context, string, int) error {
 	return f.unreach
 }
+func (f *fake) Databases(_ context.Context, d configure.Draft) ([]configure.DatabaseChoice, error) {
+	f.listed = append(f.listed, d)
+	if d.Auth == "windows" && d.AdminUser == "" && !f.windowsLists {
+		return nil, errors.New("login failed for the Windows account")
+	}
+	if f.dbErr != nil {
+		return nil, f.dbErr
+	}
+	return f.dbs, nil
+}
+
+// deliaDBs: the server's databases, Benefit recognised in BDELIA.
+func deliaDBs() []configure.DatabaseChoice {
+	return []configure.DatabaseChoice{{Name: "ACCOUNTS"}, {Name: "BDELIA", Product: "Benefit ERP"},
+		{Name: "master", System: true}, {Name: "msdb", System: true}}
+}
+
 func (f *fake) Inspect(_ context.Context, d configure.Draft) (*configure.Inspection, error) {
 	f.inspected = append(f.inspected, d)
 	return f.inspection, nil
@@ -217,7 +240,7 @@ func TestAFreshInstallOpensOnTheSetupCode(t *testing.T) {
 	}
 	press(t, m, "enter")
 	// One kind of connection so far: no "What should it connect to?".
-	see(t, m, "Step 1 of 5 · Database server")
+	see(t, m, "Step 1 of 6 · Database server")
 	if m.scr != scrServer {
 		t.Fatalf("screen %v", m.scr)
 	}
@@ -232,15 +255,25 @@ func TestACodeOnTheCommandLineIsCheckedAtOnce(t *testing.T) {
 
 // The whole first run, as an administrator goes through it.
 func TestTheFirstRun(t *testing.T) {
-	f := &fake{inspection: benefit(), changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA",
+	f := &fake{inspection: benefit(), dbs: deliaDBs(), changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA",
 		CreateLogin: true, CreateUser: true, FirstTime: true, Tables: 3, Partial: 1, Functions: 1,
 		Statements: []string{"GRANT SELECT ON OBJECT::[dbo].[PLWO] TO [askchief];"}}}
 	m := newApp(f, Options{Finish: "The bridge is installed as a Windows service and starts with the server."})
 	press(t, m, "ACB-GOOD", "enter", "enter")
-	see(t, m, "Step 1 of 5 · Database server")
-	press(t, m, `DELIA-01\SQLEXPRESS`, "enter", "BDELIA", "enter")
-	see(t, m, "Step 2 of 5 · How the bridge reads BDELIA", "CHANGES your SQL Server", "Change nothing: give me the SQL for our DBA")
+	see(t, m, "Step 1 of 6 · Database server")
+	press(t, m, `DELIA-01\SQLEXPRESS`, "enter")
+	// The database isn't known yet: the sign-in comes first, then the list.
+	see(t, m, "Step 2 of 6 · How the bridge reads the database", "CHANGES your SQL Server", "a user for it in the database",
+		"Change nothing: give me the SQL for our DBA")
 	press(t, m, "tab", "sa", "tab", "secret", "enter")
+	if len(f.listed) != 1 || f.listed[0].AdminUser != "sa" || f.listed[0].Database != "" {
+		t.Fatalf("listed %+v", f.listed)
+	}
+	see(t, m, "Step 3 of 6 · Which database", "ACCOUNTS", "BDELIA", "looks like Benefit ERP", "master", "system", "Other…")
+	if m.dbChoices[m.dbCursor].Name != "BDELIA" {
+		t.Fatalf("pre-selected %q", m.dbChoices[m.dbCursor].Name)
+	}
+	press(t, m, "enter")
 	if len(f.inspected) != 1 {
 		t.Fatalf("not inspected")
 	}
@@ -248,12 +281,12 @@ func TestTheFirstRun(t *testing.T) {
 	if d.Mode != "create" || d.Auth != "sql" || d.AdminUser != "sa" || d.AdminPassword != "secret" || d.Login != "askchief" || d.Name != "BDELIA" {
 		t.Fatalf("draft %+v", d)
 	}
-	see(t, m, "Step 3 of 5", "This looks like Benefit ERP (7 of 7")
+	see(t, m, "Step 4 of 6", "This looks like Benefit ERP (7 of 7")
 	press(t, m, "enter")
-	see(t, m, "Step 4 of 5 · What Ask Chief may read", "[x] Planned maintenance", "[~] Crew", "partial: no identity document",
+	see(t, m, "Step 5 of 6 · What Ask Chief may read", "[x] Planned maintenance", "[~] Crew", "partial: no identity document",
 		"[ ] Payroll", "⚠ salaries and bank accounts", "Everything else", "3 tables · read only")
 	press(t, m, "c")
-	see(t, m, "Step 5 of 5 · Review", "These changes will be made to SQL Server", "create login \"askchief\"",
+	see(t, m, "Step 6 of 6 · Review", "These changes will be made to SQL Server", "create login \"askchief\"",
 		"create user \"askchief\" in database BDELIA", "grant it SELECT on 3 tables (1 of them limited to some columns)",
 		"EXECUTE on 1 function", "Nothing else is changed", "type  yes")
 	// Enter without "yes" changes nothing.
@@ -314,13 +347,18 @@ func TestAModuleIsTickedAndOpenedDownToItsColumns(t *testing.T) {
 }
 
 func TestTheDBAPathChangesNothing(t *testing.T) {
-	f := &fake{inspection: benefit(), changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA", Tables: 3}}
+	f := &fake{inspection: benefit(), dbs: deliaDBs(), changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA", Tables: 3}}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server"})
 	press(t, m, "down", "enter") // Home: "Add a connection" is the only item
 	m.homeCursor = 0
 	m.scr = scrType
-	press(t, m, "enter", "SRV", "enter", "BDELIA", "enter")
+	press(t, m, "enter", "SRV", "enter")
 	press(t, m, "down", "tab", "reader", "tab", "pw", "enter")
+	// The DBA path's reading login lists the databases too.
+	if f.listed[0].Mode != "dba" || f.listed[0].AdminUser != "reader" {
+		t.Fatalf("listed %+v", f.listed[0])
+	}
+	press(t, m, "enter") // BDELIA, recognised, is pre-selected
 	if f.inspected[0].Mode != "dba" || f.inspected[0].AdminUser != "reader" {
 		t.Fatalf("draft %+v", f.inspected[0])
 	}
@@ -351,7 +389,7 @@ func TestALaterRunOpensOnHome(t *testing.T) {
 	if f.inspected[0].Login != "askchief" || f.inspected[0].Mode != "create" {
 		t.Fatalf("draft %+v", f.inspected[0])
 	}
-	see(t, m, "Step 4 of 5") // straight to the choices
+	see(t, m, "Step 2 of 3") // straight to the choices
 	press(t, m, "c")
 	see(t, m, "grant 3 permissions it doesn't have yet", "revoke 1 permission you unticked", "new random password")
 }
@@ -360,7 +398,7 @@ func TestTheServerMustAnswer(t *testing.T) {
 	f := &fake{unreach: errors.New("no answer from DELIA-01 on port 1433")}
 	m := newApp(f, Options{Enrolled: true})
 	m.scr = scrType
-	press(t, m, "enter", "DELIA-01", "enter", "BDELIA", "enter")
+	press(t, m, "enter", "DELIA-01", "enter")
 	see(t, m, "no answer from DELIA-01")
 	if m.scr != scrServer {
 		t.Fatal("moved on")
@@ -434,14 +472,14 @@ func TestNoServiceScreenWithoutAServiceOrOnALaterRun(t *testing.T) {
 }
 
 func TestTheServersOwnCertificateCanBeTrusted(t *testing.T) {
-	f := &fake{inspection: benefit()}
+	f := &fake{inspection: benefit(), dbs: deliaDBs()}
 	m := newApp(f, Options{Enrolled: true})
 	m.scr = scrType
-	press(t, m, "enter", "SRV", "tab", "BDEMO", "tab", "space")
+	press(t, m, "enter", "SRV", "tab", "space")
 	see(t, m, "[x] Trust the server's certificate")
-	press(t, m, "up", "enter")
-	press(t, m, "tab", "sa", "tab", "pw", "enter")
-	if !f.inspected[0].TrustServerCertificate {
+	press(t, m, "enter")
+	press(t, m, "tab", "sa", "tab", "pw", "enter", "enter")
+	if !f.listed[0].TrustServerCertificate || !f.inspected[0].TrustServerCertificate {
 		t.Fatalf("draft %+v", f.inspected[0])
 	}
 }
@@ -516,9 +554,11 @@ func TestANewConnectionNeverTakesAnotherOnesName(t *testing.T) {
 
 // A SQL Server on this machine is suggested, and its own certificate trusted.
 func TestALocalSQLServerIsSuggested(t *testing.T) {
-	f := &fake{inspection: benefit(), local: []string{"localhost", `localhost\SQLEXPRESS`}}
+	f := &fake{inspection: benefit(), dbs: deliaDBs(), local: []string{"localhost", `localhost\SQLEXPRESS`}}
 	m := newApp(f, Options{})
 	press(t, m, "ACB-GOOD", "enter", "enter")
+	see(t, m, "Look for databases on this machine")
+	press(t, m, "esc") // set it up by hand
 	if m.server.Value() != "localhost" || !m.trustCert {
 		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
 	}
@@ -537,8 +577,8 @@ func TestALocalSQLServerIsSuggested(t *testing.T) {
 	if m.server.Value() != `localhost\SQLEXPRESS` || !m.trustCert {
 		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
 	}
-	press(t, m, "enter", "BDEMO", "enter", "tab", "sa", "tab", "pw", "enter")
-	if d := f.inspected[0]; d.Server != `localhost\SQLEXPRESS` || !d.TrustServerCertificate {
+	press(t, m, "enter", "tab", "sa", "tab", "pw", "enter", "enter")
+	if d := f.inspected[0]; d.Server != `localhost\SQLEXPRESS` || !d.TrustServerCertificate || d.Database != "BDELIA" {
 		t.Fatalf("draft %+v", d)
 	}
 }
@@ -557,7 +597,7 @@ func TestTrustFollowsTheServerUntilChangedByHand(t *testing.T) {
 	if !m.trustCert {
 		t.Fatal("this machine's own name should be trusted")
 	}
-	press(t, m, "tab", "tab", "space") // untick by hand
+	press(t, m, "tab", "space") // untick by hand
 	if m.trustCert {
 		t.Fatal("still ticked")
 	}
@@ -711,5 +751,84 @@ func TestRemoveANeverInstalledBridgeOffline(t *testing.T) {
 	see(t, m, "couldn't reach Ask Chief (no such host): revoke it in Ask Chief", "✓ deleted its settings")
 	if f.uninstalled || !f.forgot {
 		t.Fatalf("uninstalled %v forgot %v", f.uninstalled, f.forgot)
+	}
+}
+
+// One SQL Server found here: just "Found on this machine", nothing to switch.
+func TestOneLocalSQLServerHasNoSwitchHint(t *testing.T) {
+	f := &fake{local: []string{`localhost\SQLEXPRESS`}}
+	m := newApp(f, Options{Enrolled: true})
+	press(t, m, "enter", "esc") // the look-for-databases sign-in, then by hand
+	see(t, m, "Found on this machine")
+	v := m.View()
+	for _, w := range []string{"←/→", "switch", "type another"} {
+		if strings.Contains(v, w) {
+			t.Fatalf("%q shown:\n%s", w, v)
+		}
+	}
+}
+
+// On Windows, the screen's own account lists the databases right after the
+// server: the pick-list comes before the sign-in, which then names it.
+func TestTheWindowsAccountListsTheDatabasesFirst(t *testing.T) {
+	f := &fake{inspection: benefit(), dbs: deliaDBs(), windowsLists: true}
+	m := newApp(f, Options{Enrolled: true, Windows: true})
+	press(t, m, "enter", "DELIA-01", "enter")
+	if len(f.listed) != 1 || f.listed[0].Auth != "windows" || f.listed[0].AdminUser != "" {
+		t.Fatalf("listed %+v", f.listed)
+	}
+	see(t, m, "Step 2 of 6 · Which database", "Databases on DELIA-01", "BDELIA", "looks like Benefit ERP")
+	press(t, m, "enter")
+	see(t, m, "Step 3 of 6 · How the bridge reads BDELIA", "a user for it in BDELIA")
+	press(t, m, "tab", "sa", "tab", "pw", "enter")
+	if len(f.listed) != 1 {
+		t.Fatalf("listed again %+v", f.listed)
+	}
+	if d := f.inspected[0]; d.Database != "BDELIA" || d.Name != "BDELIA" || d.AdminUser != "sa" {
+		t.Fatalf("draft %+v", d)
+	}
+	see(t, m, "Step 4 of 6")
+	// Back from "What's in BDELIA" is the sign-in.
+	press(t, m, "esc")
+	if m.scr != scrSignin {
+		t.Fatalf("screen %v", m.scr)
+	}
+}
+
+// The Windows account can't list them: no error, the sign-in comes first.
+func TestAWindowsAccountThatCantListIsNoError(t *testing.T) {
+	f := &fake{inspection: benefit(), dbs: deliaDBs()}
+	m := newApp(f, Options{Enrolled: true, Windows: true})
+	press(t, m, "enter", "DELIA-01", "enter")
+	if m.scr != scrSignin || m.err != "" {
+		t.Fatalf("screen %v err %q", m.scr, m.err)
+	}
+	see(t, m, "Step 2 of 6 · How the bridge reads the database")
+}
+
+// Listing fails after the sign-in: the name is typed instead.
+func TestADatabaseCanBeTypedWhenTheyCantBeListed(t *testing.T) {
+	f := &fake{inspection: benefit(), dbErr: errors.New("VIEW ANY DATABASE permission denied")}
+	m := newApp(f, Options{Enrolled: true})
+	press(t, m, "enter", "DELIA-01", "enter", "tab", "sa", "tab", "pw", "enter")
+	see(t, m, "The databases couldn't be listed", "VIEW ANY DATABASE permission denied", "Type its name below")
+	press(t, m, "enter")
+	see(t, m, "Type the database's name.")
+	press(t, m, "BDELIA", "enter")
+	if d := f.inspected[0]; d.Database != "BDELIA" || d.Name != "BDELIA" {
+		t.Fatalf("draft %+v", d)
+	}
+}
+
+// "Other…" on the list: a database typed by hand.
+func TestOtherLetsTheDatabaseBeTyped(t *testing.T) {
+	f := &fake{inspection: benefit(), dbs: deliaDBs()}
+	m := newApp(f, Options{Enrolled: true})
+	press(t, m, "enter", "DELIA-01", "enter", "tab", "sa", "tab", "pw", "enter")
+	press(t, m, "down", "down", "down") // past master and msdb to "Other…"
+	see(t, m, "type the name")
+	press(t, m, "ARCHIVE", "enter")
+	if d := f.inspected[0]; d.Database != "ARCHIVE" {
+		t.Fatalf("draft %+v", d)
 	}
 }

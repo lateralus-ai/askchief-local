@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"github.com/lateralus-ai/askchief-local/internal/configure"
+
 	"fmt"
 	"strings"
 
@@ -56,8 +58,34 @@ func (m *Model) header() string {
 	return " " + sHeader.Render(name)
 }
 
+// step heads a screen with its place on the path actually taken: six
+// steps by hand, three from "Found on this machine" or when changing a
+// database (sign-in, what Ask Chief may read, review).
 func (m *Model) step(n int, title string) string {
-	return " " + sTitle.Render(fmt.Sprintf("Step %d of 5 · %s", n, title))
+	return " " + sTitle.Render(fmt.Sprintf("Step %d of %d · %s", n, m.totalSteps(), title))
+}
+
+func (m *Model) short() bool { return m.fast || m.changing || len(m.batch) > 0 }
+
+func (m *Model) totalSteps() int {
+	if m.short() {
+		return 3
+	}
+	return 6
+}
+
+func (m *Model) modulesStep() int {
+	if m.short() {
+		return 2
+	}
+	return 5
+}
+
+func (m *Model) reviewStep() int {
+	if m.short() {
+		return 3
+	}
+	return 6
 }
 
 func (m *Model) body() string {
@@ -68,10 +96,16 @@ func (m *Model) body() string {
 		return m.viewHome()
 	case scrType:
 		return m.viewType()
+	case scrFindLogin:
+		return m.viewFindLogin()
+	case scrFound:
+		return m.viewFound()
 	case scrServer:
 		return m.viewServer()
 	case scrSignin:
 		return m.viewSignin()
+	case scrDatabase:
+		return m.viewDatabase()
 	case scrDetected:
 		return m.viewDetected()
 	case scrModules:
@@ -172,11 +206,23 @@ func (m *Model) help() string {
 		return "Enter exit"
 	case scrType:
 		return "Enter next · Esc back · q quit"
+	case scrFindLogin:
+		return "Tab next field · Enter look · Esc set it up by hand"
+	case scrFound:
+		if len(m.remaining()) > 1 {
+			return "Space tick · Enter set up the ticked ones · ↑↓ choose · Esc back"
+		}
+		return "Enter set it up · ↑↓ choose · Esc back"
 	case scrServer:
-		if len(m.candidates) > 0 && m.serverFocus == 0 {
+		if len(m.candidates) > 1 && m.serverFocus == 0 {
 			return "←/→ switch server · Tab next field · Space tick · Enter next · Esc back"
 		}
 		return "Tab next field · Space tick · Enter next · Esc back"
+	case scrDatabase:
+		if m.dbCursor == len(m.dbChoices) {
+			return "↑↓ choose · type the name · Enter next · Esc back"
+		}
+		return "↑↓ choose · Enter next · Esc back"
 	case scrSignin:
 		return "↑↓ choose · Tab fields · Enter next · Esc back"
 	case scrDetected:
@@ -251,7 +297,12 @@ func (m *Model) viewHome() string {
 		line := fmt.Sprintf("%-10s %s", c.Database, strings.Join(parts, " · "))
 		b.WriteString(m.item(i == m.homeCursor, line) + "\n")
 	}
-	b.WriteString(m.item(m.homeCursor == len(conns), "+ Add a database"))
+	rem := m.remaining()
+	for k, f := range rem {
+		line := fmt.Sprintf("+ %s found in %s: add it", f.Product, f.Database)
+		b.WriteString(m.item(m.homeCursor == len(conns)+k, line) + "\n")
+	}
+	b.WriteString(m.item(m.homeCursor == len(conns)+len(rem), "+ Add a database"))
 	return b.String()
 }
 
@@ -310,7 +361,10 @@ func (m *Model) viewServer() string {
 	}
 	out := m.step(1, "Database server") + "\n\n" +
 		field("Server", m.server.View(), m.serverFocus == 0) + "\n"
-	if len(m.candidates) > 0 {
+	switch {
+	case len(m.candidates) == 1:
+		out += indent(sDim.Render("Found on this machine"), 15) + "\n"
+	case len(m.candidates) > 1:
 		found := "Found on this machine: " + strings.Join(m.candidates, ", ")
 		if m.serverFocus == 0 {
 			found += "  (←/→ switch, or type another)"
@@ -322,8 +376,7 @@ func (m *Model) viewServer() string {
 		hint = "Ticked for a SQL Server on this machine: it normally uses its own self-signed certificate, and the connection is still encrypted."
 	}
 	return out +
-		field("Database", m.database.View(), m.serverFocus == 1) + "\n" +
-		field("", box+" Trust the server's certificate", m.serverFocus == 2) + "\n" +
+		field("", box+" Trust the server's certificate", m.serverFocus == 1) + "\n" +
 		indent(sDim.Render(wrap(hint, m.textWidth()-18)), 15)
 }
 
@@ -337,7 +390,7 @@ func field(label, value string, focused bool) string {
 
 func (m *Model) viewSignin() string {
 	var b strings.Builder
-	b.WriteString(m.step(2, "How the bridge reads "+m.draft.Database) + "\n\n")
+	b.WriteString(m.step(m.signinStep(), "How the bridge reads "+m.dbLabel()) + "\n\n")
 	b.WriteString("  " + sWarn.Render("⚠ Setting this up CHANGES your SQL Server. Nothing is changed until you") + "\n")
 	b.WriteString("  " + sWarn.Render("  confirm on the review screen, and you'll see every change first.") + "\n\n")
 	for i, opt := range m.signinOpts {
@@ -349,7 +402,7 @@ func (m *Model) viewSignin() string {
 		switch opt {
 		case optCreate:
 			title = "Let the setup make the changes  " + sDim.Render("(recommended)")
-			desc = "Creates a new login \"askchief\" and a user for it in " + m.draft.Database + ", then grants it read access to the tables you choose. Needs an administrator's login once; its password is never saved."
+			desc = "Creates a new login \"askchief\" and a user for it in " + m.dbLabel() + ", then grants it read access to the tables you choose. Needs an administrator's login once; its password is never saved."
 			if m.changing {
 				title = "Sign in as an administrator to change what's shared"
 				desc = "Changes the grants of the bridge's login \"" + m.draft.Login + "\" to match your choices."
@@ -379,9 +432,71 @@ func (m *Model) viewSignin() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// dbLabel names the database on the sign-in screen: "the database" until one
+// is chosen.
+func (m *Model) dbLabel() string {
+	if len(m.batch) > 0 {
+		return strings.Join(m.jobNames(m.serverJobs()), " and ")
+	}
+	if d := strings.TrimSpace(m.draft.Database); d != "" {
+		return d
+	}
+	return "the database"
+}
+
+// signinStep and databaseStep: the database is picked before the sign-in
+// when the screen's own Windows account could list them, after it
+// otherwise.
+func (m *Model) signinStep() int {
+	switch {
+	case m.short():
+		return 1
+	case m.dbFirst:
+		return 3
+	}
+	return 2
+}
+
+func (m *Model) databaseStep() int { return 5 - m.signinStep() }
+
+func (m *Model) viewDatabase() string {
+	var b strings.Builder
+	b.WriteString(m.step(m.databaseStep(), "Which database") + "\n\n")
+	if m.dbListErr != "" {
+		b.WriteString("  " + sWarn.Render(wrap("The databases couldn't be listed: "+m.dbListErr, m.textWidth()-4)) + "\n")
+		b.WriteString("  Type its name below.\n\n")
+	} else {
+		b.WriteString("  Databases on " + strings.TrimSpace(m.server.Value()) + ":\n\n")
+	}
+	nameW := 10
+	for _, d := range m.dbChoices {
+		nameW = max(nameW, lipgloss.Width(d.Name))
+	}
+	for i, d := range m.dbChoices {
+		note := ""
+		switch {
+		case d.Product != "":
+			note = sOK.Render("looks like " + d.Product)
+		case d.System:
+			note = sDim.Render("system")
+		}
+		line := fmt.Sprintf("%-*s  ", nameW, d.Name) + note
+		if d.System && d.Product == "" {
+			line = sDim.Render(fmt.Sprintf("%-*s  ", nameW, d.Name)) + note
+		}
+		b.WriteString(m.item(i == m.dbCursor, line) + "\n")
+	}
+	other := "Other…  " + m.database.View()
+	if len(m.dbChoices) == 0 {
+		other = "Name  " + m.database.View()
+	}
+	b.WriteString(m.item(m.dbCursor == len(m.dbChoices), other))
+	return b.String()
+}
+
 func (m *Model) viewDetected() string {
 	var b strings.Builder
-	b.WriteString(m.step(3, "What's in "+m.draft.Database) + "\n\n")
+	b.WriteString(m.step(4, "What's in "+m.draft.Database) + "\n\n")
 	if p := m.insp.Product; p != nil {
 		b.WriteString("  " + sOK.Render(fmt.Sprintf("This looks like %s (%d of %d characteristic tables found).", p.Name, p.Found, p.Of)) + "\n")
 		b.WriteString("  Ask Chief has suggested the parts it needs. You decide next.")
@@ -393,7 +508,11 @@ func (m *Model) viewDetected() string {
 
 func (m *Model) viewModules() string {
 	var b strings.Builder
-	b.WriteString(m.step(4, "What Ask Chief may read") + "\n\n")
+	title := "What Ask Chief may read"
+	if len(m.batch) > 0 {
+		title = fmt.Sprintf("%s · %s · %s (%d of %d)", title, m.batch[m.bi].product, m.draft.Database, m.bi+1, len(m.batch))
+	}
+	b.WriteString(m.step(m.modulesStep(), title) + "\n\n")
 	mods := m.modules()
 	nameW := 0
 	for _, mod := range mods {
@@ -524,9 +643,12 @@ func (m *Model) viewColumns() string {
 }
 
 func (m *Model) viewReview() string {
+	if len(m.batch) > 0 {
+		return m.viewBatchReview()
+	}
 	c := m.changes
 	var b strings.Builder
-	b.WriteString(m.step(5, "Review") + "\n\n")
+	b.WriteString(m.step(m.reviewStep(), "Review") + "\n\n")
 	what := fmt.Sprintf("read %d tables", c.Tables)
 	if c.Partial > 0 {
 		what += fmt.Sprintf(" (%d of them limited to some columns)", c.Partial)
@@ -542,36 +664,7 @@ func (m *Model) viewReview() string {
 		return b.String()
 	}
 	b.WriteString("  These changes will be made to SQL Server " + sTitle.Render(c.Server) + ":\n")
-	var lines []string
-	if c.CreateLogin {
-		if c.Windows {
-			lines = append(lines, "create login \""+c.Login+"\" (the bridge's Windows service account)")
-		} else {
-			lines = append(lines, "create login \""+c.Login+"\" (random password, stored encrypted on this server)")
-		}
-	}
-	if c.ResetPassword {
-		lines = append(lines, "give login \""+c.Login+"\" a new random password (stored encrypted on this server)")
-	}
-	if c.CreateUser {
-		lines = append(lines, "create user \""+c.Login+"\" in database "+c.Database)
-	}
-	if c.FirstTime {
-		lines = append(lines, "grant it SELECT on "+fmt.Sprintf("%d tables", c.Tables)+partialText(c.Partial))
-		if c.Functions > 0 {
-			lines = append(lines, fmt.Sprintf("grant it EXECUTE on %d function%s", c.Functions, plural(c.Functions)))
-		}
-		if c.Writable > 0 {
-			lines = append(lines, fmt.Sprintf("grant it INSERT and UPDATE on %d table%s", c.Writable, plural(c.Writable)))
-		}
-	} else {
-		if c.Grants > 0 {
-			lines = append(lines, fmt.Sprintf("grant %d permission%s it doesn't have yet", c.Grants, plural(c.Grants)))
-		}
-		if c.Revokes > 0 {
-			lines = append(lines, fmt.Sprintf("revoke %d permission%s you unticked", c.Revokes, plural(c.Revokes)))
-		}
-	}
+	lines := changeLines(c)
 	for _, l := range lines {
 		b.WriteString("    • " + l + "\n")
 	}
@@ -636,6 +729,9 @@ func (m *Model) viewDBA() string {
 }
 
 func (m *Model) viewApplied() string {
+	if len(m.batch) > 0 {
+		return m.viewBatchApplied()
+	}
 	r := m.result
 	var b strings.Builder
 	if m.verifyOnly {
@@ -690,8 +786,12 @@ func (m *Model) viewApplied() string {
 func (m *Model) viewRun() string {
 	var b strings.Builder
 	b.WriteString(" " + sTitle.Render("Run the bridge") + "\n\n")
-	b.WriteString("  The bridge needs to keep running so Ask Chief can reach " + m.draft.Database + ".\n\n")
-	if m.deferLogin() {
+	reach := m.draft.Database
+	if len(m.batch) > 0 {
+		reach = strings.Join(m.allJobNames(), " and ")
+	}
+	b.WriteString("  The bridge needs to keep running so Ask Chief can reach " + reach + ".\n\n")
+	if len(m.batch) == 0 && m.deferLogin() {
 		b.WriteString(indent(wrap("With Windows sign-in, installing also sets up its login on "+m.draft.Server+" right after.", m.textWidth()-4), 2) + "\n\n")
 	}
 	opts := []struct{ title, desc string }{
@@ -719,6 +819,9 @@ func first(s []string, n int) []string {
 }
 
 func (m *Model) viewDone() string {
+	if len(m.batch) > 0 {
+		return m.viewBatchDone()
+	}
 	tables, _ := m.totals()
 	prod := ""
 	if m.insp != nil && m.insp.Product != nil {
@@ -797,4 +900,39 @@ func wrap(s string, n int) string {
 		out = append(out, line)
 	}
 	return strings.Join(out, "\n")
+}
+
+// changeLines lists what applying does to the SQL Server.
+func changeLines(c *configure.Changes) []string {
+	var lines []string
+	if c.CreateLogin {
+		if c.Windows {
+			lines = append(lines, "create login \""+c.Login+"\" (the bridge's Windows service account)")
+		} else {
+			lines = append(lines, "create login \""+c.Login+"\" (random password, stored encrypted on this server)")
+		}
+	}
+	if c.ResetPassword {
+		lines = append(lines, "give login \""+c.Login+"\" a new random password (stored encrypted on this server)")
+	}
+	if c.CreateUser {
+		lines = append(lines, "create user \""+c.Login+"\" in database "+c.Database)
+	}
+	if c.FirstTime {
+		lines = append(lines, "grant it SELECT on "+fmt.Sprintf("%d tables", c.Tables)+partialText(c.Partial))
+		if c.Functions > 0 {
+			lines = append(lines, fmt.Sprintf("grant it EXECUTE on %d function%s", c.Functions, plural(c.Functions)))
+		}
+		if c.Writable > 0 {
+			lines = append(lines, fmt.Sprintf("grant it INSERT and UPDATE on %d table%s", c.Writable, plural(c.Writable)))
+		}
+	} else {
+		if c.Grants > 0 {
+			lines = append(lines, fmt.Sprintf("grant %d permission%s it doesn't have yet", c.Grants, plural(c.Grants)))
+		}
+		if c.Revokes > 0 {
+			lines = append(lines, fmt.Sprintf("revoke %d permission%s you unticked", c.Revokes, plural(c.Revokes)))
+		}
+	}
+	return lines
 }

@@ -66,13 +66,32 @@ askchief-bridge configure
 It is an app in the terminal (PowerShell, Windows Terminal, an SSH session or
 a Linux console; nothing is served on the network). On a server with no bridge
 yet it first asks for the setup code, then shows the bridge's name and
-organization. Then, for each database:
+organization. Then it looks for the systems it knows on this machine: it
+finds the local SQL Servers and lists their databases, with your own Windows
+account when that can, otherwise with an administrator login it asks for
+once (and uses again for the setup; it is never saved). Each database is
+recognised by its tables.
+
+- **One found** (`Benefit ERP  BDEMO on localhost\SQLEXPRESS`): Enter sets
+  it up in three steps: how the bridge reads it, what Ask Chief may read, and
+  the review. The server and database screens below are skipped.
+- **Several found:** each is ticked (two databases of the same system are
+  left unticked, for you to pick); Space ticks, Enter sets up the ticked
+  ones: one sign-in per server, then what Ask Chief may read in each
+  database in turn, one review of every change and one `yes`, then each is
+  applied and checked. On one server they share one `askchief` login, with
+  a separate database user and only its own grants in each database.
+- **Something else…**, or nothing found: the steps below.
+
+Systems found later and not set up yet are listed on Home
+(`+ DANAOS found in DANAOS_PROD: add it`). The steps, for a database set up
+by hand:
 
 1. **Database server:** a SQL Server found on this machine is suggested
-   (←/→ to switch, or type another; `SERVER\INSTANCE` for a named instance),
-   then the database. For a server on this machine, "Trust the server's
-   certificate" is ticked (SQL Server's own self-signed certificate is normal
-   there; the connection is still encrypted).
+   (with several, ←/→ switches between them; or type another;
+   `SERVER\INSTANCE` for a named instance). For a server on this machine,
+   "Trust the server's certificate" is ticked (SQL Server's own self-signed
+   certificate is normal there; the connection is still encrypted).
 2. **How the bridge reads it.** Setting this up **changes your SQL Server**,
    and nothing is changed before you confirm. Either let the setup **create a
    dedicated login** (`askchief`, with a random password you never see) using
@@ -81,8 +100,12 @@ organization. Then, for each database:
    (`NT SERVICE\askchief-bridge`); or **change nothing** and get the SQL for
    your DBA to review and run (you then enter the login they created and the
    setup checks it).
-3. **What's in it:** if the database is a product Ask Chief knows (an ERP,
-   for example), it says so and proposes what Ask Chief needs.
+3. **Which database:** a list of the server's databases (yours first, the
+   system ones last), the one a known product (an ERP, for example) is
+   recognised in already selected; "Other…" to type a name. On Windows, when
+   your own Windows account can already list them, this comes before step 2.
+   **What's in it** then confirms what was recognised and that Ask Chief
+   proposes what it needs.
 4. **What Ask Chief may read:** by module, with the proposal ticked and
    sensitive parts unticked with the reason; open a module for its tables
    (Read, and an optional Write) and a table for its columns.

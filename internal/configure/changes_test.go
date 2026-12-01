@@ -79,3 +79,30 @@ func TestTheDBAScriptCreatesTheLoginAndGrantsOnlyTheChoice(t *testing.T) {
 		t.Fatal("a script outside the DBA path")
 	}
 }
+
+// A second database on the same server reuses the login the first one
+// created: its password is kept, or the first would be locked out.
+func TestASecondDatabaseKeepsTheSharedLoginsPassword(t *testing.T) {
+	d := Draft{Name: "DANAOS", Server: "S", Database: "DANAOS", Mode: "create", Auth: "sql", AdminUser: "sa", Login: "askchief"}
+	s := sessionWith(&inspection{inv: changeInv, user: "askchief", adminRan: true, loginExists: true}, "DANAOS")
+	first := config.Connection{Name: "BDEMO", Type: "mssql", Server: "S", Database: "BDEMO", Auth: "sql", User: "askchief", CreatedLogin: true}
+	if err := first.SetPassword("pw"); err != nil {
+		t.Fatal(err)
+	}
+	s.Cfg.Connections = []config.Connection{first}
+	c, err := s.Changes(d, picked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ResetPassword || !c.CreateUser {
+		t.Fatalf("%+v", c)
+	}
+	if shared := s.sharedLogin(d); shared == nil || shared.Name != "BDEMO" {
+		t.Fatalf("shared %+v", shared)
+	}
+	// Another server's login is its own.
+	d.Server = "DB-02"
+	if s.sharedLogin(d) != nil {
+		t.Fatal("shared across servers")
+	}
+}

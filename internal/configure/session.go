@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -290,6 +291,26 @@ func (s *Session) Inspect(ctx context.Context, d Draft) (*Inspection, error) {
 	return out, nil
 }
 
+// sharedLogin is another saved connection on the draft's server that uses
+// the login the setup creates for it, or nil.
+func (s *Session) sharedLogin(d Draft) *config.Connection {
+	if d.Mode != "create" || d.Auth != "sql" {
+		return nil
+	}
+	me := d.connection()
+	me.CreatedLogin = true
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Cfg.Connections {
+		if c := s.Cfg.Connections[i]; me.SharesLogin(c) {
+			if pw, err := c.Secret(); err == nil && pw != "" {
+				return &c
+			}
+		}
+	}
+	return nil
+}
+
 func (d *Draft) hash() string {
 	return strings.ToLower(fmt.Sprintf("%s|%s|%d|%s|%s|%s", d.Name, d.Server, d.Port, d.Database, d.Auth, d.Login))
 }
@@ -389,6 +410,10 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 	res := &Result{}
 	conn := d.connection()
 	password := d.LoginPassword
+	// Another database on this server already uses the login the setup
+	// created: its password is reused (never reset, which would lock that
+	// connection out), and it rotates with it.
+	shared := s.sharedLogin(d)
 	if d.hasAdmin() && d.Stage != "config" {
 		a, err := s.open(ctx, &d)
 		if err != nil {
@@ -397,12 +422,17 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 		defer a.Close()
 		user := d.Login
 		if d.Mode == "create" {
-			if d.Auth == "sql" {
+			switch {
+			case shared != nil:
+				if password, err = shared.Secret(); err != nil {
+					return nil, err
+				}
+			case d.Auth == "sql":
 				if password, err = db.NewPassword(); err != nil {
 					return nil, err
 				}
 			}
-			if res.Created, err = a.EnsureLogin(ctx, d.Login, password, d.Auth == "windows"); err != nil {
+			if res.Created, err = a.EnsureLogin(ctx, d.Login, password, d.Auth == "windows", shared != nil); err != nil {
 				return nil, fmt.Errorf("creating the login: %w", err)
 			}
 		}
@@ -429,6 +459,9 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 	conn.CreatedLogin = d.Mode == "create" && d.Auth == "sql"
 	if conn.CreatedLogin {
 		conn.PasswordRotatedAt = s.now()
+		if shared != nil {
+			conn.PasswordRotatedAt = shared.PasswordRotatedAt
+		}
 	}
 	if err := conn.SetPassword(password); err != nil {
 		return nil, err
@@ -526,4 +559,60 @@ func (s *Session) UseCatalog(c *catalog.Catalog, source string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cat, s.catalogSource = c, source
+}
+
+// DatabaseChoice is a database offered on the screen's pick-list.
+type DatabaseChoice struct {
+	Name   string
+	System bool
+	// Product names the product its tables look like ("Benefit ERP"), or "".
+	Product string
+}
+
+// Databases lists the server's databases for the pick-list, signing in as
+// the draft would to list (an administrator, the DBA path's reading login,
+// or, with Windows authentication and no login, the account running the
+// screen), and recognises products from the catalog. User databases come
+// first, system ones last. The draft's database may be empty.
+func (s *Session) Databases(ctx context.Context, d Draft) ([]DatabaseChoice, error) {
+	if d.Auth == "" {
+		d.Auth = "sql"
+	}
+	if d.Mode == "" {
+		d.Mode = "create"
+	}
+	if strings.TrimSpace(d.Server) == "" {
+		return nil, errors.New("a server is needed")
+	}
+	c := d.connection()
+	c.Database = "master"
+	user, pass := d.Login, d.LoginPassword
+	if d.lists() {
+		user, pass = d.AdminUser, d.AdminPassword
+	}
+	if d.Auth == "sql" && user == "" {
+		return nil, errors.New("a login is needed to list the databases")
+	}
+	a, err := db.OpenAdmin(ctx, c, user, pass)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to %s: %w", d.Server, err)
+	}
+	defer a.Close()
+	dbs, err := a.Databases(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing the databases on %s: %w", d.Server, err)
+	}
+	cat, _, cerr := s.Catalog(ctx) // without a catalog, nothing is recognised
+	var out []DatabaseChoice
+	for _, x := range dbs {
+		ch := DatabaseChoice{Name: x.Name, System: x.System}
+		if cerr == nil && cat != nil && len(x.Tables) > 0 {
+			if m := cat.Detect(x.Tables); m != nil {
+				ch.Product = m.Product.Name
+			}
+		}
+		out = append(out, ch)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return !out[i].System && out[j].System })
+	return out, nil
 }
