@@ -1,3 +1,9 @@
+// SQL Server's own self-generated TLS certificate has a negative serial number
+// on SQL Server 2017 and older, which Go refuses to parse by default (even
+// when the certificate is trusted). Accepting it only affects parsing: an
+// untrusted certificate is still checked.
+//go:debug x509negativeserial=1
+
 // Command askchief-bridge connects local databases to Ask Chief through one
 // outbound connection to Ask Chief's relay. See README.md.
 //
