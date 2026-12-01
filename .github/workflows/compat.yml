@@ -1,0 +1,99 @@
+name: Compatibility
+# The bridge against the SQL Servers customers run: versions, collations and
+# encryption modes on Linux containers, and SQL Server Express on Windows
+# Server 2022 and 2025 (SQL and Windows sign-in). SQL Server 2012–2016 need a
+# Windows VM: scripts/compat-gcp.sh, run by hand before a release.
+on:
+  pull_request:
+    paths: ["internal/db/**", "internal/configure/**", "internal/grants/**", "cmd/**", "go.mod", "go.sum", ".github/workflows/compat.yml"]
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["2017", "2019", "2022"]
+        collation: ["", "Greek_CI_AS"]
+        encryption: ["true", "false", "disable"]
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:${{ matrix.version }}-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Compat-Pass-1!Aa
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: wait for SQL Server
+        run: for i in $(seq 1 60); do (echo > /dev/tcp/127.0.0.1/1433) 2>/dev/null && sleep 15 && exit 0; sleep 2; done; exit 1
+      - name: compatibility
+        env:
+          ASKCHIEF_COMPAT_SERVER: localhost:1433
+          ASKCHIEF_COMPAT_SA_PASSWORD: Compat-Pass-1!Aa
+          ASKCHIEF_COMPAT_ENCRYPT: ${{ matrix.encryption }}
+          # "true" and "false" both use TLS (for the login at least) with the
+          # server's self-signed certificate; "disable" uses none.
+          ASKCHIEF_COMPAT_TRUST: ${{ matrix.encryption != 'disable' && '1' || '' }}
+          ASKCHIEF_COMPAT_COLLATION: ${{ matrix.collation }}
+        run: go test -count=1 -v -run TestCompatibility ./internal/db
+      - name: grants round trip
+        env:
+          ASKCHIEF_FUZZ_SQL: sqlserver://sa:Compat-Pass-1!Aa@localhost:1433?encrypt=true&TrustServerCertificate=true
+          ASKCHIEF_FUZZ_COLLATION: ${{ matrix.collation }}
+        if: matrix.encryption == 'true'
+        run: go test -count=1 -run TestGrantsRoundTripOnSQLServer ./internal/db
+  linux-arm64:
+    # The bridge's own tests on arm64 (SQL Server has no arm64 image).
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -count=1 ./...
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: SQL Server Express
+        shell: powershell
+        run: |
+          $pw = "It-" + [guid]::NewGuid().ToString("N") + "!Aa1"
+          Write-Output "::add-mask::$pw"
+          "ASKCHIEF_IT_SA_PASSWORD=$pw" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $env:ASKCHIEF_IT_SA_PASSWORD = $pw
+          ./.github/scripts/sqlexpress.ps1
+      - name: compatibility (SQL login, TLS with the server's certificate)
+        shell: pwsh
+        env:
+          ASKCHIEF_COMPAT_SERVER: localhost\SQLEXPRESS
+          ASKCHIEF_COMPAT_ENCRYPT: "true"
+          ASKCHIEF_COMPAT_TRUST: "1"
+        run: |
+          $env:ASKCHIEF_COMPAT_SA_PASSWORD = $env:ASKCHIEF_IT_SA_PASSWORD
+          go test -count=1 -v -run TestCompatibility ./internal/db
+      - name: install as a service, Windows sign-in, end to end
+        shell: pwsh
+        env:
+          ASKCHIEF_INSTALL_IT: "1"
+          ASKCHIEF_IT_SERVER: localhost\SQLEXPRESS
+        run: |
+          go build -o "$env:RUNNER_TEMP\askchief-bridge.exe" ./cmd/askchief-bridge
+          $env:ASKCHIEF_BRIDGE_EXE = "$env:RUNNER_TEMP\askchief-bridge.exe"
+          go test -count=1 -v -timeout 15m ./internal/install/it
