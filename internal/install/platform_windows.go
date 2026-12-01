@@ -71,9 +71,11 @@ func (windowsPlatform) Installed() bool { st, err := winsvc.State(); return err 
 func (windowsPlatform) Running() bool { st, _ := winsvc.State(); return st == "running" }
 
 func (w windowsPlatform) PlaceBinary() (bool, error) {
-	// Its folder secured first (owner and access): the binary is never
-	// written into a folder someone else made or may change.
-	if err := w.SecureData(); err != nil {
+	// Its folder secured first (owner and access; the service's account,
+	// which may not exist yet, is granted later by SecureData): the binary is
+	// never written into a folder someone else made or may change.
+	st, err := winsvc.State() // the service's account exists with the service
+	if err := secureFolder(filepath.Dir(w.ConfigPath()), err == nil && st != ""); err != nil {
 		return false, err
 	}
 	changed, err := placeBinary(w.BinaryPath())
@@ -93,12 +95,21 @@ func (w windowsPlatform) RegisterService() error {
 // account alone (no inherited access), and resets what is in it to inherit
 // that.
 func (w windowsPlatform) SecureData() error {
-	dir := filepath.Dir(w.ConfigPath())
+	return secureFolder(filepath.Dir(w.ConfigPath()), true)
+}
+
+// secureFolder gives dir and all in it to SYSTEM and Administrators (owner
+// and full control), and the service's account Modify when withService.
+func secureFolder(dir string, withService bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if out, err := exec.Command("icacls", dir, "/inheritance:r", "/grant:r",
-		"*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", winsvc.Account+":(OI)(CI)M").CombinedOutput(); err != nil {
+	grants := []string{"*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"}
+	if withService {
+		grants = append(grants, winsvc.Account+":(OI)(CI)M")
+	}
+	args := append([]string{dir, "/inheritance:r", "/grant:r"}, grants...)
+	if out, err := exec.Command("icacls", args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	// Administrators own all of it (a folder made before by someone else
