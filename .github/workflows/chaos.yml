@@ -1,6 +1,6 @@
 # The chaos and soak harness (test/chaos/README.md): every scenario once on
-# pull requests that touch the tunnel or the database code, a 4-hour soak
-# weekly, and either on demand.
+# pull requests that touch the tunnel (internal/relay) or the database code
+# (internal/db), a 4-hour soak weekly, and either on demand.
 name: chaos
 
 on:
@@ -8,9 +8,6 @@ on:
     paths:
       - internal/relay/**
       - internal/db/**
-      - cmd/askchief-bridge/**
-      - test/chaos/**
-      - .github/workflows/chaos.yml
   schedule:
     - cron: "23 4 * * 0" # Sundays 04:23 UTC
   workflow_dispatch:

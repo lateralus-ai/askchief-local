@@ -3,11 +3,13 @@ name: Compatibility
 # encryption modes on Linux containers, and SQL Server Express on Windows
 # Server 2022 and 2025 (SQL and Windows sign-in). SQL Server 2012–2016 need a
 # Windows VM: scripts/compat-gcp.sh, run by hand before a release.
+# Too many jobs for every pull request: nightly, on every release tag (before
+# its build is trusted), and on demand.
 on:
-  pull_request:
-    paths: ["internal/db/**", "internal/configure/**", "internal/grants/**", "cmd/**", "go.mod", "go.sum", ".github/workflows/compat.yml"]
   schedule:
-    - cron: "41 3 * * 1"
+    - cron: "41 3 * * *"
+  push:
+    tags: ["v*"]
   workflow_dispatch:
 permissions:
   contents: read
