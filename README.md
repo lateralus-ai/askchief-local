@@ -66,10 +66,13 @@ askchief-bridge configure
 It is an app in the terminal (PowerShell, Windows Terminal, an SSH session or
 a Linux console; nothing is served on the network). On a server with no bridge
 yet it first asks for the setup code, then shows the bridge's name and
-organization. Then, for each connection:
+organization. Then, for each database:
 
-1. **Database server:** server (`SERVER\INSTANCE` for a named instance) and
-   database.
+1. **Database server:** a SQL Server found on this machine is suggested
+   (←/→ to switch, or type another; `SERVER\INSTANCE` for a named instance),
+   then the database. For a server on this machine, "Trust the server's
+   certificate" is ticked (SQL Server's own self-signed certificate is normal
+   there; the connection is still encrypted).
 2. **How the bridge reads it.** Setting this up **changes your SQL Server**,
    and nothing is changed before you confirm. Either let the setup **create a
    dedicated login** (`askchief`, with a random password you never see) using
@@ -91,8 +94,15 @@ organization. Then, for each connection:
    database-wide permissions. The setup signs in as the login and checks it
    can read exactly that.
 
-Run it again any time: it opens on your connections, and changing one shows
-only the differences before you confirm. Objects a newer catalog proposes
+Run it again any time: it opens on **Home**: the bridge, its organization,
+whether it is online, its service (install it from there with `i` if the
+setup was closed before that step), and the databases it reads (`+ Add a
+database`). Changing one shows only the differences before you confirm.
+**Remove the bridge from this server** (`r` on Home) lists what it will do
+(stop and uninstall the service, drop the SQL logins the setup created,
+delete its settings, tell Ask Chief to revoke it), asks you to type the
+bridge's name, and then does it; the next run starts again at the setup
+code. Objects a newer catalog proposes
 appear marked **new**, never ticked for you. `askchief-bridge uninstall
 --database` drops the login (and its user) the setup created, after showing
 exactly that and asking for `yes`. For scripted installs,

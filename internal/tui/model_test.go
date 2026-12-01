@@ -26,7 +26,42 @@ type fake struct {
 	inspection *configure.Inspection
 	changes    *configure.Changes
 	noInstall  bool
+	local      []string
+	status     Status
+	// removal
+	noUninstall     bool
+	uninstalled     bool
+	dropped         []string
+	dropErr         error
+	revokeErr       error
+	revoked, forgot bool
 }
+
+func (f *fake) UninstallService() error {
+	if f.noUninstall {
+		return errors.New("the administrator prompt was declined")
+	}
+	f.uninstalled = true
+	return nil
+}
+func (f *fake) DropLogin(_ context.Context, name, user, pass string) error {
+	if f.dropErr != nil {
+		return f.dropErr
+	}
+	f.dropped = append(f.dropped, name+":"+user+":"+pass)
+	return nil
+}
+func (f *fake) SelfRevoke(context.Context) error {
+	if f.revokeErr != nil {
+		return f.revokeErr
+	}
+	f.revoked = true
+	return nil
+}
+func (f *fake) ForgetLocal() error { f.forgot = true; return nil }
+
+func (f *fake) LocalServers(context.Context) []string { return f.local }
+func (f *fake) Status() Status                        { return f.status }
 
 func (f *fake) Enroll(_ context.Context, code string) (*relay.Enrollment, error) {
 	f.codes = append(f.codes, code)
@@ -122,6 +157,10 @@ func press(t *testing.T, m *Model, keys ...string) {
 			msg = tea.KeyMsg{Type: tea.KeyUp}
 		case "space":
 			msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
+		case "left":
+			msg = tea.KeyMsg{Type: tea.KeyLeft}
+		case "right":
+			msg = tea.KeyMsg{Type: tea.KeyRight}
 		default:
 			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
 		}
@@ -177,7 +216,11 @@ func TestAFreshInstallOpensOnTheSetupCode(t *testing.T) {
 		t.Fatalf("codes %v", f.codes)
 	}
 	press(t, m, "enter")
-	see(t, m, "What should it connect to?", "SQL Server")
+	// One kind of connection so far: no "What should it connect to?".
+	see(t, m, "Step 1 of 5 · Database server")
+	if m.scr != scrServer {
+		t.Fatalf("screen %v", m.scr)
+	}
 }
 
 func TestACodeOnTheCommandLineIsCheckedAtOnce(t *testing.T) {
@@ -193,7 +236,7 @@ func TestTheFirstRun(t *testing.T) {
 		CreateLogin: true, CreateUser: true, FirstTime: true, Tables: 3, Partial: 1, Functions: 1,
 		Statements: []string{"GRANT SELECT ON OBJECT::[dbo].[PLWO] TO [askchief];"}}}
 	m := newApp(f, Options{Finish: "The bridge is installed as a Windows service and starts with the server."})
-	press(t, m, "ACB-GOOD", "enter", "enter", "enter")
+	press(t, m, "ACB-GOOD", "enter", "enter")
 	see(t, m, "Step 1 of 5 · Database server")
 	press(t, m, `DELIA-01\SQLEXPRESS`, "enter", "BDELIA", "enter")
 	see(t, m, "Step 2 of 5 · How the bridge reads BDELIA", "CHANGES your SQL Server", "Change nothing: give me the SQL for our DBA")
@@ -300,7 +343,8 @@ func TestALaterRunOpensOnHome(t *testing.T) {
 		Auth: "sql", Login: "askchief", Product: "Benefit ERP", Objects: 51}},
 		changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA", Grants: 3, Revokes: 1, ResetPassword: true}}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server", OrgName: "Delia Shipping"})
-	see(t, m, "Connected to Ask Chief for Delia Shipping", "BDELIA", "Benefit ERP", "51 tables shared", "+ Add a connection")
+	see(t, m, "Bridge", "Office server", "Organization", "Delia Shipping", "● Offline", "Databases this bridge reads",
+		"BDELIA", "DELIA-01 · Benefit ERP · 51 tables", "+ Add a database")
 	press(t, m, "enter")
 	see(t, m, "Sign in as an administrator to change what's shared")
 	press(t, m, "tab", "sa", "tab", "pw", "enter")
@@ -467,5 +511,170 @@ func TestANewConnectionNeverTakesAnotherOnesName(t *testing.T) {
 	f.conns = append(f.conns, configure.Summary{Name: "BDEMO-2", Server: "x", Database: "BDEMO"})
 	if got := m.newName("BDEMO", "backup", "BDEMO"); got != "BDEMO-3" {
 		t.Fatalf("named %q", got)
+	}
+}
+
+// A SQL Server on this machine is suggested, and its own certificate trusted.
+func TestALocalSQLServerIsSuggested(t *testing.T) {
+	f := &fake{inspection: benefit(), local: []string{"localhost", `localhost\SQLEXPRESS`}}
+	m := newApp(f, Options{})
+	press(t, m, "ACB-GOOD", "enter", "enter")
+	if m.server.Value() != "localhost" || !m.trustCert {
+		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
+	}
+	see(t, m, "Found on this machine: localhost, localhost\\SQLEXPRESS", "[x] Trust the server's certificate", "Ticked for a SQL Server on this machine")
+	press(t, m, "right")
+	if m.server.Value() != `localhost\SQLEXPRESS` || !m.trustCert {
+		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
+	}
+	press(t, m, "right") // "Other…": typed by hand
+	if m.server.Value() != "" || m.trustCert {
+		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
+	}
+	press(t, m, "DELIA-01")
+	see(t, m, "[ ] Trust the server's certificate")
+	press(t, m, "left") // back to a suggestion
+	if m.server.Value() != `localhost\SQLEXPRESS` || !m.trustCert {
+		t.Fatalf("server %q trust %v", m.server.Value(), m.trustCert)
+	}
+	press(t, m, "enter", "BDEMO", "enter", "tab", "sa", "tab", "pw", "enter")
+	if d := f.inspected[0]; d.Server != `localhost\SQLEXPRESS` || !d.TrustServerCertificate {
+		t.Fatalf("draft %+v", d)
+	}
+}
+
+// A server on another machine isn't trusted unless ticked, and a box changed
+// by hand stays as it was.
+func TestTrustFollowsTheServerUntilChangedByHand(t *testing.T) {
+	f := &fake{inspection: benefit()}
+	m := newApp(f, Options{Enrolled: true})
+	m.hostname = "BRIDGE-01"
+	press(t, m, "enter")
+	if m.scr != scrServer || m.trustCert {
+		t.Fatalf("screen %v trust %v", m.scr, m.trustCert)
+	}
+	press(t, m, `BRIDGE-01\SQLEXPRESS`)
+	if !m.trustCert {
+		t.Fatal("this machine's own name should be trusted")
+	}
+	press(t, m, "tab", "tab", "space") // untick by hand
+	if m.trustCert {
+		t.Fatal("still ticked")
+	}
+	press(t, m, "tab")
+	press(t, m, "x")
+	if m.trustCert {
+		t.Fatal("re-ticked after a hand change")
+	}
+}
+
+func TestHomeShowsWhetherTheBridgeIsOnline(t *testing.T) {
+	f := &fake{status: Status{Online: true}}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", OrgName: "Lateralus"})
+	see(t, m, "GCP Test", "Lateralus", "● Online", "+ Add a database")
+	f.status = Status{Unreachable: true, Reason: "dial tcp: lookup relay.askchief.ai: no such host"}
+	see(t, m, "● Can't reach Ask Chief", "no such host")
+	f.status = Status{Reason: "not running yet"}
+	see(t, m, "● Offline", "not running yet")
+}
+
+func TestHomeWithNoDatabaseYet(t *testing.T) {
+	f := &fake{}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service"})
+	see(t, m, "None yet. Add the database Ask Chief should read.", "▸ + Add a database", "not installed (add a database first)")
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")}); cmd != nil { // nothing to install yet
+		t.Fatal("install started with no database")
+	}
+	if m.scr != scrHome || m.installed {
+		t.Fatal("installed with no database")
+	}
+	press(t, m, "enter")
+	if m.scr != scrServer {
+		t.Fatalf("screen %v", m.scr)
+	}
+}
+
+// A setup closed before its install step: Home offers the install.
+func TestHomeFinishesAnInterruptedInstall(t *testing.T) {
+	f := &fake{conns: []configure.Summary{{Name: "BDEMO", Server: `localhost\SQLEXPRESS`, Database: "BDEMO", Product: "Benefit ERP", Objects: 68}}}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service"})
+	see(t, m, "Service", "not installed", "i install it as a Windows service", "BDEMO", `localhost\SQLEXPRESS · Benefit ERP · 68 tables`)
+	// "i" hands the terminal to the install (tea.Exec); the program then
+	// delivers its result, as here.
+	f.noInstall = true
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("i")}); cmd == nil {
+		t.Fatal("no install started")
+	}
+	run(m, installMsg{f.Install()})
+	see(t, m, "Not installed: the administrator prompt was declined")
+	f.noInstall = false
+	run(m, installMsg{f.Install()})
+	see(t, m, "✓ Installed as a Windows service", "installed (Windows service)")
+	if !m.serviceInstalled || m.scr != scrHome {
+		t.Fatalf("installed %v screen %v", m.serviceInstalled, m.scr)
+	}
+}
+
+func removable() *fake {
+	return &fake{conns: []configure.Summary{
+		{Name: "BDEMO", Server: `localhost\SQLEXPRESS`, Database: "BDEMO", Auth: "sql", Login: "askchief", CreatedLogin: true, Objects: 68},
+		{Name: "OTHER", Server: "DB-02", Database: "OTHER", Auth: "sql", Login: "dba_made", Objects: 3},
+	}}
+}
+
+func TestRemoveTheBridgeFromThisServer(t *testing.T) {
+	f := removable()
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service", ServiceInstalled: true})
+	see(t, m, "r remove the bridge")
+	press(t, m, "r")
+	see(t, m, "Remove the bridge from this server", "stop and uninstall the service", "Windows asks for administrator permission",
+		`drop the SQL login "askchief" it created on localhost\SQLEXPRESS`, `the login "dba_made" on DB-02 is left alone`,
+		"delete its settings from this server", "tell Ask Chief to revoke it", "type the bridge's name (GCP Test)")
+	press(t, m, "tab", "tab", "wrong", "enter")
+	see(t, m, "Type the bridge's name, GCP Test")
+	m.rmName.SetValue("")
+	m.rmFocus = 0
+	m.focusRemove()
+	press(t, m, "sa", "tab", "pw", "tab", "gcp test")
+	// Enter hands the terminal to the elevated uninstall (tea.Exec); the
+	// program then delivers its result, as here.
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd == nil {
+		t.Fatal("no uninstall started")
+	}
+	run(m, uninstallMsg{f.UninstallService()})
+	see(t, m, "Removed", "✓ stopped and uninstalled the service", `✓ dropped the login "askchief"`, `left the login "dba_made"`,
+		"✓ Ask Chief revoked it", "✓ deleted its settings", "starts fresh with a setup code")
+	if len(f.dropped) != 1 || f.dropped[0] != "BDEMO:sa:pw" || !f.revoked || !f.forgot {
+		t.Fatalf("dropped %v revoked %v forgot %v", f.dropped, f.revoked, f.forgot)
+	}
+}
+
+func TestRemoveStopsWhenTheAdministratorPromptIsDeclined(t *testing.T) {
+	f := removable()
+	f.noUninstall = true
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service", ServiceInstalled: true})
+	press(t, m, "r", "sa", "tab", "pw", "tab", "GCP Test")
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	run(m, uninstallMsg{f.UninstallService()})
+	see(t, m, "Nothing was removed: the administrator prompt was declined")
+	if m.scr != scrRemove || len(f.dropped) != 0 || f.revoked || f.forgot {
+		t.Fatalf("screen %v dropped %v revoked %v forgot %v", m.scr, f.dropped, f.revoked, f.forgot)
+	}
+}
+
+// Never installed (setup only), and Ask Chief out of reach: removed here,
+// and told to revoke it in Ask Chief.
+func TestRemoveANeverInstalledBridgeOffline(t *testing.T) {
+	f := &fake{revokeErr: errors.New("no such host")}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service"})
+	press(t, m, "r")
+	see(t, m, "delete its settings", "tell Ask Chief to revoke it")
+	if strings.Contains(m.View(), "uninstall the service") || strings.Contains(m.View(), "Admin login") {
+		t.Fatal("nothing installed and no login: no service or admin login")
+	}
+	press(t, m, "GCP Test", "enter")
+	see(t, m, "couldn't reach Ask Chief (no such host): revoke it in Ask Chief", "✓ deleted its settings")
+	if f.uninstalled || !f.forgot {
+		t.Fatalf("uninstalled %v forgot %v", f.uninstalled, f.forgot)
 	}
 }

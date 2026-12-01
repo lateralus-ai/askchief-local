@@ -90,8 +90,65 @@ func (m *Model) body() string {
 		return m.viewRun()
 	case scrDone:
 		return m.viewDone()
+	case scrRemove:
+		return m.viewRemove()
+	case scrRemoved:
+		return m.viewRemoved()
 	}
 	return ""
+}
+
+func (m *Model) viewRemove() string {
+	var b strings.Builder
+	name := m.bridgeName
+	if name == "" {
+		name = "this bridge"
+	}
+	b.WriteString(" " + sTitle.Render("Remove the bridge from this server") + "\n\n")
+	b.WriteString("  This will:\n")
+	if m.serviceInstalled {
+		line := "    • stop and uninstall the service"
+		switch m.service {
+		case "Windows service":
+			line += "  " + sDim.Render("(Windows asks for administrator permission)")
+		case "systemd service":
+			line += "  " + sDim.Render("(it asks for your password: sudo)")
+		}
+		b.WriteString(line + "\n")
+	}
+	for _, c := range m.createdLogins() {
+		b.WriteString(fmt.Sprintf("    • drop the SQL login %q it created on %s  ", c.Login, c.Server) + sDim.Render("(needs the SQL admin login once)") + "\n")
+	}
+	for _, c := range m.be.Connections() {
+		if !(c.CreatedLogin && c.Auth == "sql") {
+			b.WriteString("    " + sDim.Render(fmt.Sprintf("· the login %q on %s is left alone: the setup didn't create it", c.Login, c.Server)) + "\n")
+		}
+	}
+	b.WriteString("    • delete its settings from this server\n")
+	b.WriteString("    • tell Ask Chief to revoke it\n\n")
+	i := 0
+	if len(m.createdLogins()) > 0 {
+		b.WriteString(field("Admin login", m.rmAdminUser.View(), m.rmFocus == 0) + "\n")
+		b.WriteString(field("Password", m.rmAdminPass.View(), m.rmFocus == 1) + "\n\n")
+		i = 2
+	}
+	b.WriteString("  To continue, type the bridge's name (" + name + "):  ")
+	if m.rmFocus == i {
+		b.WriteString(sCursor.Render(m.rmName.View()))
+	} else {
+		b.WriteString(m.rmName.View())
+	}
+	return b.String()
+}
+
+func (m *Model) viewRemoved() string {
+	var b strings.Builder
+	b.WriteString(" " + sTitle.Render("Removed") + "\n\n")
+	for _, l := range m.rmDone {
+		b.WriteString("  " + l + "\n")
+	}
+	b.WriteString("\n  " + sDim.Render("The next time you run askchief-bridge, it starts fresh with a setup code."))
+	return b.String()
 }
 
 func (m *Model) help() string {
@@ -105,10 +162,20 @@ func (m *Model) help() string {
 		}
 		return "Enter check the code · Ctrl+C quit"
 	case scrHome:
-		return "↑↓ move · Enter open · q quit"
+		if m.canInstallFromHome() {
+			return "↑↓ move · Enter open · i install the service · r remove the bridge · q quit"
+		}
+		return "↑↓ move · Enter open · r remove the bridge from this server · q quit"
+	case scrRemove:
+		return "Tab next field · Enter continue · Esc back"
+	case scrRemoved:
+		return "Enter exit"
 	case scrType:
 		return "Enter next · Esc back · q quit"
 	case scrServer:
+		if len(m.candidates) > 0 && m.serverFocus == 0 {
+			return "←/→ switch server · Tab next field · Space tick · Enter next · Esc back"
+		}
 		return "Tab next field · Space tick · Enter next · Esc back"
 	case scrSignin:
 		return "↑↓ choose · Tab fields · Enter next · Esc back"
@@ -155,22 +222,53 @@ func (m *Model) viewCode() string {
 
 func (m *Model) viewHome() string {
 	var b strings.Builder
-	who := "Connected to Ask Chief"
-	if m.orgName != "" {
-		who += " for " + m.orgName
+	bridge := m.bridgeName
+	if bridge == "" {
+		bridge = "This bridge"
 	}
-	b.WriteString("  " + sOK.Render("● "+who) + "\n\n")
-	b.WriteString("  " + sTitle.Render("Connections") + "\n")
-	conns := m.be.Connections()
-	for i, c := range conns {
-		prod := c.Product
-		if prod == "" {
-			prod = "SQL Server"
+	b.WriteString(field("Bridge", bridge, false) + "\n")
+	if m.orgName != "" {
+		b.WriteString(field("Organization", m.orgName, false) + "\n")
+	}
+	st := m.be.Status()
+	switch {
+	case st.Online:
+		b.WriteString(field("Status", sOK.Render("● Online"), false) + "\n")
+	case st.Unreachable:
+		b.WriteString(field("Status", sWarn.Render("● Can't reach Ask Chief"), false) + "\n")
+		b.WriteString(indent(sDim.Render(wrap(st.Reason, m.textWidth()-18)), 15) + "\n")
+	default:
+		line := sWarn.Render("● Offline")
+		if st.Reason != "" {
+			line += sDim.Render("  " + st.Reason)
 		}
-		line := fmt.Sprintf("%-14s %-16s %d tables shared", c.Database, prod, c.Objects)
+		b.WriteString(field("Status", line, false) + "\n")
+	}
+	if m.service != "" {
+		switch {
+		case m.serviceInstalled:
+			b.WriteString(field("Service", "installed ("+m.service+")", false) + "\n")
+		case m.canInstallFromHome():
+			b.WriteString(field("Service", sWarn.Render("not installed")+sDim.Render(" · i install it as a "+m.service), false) + "\n")
+		default:
+			b.WriteString(field("Service", sDim.Render("not installed (add a database first)"), false) + "\n")
+		}
+	}
+	b.WriteString("\n  " + sTitle.Render("Databases this bridge reads") + "\n")
+	conns := m.be.Connections()
+	if len(conns) == 0 {
+		b.WriteString("    " + sDim.Render("None yet. Add the database Ask Chief should read.") + "\n")
+	}
+	for i, c := range conns {
+		parts := []string{c.Server}
+		if c.Product != "" {
+			parts = append(parts, c.Product)
+		}
+		parts = append(parts, fmt.Sprintf("%d tables", c.Objects))
+		line := fmt.Sprintf("%-10s %s", c.Database, strings.Join(parts, " · "))
 		b.WriteString(m.item(i == m.homeCursor, line) + "\n")
 	}
-	b.WriteString(m.item(m.homeCursor == len(conns), "+ Add a connection"))
+	b.WriteString(m.item(m.homeCursor == len(conns), "+ Add a database"))
 	return b.String()
 }
 
@@ -186,7 +284,7 @@ func (m *Model) viewType() string {
 	if name == "" {
 		name = "This bridge"
 	}
-	return " " + sTitle.Render(name+" · new connection") + "\n\n" +
+	return " " + sTitle.Render(name+" · new database") + "\n\n" +
 		"  What should it connect to?\n\n" +
 		"  " + sCursor.Render("◉") + " SQL Server  " + sDim.Render("(e.g. Benefit ERP, DANAOS)") + "\n" +
 		"  " + sDim.Render("○ More types coming")
@@ -197,11 +295,23 @@ func (m *Model) viewServer() string {
 	if m.trustCert {
 		box = "[x]"
 	}
-	return m.step(1, "Database server") + "\n\n" +
-		field("Server", m.server.View(), m.serverFocus == 0) + "\n" +
+	out := m.step(1, "Database server") + "\n\n" +
+		field("Server", m.server.View(), m.serverFocus == 0) + "\n"
+	if len(m.candidates) > 0 {
+		found := "Found on this machine: " + strings.Join(m.candidates, ", ")
+		if m.serverFocus == 0 {
+			found += "  (←/→ switch, or type another)"
+		}
+		out += indent(sDim.Render(wrap(found, m.textWidth()-18)), 15) + "\n"
+	}
+	hint := "Tick it when the SQL Server uses its own self-signed certificate (common; the connection is still encrypted). A named instance is written SERVER\\INSTANCE."
+	if m.serverIsLocal() {
+		hint = "Ticked for a SQL Server on this machine: it normally uses its own self-signed certificate, and the connection is still encrypted."
+	}
+	return out +
 		field("Database", m.database.View(), m.serverFocus == 1) + "\n" +
 		field("", box+" Trust the server's certificate", m.serverFocus == 2) + "\n" +
-		indent(sDim.Render(wrap("Tick it when the SQL Server uses its own self-signed certificate (common; the connection is still encrypted). A named instance is written SERVER\\INSTANCE.", m.textWidth()-18)), 15)
+		indent(sDim.Render(wrap(hint, m.textWidth()-18)), 15)
 }
 
 func field(label, value string, focused bool) string {
