@@ -205,6 +205,12 @@ func uninstallCmd(args []string) error {
 		return errors.New("uninstalling needs an administrator: run it from an administrator's terminal (Windows) or with sudo (Linux)")
 	}
 	if *dropDB {
+		// The service first, so its login is no longer in use.
+		if p.Installed() && p.Running() {
+			if err := p.Stop(); err != nil {
+				return fmt.Errorf("stopping the service: %w", err)
+			}
+		}
 		if err := dropLogins(p.ConfigPath()); err != nil {
 			return err
 		}
