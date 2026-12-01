@@ -30,6 +30,10 @@ type Server struct {
 	OpenBrowser bool
 	// Ready is called with the page's URL once it is listening.
 	Ready func(url string)
+	// Listen is the address to listen on (default 127.0.0.1). In a container
+	// it may be 0.0.0.0, with Port published on the host's 127.0.0.1 only:
+	// the page's URL and the Host check still use 127.0.0.1:Port.
+	Listen string
 
 	token string
 	addr  string
@@ -44,11 +48,18 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	s.token = hex.EncodeToString(b)
 	s.done = make(chan struct{})
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.Port))
+	listen := s.Listen
+	if listen == "" || listen == "localhost" {
+		listen = "127.0.0.1"
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(listen, fmt.Sprint(s.Port)))
 	if err != nil {
 		return err
 	}
-	s.addr = ln.Addr().String()
+	// The address the browser uses (and the only Host accepted): the
+	// loopback address and the port, which in a container is the port
+	// published on the host's loopback.
+	s.addr = net.JoinHostPort("127.0.0.1", fmt.Sprint(ln.Addr().(*net.TCPAddr).Port))
 	url := fmt.Sprintf("http://%s/%s/", s.addr, s.token)
 	srv := &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln) //nolint:errcheck
@@ -105,7 +116,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if o := r.Header.Get("Origin"); o != "" && o != "http://"+s.addr {
+	if o := r.Header.Get("Origin"); o != "" && o != "http://"+r.Host {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -155,7 +166,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sameHost(r *http.Request) bool {
-	return r.Host == s.addr
+	if r.Host == s.addr {
+		return true
+	}
+	_, port, _ := net.SplitHostPort(s.addr)
+	return r.Host == net.JoinHostPort("localhost", port)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

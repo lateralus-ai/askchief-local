@@ -104,21 +104,50 @@ Configuration (see [`examples/config.json`](examples/config.json)):
 The bridge rewrites the file (readable by its owner only) when it enrolls or
 when its token is rotated, so the file must be writable by the bridge.
 
-With Docker:
+### Installing with Docker (Linux)
+
+Ask Chief's Connectors page gives you a folder for your bridge: its
+`config/config.json` (the relay's address and a one-time token), the
+[`docker-compose.yml`](deploy/docker/docker-compose.yml) and
+[`install.sh`](deploy/docker/install.sh) from this repository. On a server
+that can reach your database:
 
 ```sh
-docker run -d --restart=always --name askchief-bridge \
-  -v /etc/askchief-bridge:/config \
-  ghcr.io/lateralus-ai/askchief-bridge:<version>
+./install.sh
 ```
 
-(`/etc/askchief-bridge/config.json` on the host holds the configuration.)
-Pre-built images and binaries will be published with the first release.
+It checks Docker, gives `./config` to the bridge's own unprivileged user
+(65532), builds the bridge from this repository's source (signed images
+replace this with the first release), then opens the **configuration screen**:
+served on the server's `127.0.0.1` only, at an address with a one-time token
+that it prints. There you add your database, choose what Ask Chief may read and
+apply it. It then starts the bridge and waits until it is connected
+(`askchief-bridge status`).
 
-Or build it yourself (Go 1.25):
+- **A server without a desktop:** forward the port from your computer and open
+  the printed address there: `ssh -L 8765:127.0.0.1:8765 you@server`
+  (`ASKCHIEF_CONFIGURE_PORT` changes the port).
+- **Unattended:** `./install.sh --selection selection.json` applies a selection
+  file instead of the screen (administrator passwords come from environment
+  variables the file names; see `askchief-bridge configure -h`).
+- **Changing what Ask Chief may read later:** run `./install.sh` again (the
+  screen shows your saved choices), or `docker compose run --rm --service-ports
+  configure`.
+- **A database on the same server:** use `host.docker.internal` as its address.
+
+Is it connected?
+
+```sh
+docker compose exec askchief-bridge /askchief-bridge status --config /config/config.json
+```
+
+### Without Docker
+
+Build it yourself (Go 1.25), then run the screen and the service:
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o askchief-bridge ./cmd/askchief-bridge
+./askchief-bridge configure --config /etc/askchief-bridge/config.json
 ./askchief-bridge --config /etc/askchief-bridge/config.json
 ```
 
@@ -130,10 +159,33 @@ Uninstalling is stopping the program and dropping its database login.
 
 ## Verifying what you install
 
-Releases will be built only by this repository's CI, with GitHub build
-provenance attestations, Sigstore signatures and, on Windows, Authenticode, so
-you can check that a binary was built from a given commit of this source.
-(Not yet in place: this is noted here until the first release.)
+Releases are built only by this repository's
+[release workflow](.github/workflows/release.yml), from a tag, on GitHub's
+runners. Every release has:
+
+- binaries for Linux (amd64, arm64) and Windows (amd64), with `SHA256SUMS`;
+- a multi-architecture image, `ghcr.io/lateralus-ai/askchief-local`;
+- **build provenance attestations** for each binary and the image (which
+  commit, which workflow run built it);
+- a **Sigstore signature** of the image, made by that workflow (keyless: no
+  key of ours to trust, only this repository's workflow identity).
+
+To check a binary and the image before installing (replace the version):
+
+```sh
+# The binary came from this repository's release workflow:
+gh attestation verify askchief-bridge-linux-amd64 --repo lateralus-ai/askchief-local
+sha256sum -c SHA256SUMS --ignore-missing
+
+# The image too, by provenance and by signature:
+gh attestation verify oci://ghcr.io/lateralus-ai/askchief-local:v0.1.0 --repo lateralus-ai/askchief-local
+cosign verify ghcr.io/lateralus-ai/askchief-local:v0.1.0 \
+  --certificate-identity-regexp '^https://github.com/lateralus-ai/askchief-local/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Windows Authenticode signing is not in place yet. (Until the first release,
+the installer builds the image from source; you can read exactly what it builds.)
 
 ## Security
 
