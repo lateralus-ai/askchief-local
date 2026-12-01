@@ -23,6 +23,7 @@ type memCreds struct {
 	mu                sync.Mutex
 	enrollment, token string
 	id                string
+	enrolledToken     string // the token enrollment gave (a rotation may follow at once)
 	enrolled, rotated chan struct{}
 }
 
@@ -33,7 +34,7 @@ func (m *memCreds) Current() (string, string) {
 }
 func (m *memCreds) Enrolled(id, tok string) error {
 	m.mu.Lock()
-	m.id, m.token, m.enrollment = id, tok, ""
+	m.id, m.token, m.enrollment, m.enrolledToken = id, tok, "", tok
 	m.mu.Unlock()
 	close(m.enrolled)
 	return nil
@@ -139,8 +140,11 @@ func TestEnrollConnectServe(t *testing.T) {
 	go func() { _ = c.Run(ctx); close(done) }()
 
 	<-creds.enrolled
-	if _, tok := creds.Current(); tok != "tok-1" {
-		t.Fatalf("token after enrollment %q", tok)
+	creds.mu.Lock()
+	enrolled := creds.enrolledToken
+	creds.mu.Unlock()
+	if enrolled != "tok-1" {
+		t.Fatalf("token from enrollment %q", enrolled)
 	}
 	seen := map[string]map[string]any{}
 	for len(seen) < 4 {
