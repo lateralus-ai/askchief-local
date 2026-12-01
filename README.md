@@ -10,8 +10,8 @@ answers read-only queries on **only the tables you granted** to its database
 login. This repository is the complete source code of what you install, so
 your IT team can read exactly what it does.
 
-> Status: early development (pilot). The configuration screen and the
-> installers are not here yet; the bridge is configured with a file.
+> Status: early development (pilot). The configuration screen is here; the
+> installers are not yet.
 
 ## What it does
 
@@ -23,7 +23,9 @@ your IT team can read exactly what it does.
   - `query`: one read-only `SELECT` query (details below).
   - `execute`: writes. **Always refused** in this version.
 - Sends a heartbeat every 30 seconds: its version, and for each connection its
-  name, type, database name and a fingerprint of what the login can read.
+  name, type, database name, the product recognised, a fingerprint of what the
+  login can read, the objects you approved, and the result of its daily
+  permission check.
 
 ## What it can't do
 
@@ -51,6 +53,44 @@ heartbeat above. **The database password never leaves your server.**
 - At most 5,000 rows and about 8 MB; larger results are cut and marked.
 - Exclusive locking hints are refused.
 
+## Choosing what Ask Chief may read
+
+Run the configuration screen on the server, as someone allowed to manage
+logins on the database server:
+
+```sh
+askchief-bridge configure
+```
+
+It opens a page in the server's browser (only reachable from that machine,
+behind a one-time link; `-no-browser` prints the address, `-port` fixes the
+port). For each connection:
+
+1. **Where:** server, database, encryption.
+2. **Which login:** let the screen **create a dedicated login** (`askchief`
+   by default, with a random password you never see) using an administrator
+   login that is used once and never saved, or use **a login your DBA made**.
+3. **What:** the screen lists the database's tables and functions. If it
+   recognises the product (an ERP, for example) it ticks the tables Ask Chief
+   uses, shows sensitive ones unticked with the reason, and proposes column
+   by column for tables that mix needed and personal data. Change anything.
+   The exact `GRANT` / `REVOKE` statements are shown before they run.
+4. **Apply:** the login gets exactly what you ticked and nothing else:
+   `SELECT` per table or column, `INSERT` and `UPDATE` only where you tick
+   Write (never `DELETE`), `EXECUTE` only on ticked functions, no roles, no
+   views, no database-wide permissions. The screen then signs in as the login
+   and checks it can read exactly that.
+
+Run it again any time to change the selection. Objects a newer catalog
+proposes appear marked **new**, never ticked for you. For scripted installs,
+`askchief-bridge configure -selection file.json` applies the same choices
+unattended (administrator passwords come only from environment variables).
+How products are recognised: [docs/catalog.md](docs/catalog.md).
+
+While running, the bridge re-checks its login's actual permissions every day
+and reports any difference (a role added, an extra grant) to Ask Chief. For a
+login the screen created, it changes the password itself every 30 days.
+
 ## Running it
 
 Configuration (see [`examples/config.json`](examples/config.json)):
@@ -59,7 +99,7 @@ Configuration (see [`examples/config.json`](examples/config.json)):
 |---|---|
 | `relay_url` | `https://relay.askchief.ai` |
 | `enrollment_token` | The one-time token from your download. On first connection the bridge exchanges it for a permanent bridge token and removes it from the file. |
-| `connections` | Each local database: a `name`, `type` (`mssql`), `server`, `port`, `database`, `user`, `password`, `encrypt`, `trust_server_certificate`. |
+| `connections` | Written by the configuration screen: each local database's `name`, `type` (`mssql`), `server`, `port`, `database`, `auth` (`sql` or `windows`), `user`, its password (protected with DPAPI on Windows), `encrypt`, `trust_server_certificate`, and the `selection` you approved. |
 
 The bridge rewrites the file (readable by its owner only) when it enrolls or
 when its token is rotated, so the file must be writable by the bridge.

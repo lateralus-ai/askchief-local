@@ -3,9 +3,12 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
+	"sync"
+	"sync/atomic"
 
 	_ "github.com/microsoft/go-mssqldb" // the "sqlserver" driver
 
@@ -15,21 +18,64 @@ import (
 // MSSQL is a SQL Server connection.
 type MSSQL struct {
 	name, database string
+	selection      *config.Selection
+	conn           config.Connection
+	mu             sync.RWMutex
 	db             *sql.DB
+	check          atomic.Pointer[Report]
 }
 
-// OpenMSSQL opens a SQL Server connection pool (connecting lazily).
+// OpenMSSQL opens a SQL Server connection pool (connecting lazily) with the
+// connection's login.
 func OpenMSSQL(c config.Connection) (*MSSQL, error) {
-	db, err := sql.Open("sqlserver", dsn(c))
+	pw, err := c.Secret()
+	if err != nil {
+		return nil, err
+	}
+	db, err := openPool(c, c.User, pw)
+	if err != nil {
+		return nil, err
+	}
+	return &MSSQL{name: c.Name, database: c.Database, selection: c.Selection, conn: c, db: db}, nil
+}
+
+func openPool(c config.Connection, user, password string) (*sql.DB, error) {
+	if c.Auth == "windows" {
+		user, password = "", ""
+		if !windowsAuthSupported {
+			return nil, errors.New("Windows authentication needs the bridge to run on Windows")
+		}
+	}
+	db, err := sql.Open("sqlserver", dsn(c, user, password))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
-	return &MSSQL{name: c.Name, database: c.Database, db: db}, nil
+	return db, nil
 }
 
-func dsn(c config.Connection) string {
+// pool is the current connection pool (replaced when the password rotates).
+func (m *MSSQL) pool() *sql.DB {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.db
+}
+
+// usePassword reopens the pool with a new password.
+func (m *MSSQL) usePassword(pw string) error {
+	db, err := openPool(m.conn, m.conn.User, pw)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	old := m.db
+	m.db = db
+	m.mu.Unlock()
+	return old.Close()
+}
+
+func dsn(c config.Connection, user, password string) string {
 	host := c.Server
 	if c.Port != 0 {
 		host += ":" + strconv.Itoa(c.Port)
@@ -45,14 +91,17 @@ func dsn(c config.Connection) string {
 	if c.TrustServerCertificate {
 		q.Set("TrustServerCertificate", "true")
 	}
-	u := url.URL{Scheme: "sqlserver", User: url.UserPassword(c.User, c.Password), Host: host, RawQuery: q.Encode()}
+	u := url.URL{Scheme: "sqlserver", Host: host, RawQuery: q.Encode()}
+	if user != "" {
+		u.User = url.UserPassword(user, password)
+	}
 	return u.String()
 }
 
 func (m *MSSQL) Name() string     { return m.name }
 func (m *MSSQL) Type() string     { return "mssql" }
 func (m *MSSQL) Database() string { return m.database }
-func (m *MSSQL) Close() error     { return m.db.Close() }
+func (m *MSSQL) Close() error     { return m.pool().Close() }
 
 // The objects a login can see in SQL Server's catalog are exactly those it
 // holds some permission on, so this lists only what was granted (including
@@ -74,7 +123,7 @@ var kinds = map[string]string{"U": "table", "V": "view", "FN": "function", "IF":
 func (m *MSSQL) ListTables(ctx context.Context) ([]Table, error) {
 	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
 	defer cancel()
-	rows, err := m.db.QueryContext(ctx, listTablesSQL)
+	rows, err := m.pool().QueryContext(ctx, listTablesSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +163,7 @@ func (m *MSSQL) Describe(ctx context.Context, schema, name string) ([]Column, er
 	}
 	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
 	defer cancel()
-	rows, err := m.db.QueryContext(ctx, describeSQL, sql.Named("schema", schema), sql.Named("name", name))
+	rows, err := m.pool().QueryContext(ctx, describeSQL, sql.Named("schema", schema), sql.Named("name", name))
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +191,7 @@ func (m *MSSQL) Describe(ctx context.Context, schema, name string) ([]Column, er
 
 // Query runs one read-only query (see runQuery).
 func (m *MSSQL) Query(ctx context.Context, sqlText string, params map[string]any) (*Result, error) {
-	return runQuery(ctx, m.db, sqlText, params)
+	return runQuery(ctx, m.pool(), sqlText, params)
 }
 
 // GrantsDigest hashes what the login can read.

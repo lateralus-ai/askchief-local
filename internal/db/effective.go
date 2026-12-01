@@ -1,0 +1,329 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/lateralus-ai/askchief-local/internal/config"
+	"github.com/lateralus-ai/askchief-local/internal/grants"
+)
+
+// Effective is what a login can actually do in its database, read as that
+// login: every object it can see, and how.
+type Effective struct {
+	Perms []grants.Perm
+	// Roles are its database role memberships; Sysadmin, the server role.
+	Roles    []string
+	Sysadmin bool
+	// DatabaseWide are database-level permissions that reach data
+	// (SELECT, CONTROL, …), however they were granted.
+	DatabaseWide []string
+}
+
+// SQL Server shows a login only the objects it holds some permission on, so
+// sys.objects, read as the login, is the list to check.
+const effectiveSQL = `
+SELECT s.name, o.name, RTRIM(o.type),
+       HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'SELECT'),
+       HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'INSERT'),
+       HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'UPDATE'),
+       HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'DELETE'),
+       HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'EXECUTE')
+FROM sys.objects o
+JOIN sys.schemas s ON s.schema_id = o.schema_id
+CROSS APPLY (SELECT QUOTENAME(s.name) + '.' + QUOTENAME(o.name) AS n) q
+WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V', 'FN', 'IF', 'TF')`
+
+const effectiveColumnsSQL = `
+SELECT s.name, o.name, c.name
+FROM sys.columns c
+JOIN sys.objects o ON o.object_id = c.object_id
+JOIN sys.schemas s ON s.schema_id = o.schema_id
+CROSS APPLY (SELECT QUOTENAME(s.name) + '.' + QUOTENAME(o.name) AS n) q
+WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V')
+  AND HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'SELECT') = 0
+  AND HAS_PERMS_BY_NAME(q.n, 'OBJECT', 'SELECT', c.name, 'COLUMN') = 1`
+
+const rolesSQL = `
+SELECT r.name FROM sys.database_role_members m
+JOIN sys.database_principals r ON r.principal_id = m.role_principal_id
+WHERE m.member_principal_id = DATABASE_PRINCIPAL_ID()`
+
+// Database permissions that reach data.
+var dataReaching = map[string]bool{
+	"SELECT": true, "INSERT": true, "UPDATE": true, "DELETE": true, "EXECUTE": true,
+	"CONTROL": true, "ALTER": true, "TAKE OWNERSHIP": true, "IMPERSONATE": true, "UNMASK": true,
+	"ALTER ANY USER": true, "ALTER ANY ROLE": true, "ALTER ANY SCHEMA": true,
+}
+
+// ReadEffective reads what the login can do (run with the login's own
+// connection, so grants to public and to roles are included).
+func ReadEffective(ctx context.Context, db *sql.DB) (*Effective, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	eff := &Effective{}
+	rows, err := db.QueryContext(ctx, effectiveSQL)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var s, o, typ string
+		var sel, ins, upd, del, exe sql.NullInt64
+		if err := rows.Scan(&s, &o, &typ, &sel, &ins, &upd, &del, &exe); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		add := func(v sql.NullInt64, perm string) {
+			if v.Valid && v.Int64 == 1 {
+				eff.Perms = append(eff.Perms, grants.Perm{Schema: s, Object: o, Permission: perm})
+			}
+		}
+		add(sel, "SELECT")
+		if typ == "U" || typ == "V" {
+			add(ins, "INSERT")
+			add(upd, "UPDATE")
+			add(del, "DELETE")
+		}
+		if typ == "FN" {
+			add(exe, "EXECUTE")
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	crows, err := db.QueryContext(ctx, effectiveColumnsSQL)
+	if err != nil {
+		return nil, err
+	}
+	for crows.Next() {
+		var p grants.Perm
+		if err := crows.Scan(&p.Schema, &p.Object, &p.Column); err != nil {
+			crows.Close()
+			return nil, err
+		}
+		p.Permission = "SELECT"
+		eff.Perms = append(eff.Perms, p)
+	}
+	crows.Close()
+	if err := crows.Err(); err != nil {
+		return nil, err
+	}
+	if eff.Roles, err = queryStrings(ctx, db, rolesSQL); err != nil {
+		return nil, err
+	}
+	var sa sql.NullInt64
+	if err := db.QueryRowContext(ctx, "SELECT IS_SRVROLEMEMBER('sysadmin')").Scan(&sa); err != nil {
+		return nil, err
+	}
+	eff.Sysadmin = sa.Valid && sa.Int64 == 1
+	perms, err := queryStrings(ctx, db, "SELECT permission_name FROM fn_my_permissions(NULL, 'DATABASE')")
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range perms {
+		if dataReaching[p] {
+			eff.DatabaseWide = append(eff.DatabaseWide, p)
+		}
+	}
+	return eff, nil
+}
+
+func queryStrings(ctx context.Context, db *sql.DB, q string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// Report compares what a login can do with what was selected for it.
+type Report struct {
+	CheckedAt time.Time `json:"checked_at"`
+	// OK: exactly the selection, and nothing wide.
+	OK bool `json:"ok"`
+	// Missing are selected permissions the login doesn't have; Extra,
+	// permissions it has beyond the selection ("schema.object PERM" or
+	// "schema.object(column) SELECT").
+	Missing      []string `json:"missing,omitempty"`
+	Extra        []string `json:"extra,omitempty"`
+	Roles        []string `json:"roles,omitempty"`
+	Sysadmin     bool     `json:"sysadmin,omitempty"`
+	DatabaseWide []string `json:"database_wide,omitempty"`
+	// Error is set when the check itself failed.
+	Error string `json:"error,omitempty"`
+}
+
+func permText(p grants.Perm) string {
+	if p.Column != "" {
+		return fmt.Sprintf("%s.%s(%s) %s", p.Schema, p.Object, p.Column, p.Permission)
+	}
+	return fmt.Sprintf("%s.%s %s", p.Schema, p.Object, p.Permission)
+}
+
+func lower(p grants.Perm) string {
+	return strings.ToLower(p.Schema + "." + p.Object + "(" + p.Column + ")" + p.Permission)
+}
+
+// Compare checks the effective permissions against a selection.
+func Compare(sel *config.Selection, eff *Effective) Report {
+	r := Report{CheckedAt: time.Now().UTC(), Roles: eff.Roles, Sysadmin: eff.Sysadmin, DatabaseWide: eff.DatabaseWide}
+	var objects []config.Grant
+	if sel != nil {
+		objects = sel.Objects
+	}
+	want := grants.Desired(objects)
+	have := map[string]bool{}
+	whole := map[string]bool{} // objects readable whole
+	for _, p := range eff.Perms {
+		have[lower(p)] = true
+		if p.Column == "" && p.Permission == "SELECT" {
+			whole[strings.ToLower(p.Schema+"."+p.Object)] = true
+		}
+	}
+	wanted := map[string]bool{}
+	for _, p := range want {
+		wanted[lower(p)] = true
+		if have[lower(p)] || (p.Column != "" && whole[strings.ToLower(p.Schema+"."+p.Object)]) {
+			continue
+		}
+		r.Missing = append(r.Missing, permText(p))
+	}
+	for _, p := range eff.Perms {
+		if !wanted[lower(p)] {
+			r.Extra = append(r.Extra, permText(p))
+		}
+	}
+	sort.Strings(r.Missing)
+	sort.Strings(r.Extra)
+	r.OK = len(r.Missing) == 0 && len(r.Extra) == 0 && len(r.Roles) == 0 && !r.Sysadmin && len(r.DatabaseWide) == 0
+	return r
+}
+
+// SelfCheck compares the login's effective permissions with its selection
+// and keeps the result for the heartbeat.
+func (m *MSSQL) SelfCheck(ctx context.Context) Report {
+	eff, err := ReadEffective(ctx, m.pool())
+	var r Report
+	if err != nil {
+		r = Report{CheckedAt: time.Now().UTC(), Error: err.Error()}
+	} else {
+		r = Compare(m.selection, eff)
+	}
+	m.check.Store(&r)
+	return r
+}
+
+// Report describes the connection for the heartbeat: the detected product,
+// the approved objects and the last self-check.
+func (m *MSSQL) Report() map[string]any {
+	out := map[string]any{"detected_product": ""}
+	if m.selection != nil {
+		out["detected_product"] = m.selection.Product
+		out["approved"] = m.selection.Objects
+		out["catalog_version"] = m.selection.CatalogVersion
+	}
+	if r := m.check.Load(); r != nil {
+		out["self_check"] = r
+	}
+	return out
+}
+
+// RotateEvery is how often the bridge changes the password of a login it
+// created.
+const RotateEvery = 30 * 24 * time.Hour
+
+// RotationDue reports whether the login's password should be rotated now.
+func RotationDue(c config.Connection, now time.Time) bool {
+	return c.CreatedLogin && c.Auth != "windows" && now.Sub(c.PasswordRotatedAt) >= RotateEvery
+}
+
+// Rotate changes the login's own password (ALTER LOGIN … OLD_PASSWORD, which
+// a login may do for itself). The new password is saved as "next" before the
+// change and promoted after it, so an interruption never loses the working
+// one. save writes the connection back to the configuration file.
+func (m *MSSQL) Rotate(ctx context.Context, c *config.Connection, save func() error) error {
+	old, err := c.Secret()
+	if err != nil {
+		return err
+	}
+	next, err := NewPassword()
+	if err != nil {
+		return err
+	}
+	if err := c.SetNextPassword(next); err != nil {
+		return err
+	}
+	if err := save(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
+	defer cancel()
+	stmt := fmt.Sprintf("ALTER LOGIN %s WITH PASSWORD = %s OLD_PASSWORD = %s", grants.Quote(c.User), literal(next), literal(old))
+	if _, err := m.pool().ExecContext(ctx, stmt); err != nil {
+		c.SetNextPassword("") //nolint:errcheck
+		save()                //nolint:errcheck
+		return fmt.Errorf("changing the password: %w", err)
+	}
+	if err := c.SetPassword(next); err != nil {
+		return err
+	}
+	c.SetNextPassword("") //nolint:errcheck
+	c.PasswordRotatedAt = time.Now().UTC()
+	if err := save(); err != nil {
+		return err
+	}
+	return m.usePassword(next)
+}
+
+// Recover finishes a rotation that was interrupted after the password was
+// changed but before the new one was promoted: when the saved password no
+// longer works and a "next" one does, the next one becomes the password.
+// It reports whether it changed the connection.
+func Recover(ctx context.Context, c *config.Connection) (bool, error) {
+	next, err := c.NextSecret()
+	if err != nil || next == "" {
+		return false, err
+	}
+	cur, err := c.Secret()
+	if err != nil {
+		return false, err
+	}
+	if works(ctx, *c, cur) {
+		c.SetNextPassword("") //nolint:errcheck
+		return true, nil
+	}
+	if !works(ctx, *c, next) {
+		return false, nil
+	}
+	if err := c.SetPassword(next); err != nil {
+		return false, err
+	}
+	c.SetNextPassword("") //nolint:errcheck
+	c.PasswordRotatedAt = time.Now().UTC()
+	return true, nil
+}
+
+func works(ctx context.Context, c config.Connection, pw string) bool {
+	db, err := openPool(c, c.User, pw)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return db.PingContext(ctx) == nil
+}

@@ -1,0 +1,33 @@
+{
+  "version": "builtin-example-1",
+  "type": "mssql",
+  "technical": ["sys%", "MSpeer%", "MSpub%", "%_log", "%_audit"],
+  "products": [
+    {
+      "id": "example-erp",
+      "name": "Example ERP (built-in sample)",
+      "fingerprint": ["Vessels", "WorkOrders", "PurchaseOrders", "Certificates"],
+      "min_match": 3,
+      "modules": [
+        {"id": "fleet", "name": "Fleet"},
+        {"id": "maintenance", "name": "Maintenance"},
+        {"id": "purchasing", "name": "Purchasing"},
+        {"id": "crew", "name": "Crew"},
+        {"id": "admin", "name": "Administration"}
+      ],
+      "objects": [
+        {"name": "Vessels", "module": "fleet", "purpose": "The fleet's vessels", "pretick": true},
+        {"name": "WorkOrders", "module": "maintenance", "purpose": "Maintenance work orders", "pretick": true},
+        {"name": "PurchaseOrders", "module": "purchasing", "purpose": "Purchase orders", "pretick": true},
+        {"name": "Certificates", "module": "fleet", "purpose": "Vessel certificates and due dates", "pretick": true},
+        {"name": "CrewMembers", "module": "crew", "purpose": "Crew on board and their ranks", "pretick": true,
+         "exclude_columns": [
+           {"name": "PassportNo", "reason": "identity document"},
+           {"name": "BankAccount", "reason": "bank details"}
+         ]},
+        {"name": "Payroll", "module": "crew", "sensitive": "crew payroll and bank details"},
+        {"name": "Settings", "module": "admin", "sensitive": "may hold credentials for other systems"}
+      ]
+    }
+  ]
+}

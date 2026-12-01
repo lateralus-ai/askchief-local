@@ -119,10 +119,13 @@ func TestConvert(t *testing.T) {
 }
 
 func TestDSN(t *testing.T) {
-	d := dsn(config.Connection{Server: "db", Port: 1433, Database: "ERP", User: "askchief", Password: "p@ss/word", TrustServerCertificate: true})
+	d := dsn(config.Connection{Server: "db", Port: 1433, Database: "ERP", TrustServerCertificate: true}, "askchief", "p@ss/word")
 	for _, want := range []string{"sqlserver://askchief:p%40ss%2Fword@db:1433", "database=ERP", "encrypt=true", "TrustServerCertificate=true"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("dsn %q missing %q", d, want)
 		}
+	}
+	if w := dsn(config.Connection{Server: "db", Database: "ERP"}, "", ""); strings.Contains(w, "@") {
+		t.Errorf("Windows authentication must send no user: %q", w)
 	}
 }
