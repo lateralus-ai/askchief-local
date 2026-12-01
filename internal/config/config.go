@@ -13,6 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/lateralus-ai/askchief-local/internal/secret"
 )
 
 // DefaultRelayURL is Ask Chief's relay.
@@ -42,8 +45,25 @@ type Connection struct {
 	Server   string `json:"server"`
 	Port     int    `json:"port,omitempty"`
 	Database string `json:"database"`
-	User     string `json:"user"`
-	Password string `json:"password"`
+	// Auth is "sql" (a SQL Server login and password, the default) or
+	// "windows" (the account the bridge runs as; Windows only).
+	Auth string `json:"auth,omitempty"`
+	User string `json:"user,omitempty"`
+	// The login's password: in clear in this owner-only file on Linux
+	// (Password), protected with Windows DPAPI on Windows (PasswordDPAPI).
+	// Use SetPassword and Secret rather than these fields.
+	Password      string `json:"password,omitempty"`
+	PasswordDPAPI string `json:"password_dpapi,omitempty"`
+	// PasswordNext is a new password being rotated in (see the rotation in
+	// package db): kept until the server confirms the change.
+	PasswordNext      string `json:"password_next,omitempty"`
+	PasswordNextDPAPI string `json:"password_next_dpapi,omitempty"`
+	// CreatedLogin is true when the configuration screen created the login;
+	// the bridge then rotates its password itself.
+	CreatedLogin      bool      `json:"created_login,omitempty"`
+	PasswordRotatedAt time.Time `json:"password_rotated_at,omitempty"`
+	// Selection is what the customer chose on the configuration screen.
+	Selection *Selection `json:"selection,omitempty"`
 	// Encrypt is the connection's TLS mode: "true", "false" or "disable"
 	// (SQL Server's own settings); empty means "true".
 	Encrypt string `json:"encrypt,omitempty"`
@@ -94,8 +114,17 @@ func (c *Config) Validate() error {
 		if conn.Type != "mssql" {
 			return fmt.Errorf("connection %q: unsupported type %q", conn.Name, conn.Type)
 		}
-		if conn.Server == "" || conn.Database == "" || conn.User == "" {
-			return fmt.Errorf("connection %q: server, database and user are required", conn.Name)
+		if conn.Server == "" || conn.Database == "" {
+			return fmt.Errorf("connection %q: server and database are required", conn.Name)
+		}
+		switch conn.Auth {
+		case "", "sql":
+			if conn.User == "" {
+				return fmt.Errorf("connection %q: user is required", conn.Name)
+			}
+		case "windows":
+		default:
+			return fmt.Errorf("connection %q: auth must be \"sql\" or \"windows\"", conn.Name)
 		}
 	}
 	return nil
@@ -142,4 +171,80 @@ func (c *Config) Save(path string) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// Selection is the objects a connection's login was granted, as chosen on the
+// configuration screen.
+type Selection struct {
+	// Product is the product the screen detected (e.g. "benefit"), if any.
+	Product     string `json:"product,omitempty"`
+	ProductName string `json:"product_name,omitempty"`
+	// CatalogVersion is the detection catalog the screen used.
+	CatalogVersion string `json:"catalog_version,omitempty"`
+	// Objects are the granted tables and functions.
+	Objects []Grant `json:"objects"`
+	// Known are the catalog's objects when the screen last ran, so objects
+	// a newer catalog adds are shown as new, never ticked silently.
+	Known     []string  `json:"known,omitempty"`
+	AppliedAt time.Time `json:"applied_at"`
+}
+
+// Grant is one object of a selection.
+type Grant struct {
+	Schema string `json:"schema"`
+	Name   string `json:"name"`
+	// Kind is "table", "function" (scalar: EXECUTE) or "table_function"
+	// (SELECT).
+	Kind  string `json:"kind"`
+	Read  bool   `json:"read"`
+	Write bool   `json:"write,omitempty"`
+	// Columns limits Read to these columns; empty means the whole table.
+	Columns []string `json:"columns,omitempty"`
+}
+
+// Key names an object as schema.name.
+func (g Grant) Key() string { return g.Schema + "." + g.Name }
+
+// SetPassword stores the login's password, protected where the platform can.
+func (c *Connection) SetPassword(p string) error {
+	return setSecret(p, &c.Password, &c.PasswordDPAPI)
+}
+
+// Secret returns the login's password.
+func (c *Connection) Secret() (string, error) {
+	return getSecret(c.Password, c.PasswordDPAPI)
+}
+
+// SetNextPassword stores a password being rotated in ("" clears it).
+func (c *Connection) SetNextPassword(p string) error {
+	return setSecret(p, &c.PasswordNext, &c.PasswordNextDPAPI)
+}
+
+// NextSecret returns the password being rotated in, or "".
+func (c *Connection) NextSecret() (string, error) {
+	return getSecret(c.PasswordNext, c.PasswordNextDPAPI)
+}
+
+func setSecret(p string, plain, protected *string) error {
+	*plain, *protected = "", ""
+	if p == "" {
+		return nil
+	}
+	if secret.Available() {
+		b, err := secret.Protect(p)
+		if err != nil {
+			return err
+		}
+		*protected = b
+		return nil
+	}
+	*plain = p
+	return nil
+}
+
+func getSecret(plain, protected string) (string, error) {
+	if protected != "" {
+		return secret.Unprotect(protected)
+	}
+	return plain, nil
 }
