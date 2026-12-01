@@ -1,0 +1,471 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/lateralus-ai/askchief-local/internal/configure"
+	"github.com/lateralus-ai/askchief-local/internal/db"
+	"github.com/lateralus-ai/askchief-local/internal/relay"
+)
+
+// fake is the screens' backend: it records what they asked for.
+type fake struct {
+	codes      []string
+	conns      []configure.Summary
+	inspected  []configure.Draft
+	applied    []configure.Draft
+	choices    []configure.Choice
+	saved      map[string]string
+	unreach    error
+	inspection *configure.Inspection
+	changes    *configure.Changes
+	noInstall  bool
+}
+
+func (f *fake) Enroll(_ context.Context, code string) (*relay.Enrollment, error) {
+	f.codes = append(f.codes, code)
+	if code != "ACB-GOOD" {
+		return nil, errors.New("the setup code was refused")
+	}
+	return &relay.Enrollment{BridgeID: "br_1", Token: "t", Name: "Office server", OrgName: "Delia Shipping"}, nil
+}
+func (f *fake) Connections() []configure.Summary { return f.conns }
+func (f *fake) Reachable(context.Context, string, int) error {
+	return f.unreach
+}
+func (f *fake) Inspect(_ context.Context, d configure.Draft) (*configure.Inspection, error) {
+	f.inspected = append(f.inspected, d)
+	return f.inspection, nil
+}
+func (f *fake) Changes(d configure.Draft, c []configure.Choice) (*configure.Changes, error) {
+	f.choices = c
+	ch := *f.changes
+	ch.Login = d.Login
+	return &ch, nil
+}
+func (f *fake) Apply(_ context.Context, d configure.Draft, c []configure.Choice) (*configure.Result, error) {
+	f.applied = append(f.applied, d)
+	f.choices = c
+	return &configure.Result{Statements: []string{"GRANT …"}, Created: d.Mode == "create",
+		Check: &db.Report{OK: true}}, nil
+}
+func (f *fake) SaveScript(name, sql string) (string, error) {
+	if f.saved == nil {
+		f.saved = map[string]string{}
+	}
+	f.saved[name] = sql
+	return "/cfg/" + name, nil
+}
+func (f *fake) Install() error {
+	if f.noInstall {
+		return errors.New("the administrator prompt was declined")
+	}
+	return nil
+}
+func (f *fake) DBAScript(d configure.Draft, c []configure.Choice) (string, error) {
+	return "-- script for " + d.Login, nil
+}
+
+func benefit() *configure.Inspection {
+	cols := func(names ...string) []configure.Column {
+		var out []configure.Column
+		for _, n := range names {
+			out = append(out, configure.Column{Name: n, Ticked: true})
+		}
+		return out
+	}
+	crew := configure.Row{Key: "dbo.CWCREW", Name: "CWCREW", Kind: "table", Module: "crew", Read: true, Partial: true,
+		Columns: append(cols("ID", "LAST_NAME"), configure.Column{Name: "PSPRT_NO", Excluded: "identity document"})}
+	return &configure.Inspection{
+		Product: &configure.ProductInfo{ID: "benefit", Name: "Benefit ERP", Found: 7, Of: 7},
+		Modules: []configure.Module{{ID: "pms", Name: "Planned maintenance"}, {ID: "crew", Name: "Crew"},
+			{ID: "payroll", Name: "Payroll"}, {ID: "other", Name: "Other"}},
+		Rows: []configure.Row{
+			{Key: "dbo.PLWO", Name: "PLWO", Kind: "table", Module: "pms", Read: true, Columns: cols("ID")},
+			{Key: "dbo.PLJOB", Name: "PLJOB", Kind: "table", Module: "pms", Read: true, Columns: cols("ID")},
+			crew,
+			{Key: "dbo.MGSERV", Name: "MGSERV", Kind: "table", Module: "payroll", Sensitive: "salaries and bank accounts", Columns: cols("ID")},
+			{Key: "dbo.ZZ", Name: "ZZ", Kind: "table", Module: "other", Columns: cols("ID")},
+		},
+		FirstTime: true,
+	}
+}
+
+func newApp(f *fake, o Options) *Model {
+	o.Backend = f
+	m := New(context.Background(), o)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	return m
+}
+
+// press sends keys and runs the commands they return, as the program would.
+func press(t *testing.T, m *Model, keys ...string) {
+	t.Helper()
+	for _, k := range keys {
+		var msg tea.KeyMsg
+		switch k {
+		case "enter":
+			msg = tea.KeyMsg{Type: tea.KeyEnter}
+		case "esc":
+			msg = tea.KeyMsg{Type: tea.KeyEsc}
+		case "tab":
+			msg = tea.KeyMsg{Type: tea.KeyTab}
+		case "down":
+			msg = tea.KeyMsg{Type: tea.KeyDown}
+		case "up":
+			msg = tea.KeyMsg{Type: tea.KeyUp}
+		case "space":
+			msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
+		default:
+			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+		}
+		run(m, msg)
+	}
+}
+
+func run(m *Model, msg tea.Msg) {
+	_, cmd := m.Update(msg)
+	drain(m, cmd)
+}
+
+// drain runs a command and feeds its results back, skipping the cursor's
+// blinking (which never ends).
+func drain(m *Model, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	out := cmd()
+	if out == nil || strings.Contains(strings.ToLower(fmt.Sprintf("%T", out)), "blink") {
+		return
+	}
+	if batch, ok := out.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			drain(m, c)
+		}
+		return
+	}
+	_, next := m.Update(out)
+	drain(m, next)
+}
+
+func see(t *testing.T, m *Model, want ...string) {
+	t.Helper()
+	v := m.View()
+	for _, w := range want {
+		if !strings.Contains(v, w) {
+			t.Fatalf("screen lacks %q:\n%s", w, v)
+		}
+	}
+}
+
+func TestAFreshInstallOpensOnTheSetupCode(t *testing.T) {
+	f := &fake{}
+	m := newApp(f, Options{})
+	see(t, m, "Setup code:", "Ask Chief → Connectors → Organization → Bridges → New bridge")
+	press(t, m, "ACB-BAD", "enter")
+	see(t, m, "refused")
+	m.code.SetValue("")
+	press(t, m, "ACB-GOOD", "enter")
+	see(t, m, `✓ This is "Office server", for Delia Shipping`)
+	if len(f.codes) != 2 || f.codes[1] != "ACB-GOOD" {
+		t.Fatalf("codes %v", f.codes)
+	}
+	press(t, m, "enter")
+	see(t, m, "What should it connect to?", "SQL Server")
+}
+
+func TestACodeOnTheCommandLineIsCheckedAtOnce(t *testing.T) {
+	f := &fake{}
+	m := newApp(f, Options{Code: "ACB-GOOD"})
+	drain(m, m.Init())
+	see(t, m, `This is "Office server"`)
+}
+
+// The whole first run, as an administrator goes through it.
+func TestTheFirstRun(t *testing.T) {
+	f := &fake{inspection: benefit(), changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA",
+		CreateLogin: true, CreateUser: true, FirstTime: true, Tables: 3, Partial: 1, Functions: 1,
+		Statements: []string{"GRANT SELECT ON OBJECT::[dbo].[PLWO] TO [askchief];"}}}
+	m := newApp(f, Options{Finish: "The bridge is installed as a Windows service and starts with the server."})
+	press(t, m, "ACB-GOOD", "enter", "enter", "enter")
+	see(t, m, "Step 1 of 5 · Database server")
+	press(t, m, `DELIA-01\SQLEXPRESS`, "enter", "BDELIA", "enter")
+	see(t, m, "Step 2 of 5 · How the bridge reads BDELIA", "CHANGES your SQL Server", "Change nothing: give me the SQL for our DBA")
+	press(t, m, "tab", "sa", "tab", "secret", "enter")
+	if len(f.inspected) != 1 {
+		t.Fatalf("not inspected")
+	}
+	d := f.inspected[0]
+	if d.Mode != "create" || d.Auth != "sql" || d.AdminUser != "sa" || d.AdminPassword != "secret" || d.Login != "askchief" || d.Name != "BDELIA" {
+		t.Fatalf("draft %+v", d)
+	}
+	see(t, m, "Step 3 of 5", "This looks like Benefit ERP (7 of 7")
+	press(t, m, "enter")
+	see(t, m, "Step 4 of 5 · What Ask Chief may read", "[x] Planned maintenance", "[~] Crew", "partial: no identity document",
+		"[ ] Payroll", "⚠ salaries and bank accounts", "Everything else", "3 tables · read only")
+	press(t, m, "c")
+	see(t, m, "Step 5 of 5 · Review", "These changes will be made to SQL Server", "create login \"askchief\"",
+		"create user \"askchief\" in database BDELIA", "grant it SELECT on 3 tables (1 of them limited to some columns)",
+		"EXECUTE on 1 function", "Nothing else is changed", "type  yes")
+	// Enter without "yes" changes nothing.
+	press(t, m, "enter")
+	if len(f.applied) != 0 {
+		t.Fatal("applied without yes")
+	}
+	see(t, m, "Type yes to apply")
+	press(t, m, "v")
+	see(t, m, "GRANT SELECT ON OBJECT::[dbo].[PLWO]")
+	press(t, m, "s")
+	if _, ok := f.saved["askchief-changes-BDELIA.sql"]; !ok {
+		t.Fatalf("not saved: %v", f.saved)
+	}
+	press(t, m, "y", "e", "s", "enter")
+	if len(f.applied) != 1 {
+		t.Fatal("not applied")
+	}
+	see(t, m, `✓ login "askchief" created`, "✓ can read exactly what was chosen", "askchief-bridge uninstall --database")
+	// What was chosen: the two maintenance tables and the crew table's
+	// allowed columns.
+	keys := map[string][]string{}
+	for _, c := range f.choices {
+		keys[c.Key] = c.Columns
+	}
+	if len(keys) != 3 || len(keys["dbo.CWCREW"]) != 2 {
+		t.Fatalf("choices %+v", f.choices)
+	}
+	press(t, m, "enter")
+	see(t, m, "All set", "Office server → BDELIA (Benefit ERP, 3 tables)", "Organization → Benefit ERP",
+		"installed as a Windows service")
+}
+
+func TestAModuleIsTickedAndOpenedDownToItsColumns(t *testing.T) {
+	f := &fake{inspection: benefit(), changes: &configure.Changes{}}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server"})
+	m.scr = scrDetected
+	m.insp = f.inspection
+	m.rows = append([]configure.Row(nil), f.inspection.Rows...)
+	press(t, m, "enter")
+	// Payroll is the third module: tick it on purpose.
+	press(t, m, "down", "down", "space")
+	see(t, m, "[x] Payroll")
+	press(t, m, "space")
+	see(t, m, "[ ] Payroll")
+	// Crew: open it, then the crew table's columns.
+	press(t, m, "up", "enter")
+	see(t, m, "Crew", "CWCREW", "2 of 3 columns")
+	press(t, m, "w")
+	see(t, m, "[x] Write")
+	press(t, m, "enter")
+	see(t, m, "CWCREW · columns", "PSPRT_NO", "⚠ identity document")
+	press(t, m, "down", "down", "space")
+	press(t, m, "esc")
+	see(t, m, "[x] CWCREW")
+	press(t, m, "esc")
+	see(t, m, "1 writable")
+}
+
+func TestTheDBAPathChangesNothing(t *testing.T) {
+	f := &fake{inspection: benefit(), changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA", Tables: 3}}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server"})
+	press(t, m, "down", "enter") // Home: "Add a connection" is the only item
+	m.homeCursor = 0
+	m.scr = scrType
+	press(t, m, "enter", "SRV", "enter", "BDELIA", "enter")
+	press(t, m, "down", "tab", "reader", "tab", "pw", "enter")
+	if f.inspected[0].Mode != "dba" || f.inspected[0].AdminUser != "reader" {
+		t.Fatalf("draft %+v", f.inspected[0])
+	}
+	press(t, m, "enter", "c")
+	see(t, m, "Nothing will be changed on DELIA-01")
+	press(t, m, "enter")
+	see(t, m, "For your DBA", "Saved: /cfg/askchief-setup-BDELIA.sql", "Nothing has been changed")
+	if len(f.applied) != 0 {
+		t.Fatal("changed something")
+	}
+	press(t, m, "dbapass", "enter")
+	if len(f.applied) != 1 || f.applied[0].Mode != "existing" || f.applied[0].Login != "askchief" || f.applied[0].LoginPassword != "dbapass" {
+		t.Fatalf("check %+v", f.applied)
+	}
+	see(t, m, "Checking the DBA's login", "✓ can read exactly what was chosen")
+}
+
+func TestALaterRunOpensOnHome(t *testing.T) {
+	f := &fake{inspection: benefit(), conns: []configure.Summary{{Name: "BDELIA", Server: "DELIA-01", Database: "BDELIA",
+		Auth: "sql", Login: "askchief", Product: "Benefit ERP", Objects: 51}},
+		changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA", Grants: 3, Revokes: 1, ResetPassword: true}}
+	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server", OrgName: "Delia Shipping"})
+	see(t, m, "Connected to Ask Chief for Delia Shipping", "BDELIA", "Benefit ERP", "51 tables shared", "+ Add a connection")
+	press(t, m, "enter")
+	see(t, m, "Sign in as an administrator to change what's shared")
+	press(t, m, "tab", "sa", "tab", "pw", "enter")
+	if f.inspected[0].Login != "askchief" || f.inspected[0].Mode != "create" {
+		t.Fatalf("draft %+v", f.inspected[0])
+	}
+	see(t, m, "Step 4 of 5") // straight to the choices
+	press(t, m, "c")
+	see(t, m, "grant 3 permissions it doesn't have yet", "revoke 1 permission you unticked", "new random password")
+}
+
+func TestTheServerMustAnswer(t *testing.T) {
+	f := &fake{unreach: errors.New("no answer from DELIA-01 on port 1433")}
+	m := newApp(f, Options{Enrolled: true})
+	m.scr = scrType
+	press(t, m, "enter", "DELIA-01", "enter", "BDELIA", "enter")
+	see(t, m, "no answer from DELIA-01")
+	if m.scr != scrServer {
+		t.Fatal("moved on")
+	}
+}
+
+func TestNarrowTerminalsStillRender(t *testing.T) {
+	f := &fake{inspection: benefit()}
+	m := newApp(f, Options{Enrolled: true})
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 12})
+	m.scr, m.insp = scrModules, f.inspection
+	m.rows = f.inspection.Rows
+	if v := m.View(); !strings.Contains(v, "Planned maintenance") {
+		t.Fatalf("view %q", v)
+	}
+}
+
+func appliedApp(f *fake, o Options) *Model {
+	m := newApp(f, o)
+	m.insp = f.inspection
+	m.rows = f.inspection.Rows
+	m.draft = configure.Draft{Name: "BDELIA", Server: "S", Database: "BDELIA", Login: "askchief"}
+	m.result = &configure.Result{Check: &db.Report{OK: true}}
+	m.scr = scrApplied
+	return m
+}
+
+func TestRunTheBridgeOffersTheServiceThenThisWindow(t *testing.T) {
+	f := &fake{inspection: benefit(), noInstall: true}
+	m := appliedApp(f, Options{Service: "Windows service", Elevation: "Windows will ask for administrator permission for this step only."})
+	press(t, m, "enter")
+	see(t, m, "Run the bridge", "The bridge needs to keep running so Ask Chief can reach BDELIA.",
+		"Install it as a Windows service", "(recommended)", "administrator permission for this step only",
+		"Just run it in this window for now", "askchief-bridge install")
+	// The administrator prompt declined: said, and "this window" is chosen.
+	press(t, m, "enter")
+	run(m, installMsg{f.Install()})
+	see(t, m, "Not installed: the administrator prompt was declined.")
+	if m.scr != scrRun || m.runOpt != runHere {
+		t.Fatalf("screen %v opt %v", m.scr, m.runOpt)
+	}
+	press(t, m, "enter")
+	if !m.RunHere() {
+		t.Fatal("not running here")
+	}
+	see(t, m, "All set", "runs in this window")
+}
+
+func TestAnInstalledServiceIsSaidOnDone(t *testing.T) {
+	f := &fake{inspection: benefit()}
+	m := appliedApp(f, Options{Service: "systemd service"})
+	press(t, m, "enter")
+	run(m, installMsg{})
+	if !m.Installed() || m.RunHere() {
+		t.Fatal("not installed")
+	}
+	see(t, m, "installed as a systemd service, running, and starts")
+}
+
+func TestNoServiceScreenWithoutAServiceOrOnALaterRun(t *testing.T) {
+	f := &fake{inspection: benefit()}
+	m := appliedApp(f, Options{Finish: "The bridge starts now and keeps running here."})
+	press(t, m, "enter")
+	see(t, m, "All set", "keeps running here")
+	m = appliedApp(f, Options{Service: "Windows service", Enrolled: true})
+	m.laterRun = true
+	press(t, m, "enter")
+	if m.scr != scrDone {
+		t.Fatalf("screen %v", m.scr)
+	}
+}
+
+func TestTheServersOwnCertificateCanBeTrusted(t *testing.T) {
+	f := &fake{inspection: benefit()}
+	m := newApp(f, Options{Enrolled: true})
+	m.scr = scrType
+	press(t, m, "enter", "SRV", "tab", "BDEMO", "tab", "space")
+	see(t, m, "[x] Trust the server's certificate")
+	press(t, m, "up", "enter")
+	press(t, m, "tab", "sa", "tab", "pw", "enter")
+	if !f.inspected[0].TrustServerCertificate {
+		t.Fatalf("draft %+v", f.inspected[0])
+	}
+}
+
+// Windows sign-in on a first setup: its login is the service's account, so
+// the connection is saved first, nothing changed on the SQL Server, and the
+// login and grants are made right after the install.
+func TestWindowsSignInIsSetUpRightAfterInstalling(t *testing.T) {
+	f := &fake{inspection: benefit()}
+	m := appliedApp(f, Options{Service: "Windows service", Windows: true})
+	m.draft.Auth, m.draft.Mode, m.draft.Login = "windows", "create", `NT SERVICE\askchief-bridge`
+	m.scr = scrReview
+	drain(m, m.apply(m.draft))
+	if len(f.applied) != 1 || f.applied[0].Stage != "config" {
+		t.Fatalf("applied %+v", f.applied)
+	}
+	see(t, m, "Saved")
+	press(t, m, "enter")
+	see(t, m, "Run the bridge", "installing also sets up its login")
+	// Running it in this window can't use the service's account.
+	press(t, m, "down", "enter")
+	see(t, m, "runs as its service")
+	if m.RunHere() {
+		t.Fatal("ran here")
+	}
+	press(t, m, "up", "enter")
+	run(m, installMsg{})
+	if len(f.applied) != 2 || f.applied[1].Stage != "database" {
+		t.Fatalf("applied %+v", f.applied)
+	}
+	see(t, m, "All set", "installed as a Windows service", "Windows sign-in set up")
+}
+
+func TestWindowsSignInDeclinedInstallChangesNothing(t *testing.T) {
+	f := &fake{inspection: benefit(), noInstall: true}
+	m := appliedApp(f, Options{Service: "Windows service", Windows: true})
+	m.draft.Auth, m.draft.Mode = "windows", "create"
+	drain(m, m.apply(m.draft))
+	press(t, m, "enter", "enter")
+	run(m, installMsg{f.Install()})
+	see(t, m, "Not installed", "Nothing was changed on the SQL Server")
+	if len(f.applied) != 1 {
+		t.Fatalf("applied %+v", f.applied)
+	}
+}
+
+func TestWindowsSignInWithTheServiceInstalledAppliesAtOnce(t *testing.T) {
+	f := &fake{inspection: benefit()}
+	m := appliedApp(f, Options{Service: "Windows service", Windows: true, ServiceInstalled: true})
+	m.draft.Auth, m.draft.Mode = "windows", "create"
+	drain(m, m.apply(m.draft))
+	if f.applied[0].Stage != "" {
+		t.Fatalf("staged %q", f.applied[0].Stage)
+	}
+}
+
+// A database of the same name on another server is a connection of its own.
+func TestANewConnectionNeverTakesAnotherOnesName(t *testing.T) {
+	f := &fake{conns: []configure.Summary{{Name: "BDEMO", Server: "office", Database: "BDEMO"}}}
+	m := newApp(f, Options{Enrolled: true})
+	if got := m.newName("BDEMO", "backup", "BDEMO"); got != "BDEMO-2" {
+		t.Fatalf("named %q", got)
+	}
+	if got := m.newName("BDEMO", "OFFICE", "bdemo"); got != "BDEMO" {
+		t.Fatalf("named %q", got)
+	}
+	f.conns = append(f.conns, configure.Summary{Name: "BDEMO-2", Server: "x", Database: "BDEMO"})
+	if got := m.newName("BDEMO", "backup", "BDEMO"); got != "BDEMO-3" {
+		t.Fatalf("named %q", got)
+	}
+}
