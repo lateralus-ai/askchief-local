@@ -1,0 +1,1052 @@
+package tui
+
+import (
+	"context"
+	"sort"
+	"strings"
+
+	"github.com/charmbracelet/bubbles/cursor"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/lateralus-ai/askchief-local/internal/configure"
+	"github.com/lateralus-ai/askchief-local/internal/relay"
+)
+
+type screen int
+
+const (
+	scrCode screen = iota
+	scrHome
+	scrType
+	scrServer
+	scrSignin
+	scrDetected
+	scrModules
+	scrTables
+	scrColumns
+	scrReview
+	scrDBA
+	scrApplied
+	scrRun
+	scrDone
+)
+
+// Sign-in choices on the "How the bridge reads the database" screen.
+const (
+	optCreate  = "create"
+	optWindows = "windows"
+	optDBA     = "dba"
+)
+
+const otherModule = "other"
+
+// Options configure a run of the app.
+type Options struct {
+	Backend Backend
+	// Enrolled: the bridge already has its credential (later runs open on
+	// Home); BridgeName and OrgName are shown in the header.
+	Enrolled            bool
+	BridgeName, OrgName string
+	// Code is a setup code given on the command line (entered for them).
+	Code string
+	// Windows offers Windows sign-in.
+	Windows bool
+	// Finish is the Done screen's line on how the bridge runs, when the app
+	// doesn't ask (Service empty: e.g. in a container, "The bridge is
+	// running."). Empty: "Saved."
+	Finish string
+	// Service names the service the "Run the bridge" screen offers to install
+	// ("Windows service", "systemd service"); empty: no such screen. Elevation
+	// says what installing asks for ("Windows will ask for administrator
+	// permission for this step only.").
+	Service, Elevation string
+	// ServiceInstalled: the service is installed already (a later run).
+	ServiceInstalled bool
+}
+
+// Run choices on the "Run the bridge" screen.
+const (
+	runInstall = iota
+	runHere
+)
+
+// Model is the app's state.
+type Model struct {
+	be                  Backend
+	ctx                 context.Context
+	windows             bool
+	scr                 screen
+	width, height       int
+	busy, err, notice   string
+	bridgeName, orgName string
+	enrolled, laterRun  bool
+
+	code textinput.Model
+
+	homeCursor int
+
+	server, database textinput.Model
+	serverFocus      int
+	trustCert        bool
+
+	signinOpts           []string
+	signinOpt            int
+	adminUser, adminPass textinput.Model
+	signinFocus          int
+	changing             bool
+	draft                configure.Draft
+	insp                 *configure.Inspection
+	rows                 []configure.Row
+	modCursor            int
+	showOther            bool
+	curModule            string
+	tabCursor            int
+	curRow               int
+	colCursor            int
+	changes              *configure.Changes
+	showSQL              bool
+	sqlScroll            int
+	savedPath            string
+	yes                  textinput.Model
+	scriptPath           string
+	dbaLogin, dbaPass    textinput.Model
+	dbaFocus             int
+	result               *configure.Result
+	verifyOnly           bool
+	finish               string
+	service, elevation   string
+	runOpt               int
+	// installed / runHere: what the "Run the bridge" screen did.
+	installed, runHere bool
+	serviceInstalled   bool
+	// loginRes / loginErr: the Windows sign-in made after the install.
+	loginRes *configure.Result
+	loginErr string
+}
+
+// New builds the app's first screen: the setup code on a fresh install,
+// Home once the bridge is enrolled.
+func New(ctx context.Context, o Options) *Model {
+	m := &Model{be: o.Backend, ctx: ctx, windows: o.Windows, enrolled: o.Enrolled,
+		bridgeName: o.BridgeName, orgName: o.OrgName, finish: o.Finish,
+		service: o.Service, elevation: o.Elevation, serviceInstalled: o.ServiceInstalled}
+	m.code = input("ACB-XXXX-XXXX-XXXX-XXXX-XXXX", false)
+	m.code.CharLimit = 64
+	m.code.SetValue(o.Code)
+	m.server = input(`SERVER\INSTANCE or host name`, false)
+	m.database = input("database name", false)
+	m.adminUser = input("sa", false)
+	m.adminPass = input("", true)
+	m.yes = input("", false)
+	m.dbaLogin = input("askchief", false)
+	m.dbaPass = input("", true)
+	m.signinOpts = []string{optCreate}
+	if o.Windows {
+		m.signinOpts = append(m.signinOpts, optWindows)
+	}
+	m.signinOpts = append(m.signinOpts, optDBA)
+	if o.Enrolled {
+		m.scr = scrHome
+		m.laterRun = true
+	} else {
+		m.scr = scrCode
+		m.code.Focus()
+	}
+	return m
+}
+
+func input(placeholder string, secret bool) textinput.Model {
+	t := textinput.New()
+	t.Placeholder = placeholder
+	t.Prompt = ""
+	t.Width = 44
+	// A steady cursor: no blinking timer (calmer in a console, and in
+	// screenshots).
+	t.Cursor.SetMode(cursor.CursorStatic)
+	if secret {
+		t.EchoMode = textinput.EchoPassword
+		t.EchoCharacter = '•'
+	}
+	return t
+}
+
+// Init starts the cursor blinking, and enrolls a code given on the command
+// line.
+func (m *Model) Init() tea.Cmd {
+	if m.scr == scrCode && strings.TrimSpace(m.code.Value()) != "" {
+		return tea.Batch(textinput.Blink, m.enroll())
+	}
+	return textinput.Blink
+}
+
+// Async results.
+type (
+	enrolledMsg struct {
+		e   *relay.Enrollment
+		err error
+	}
+	reachMsg   struct{ err error }
+	inspectMsg struct {
+		in  *configure.Inspection
+		err error
+	}
+	applyMsg struct {
+		res *configure.Result
+		err error
+	}
+	installMsg struct{ err error }
+	loginMsg   struct {
+		res *configure.Result
+		err error
+	}
+)
+
+// deferLogin: Windows sign-in on a first setup. Its login is the service's
+// account, which exists only once the service is installed: the setup saves
+// the connection first and makes the SQL Server's changes right after the
+// install.
+func (m *Model) deferLogin() bool {
+	return m.draft.Auth == "windows" && m.draft.Mode == "create" && m.service != "" && !m.serviceInstalled
+}
+
+// RunHere reports that the person chose to run the bridge in this window:
+// the caller starts it in the foreground once the app ends.
+func (m *Model) RunHere() bool { return m.runHere }
+
+// Installed reports that the bridge was installed as a service.
+func (m *Model) Installed() bool { return m.installed }
+
+func (m *Model) enroll() tea.Cmd {
+	m.busy, m.err = "Checking the code with Ask Chief…", ""
+	code := m.code.Value()
+	return func() tea.Msg {
+		e, err := m.be.Enroll(m.ctx, code)
+		return enrolledMsg{e, err}
+	}
+}
+
+// Update handles a key or an async result.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+	case enrolledMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			return m, nil
+		}
+		m.enrolled = true
+		m.bridgeName, m.orgName = msg.e.Name, msg.e.OrgName
+		m.code.Blur()
+		return m, nil
+	case reachMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			return m, nil
+		}
+		m.toSignin()
+		return m, nil
+	case inspectMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			if strings.Contains(m.err, "certificate") && !m.draft.TrustServerCertificate {
+				m.err += " — the server's certificate isn't trusted: go back (Esc) and tick \"Trust the server's certificate\"."
+			}
+			return m, nil
+		}
+		m.insp = msg.in
+		m.rows = append([]configure.Row(nil), msg.in.Rows...)
+		m.modCursor, m.showOther = 0, false
+		if m.changing {
+			m.scr = scrModules
+		} else {
+			m.scr = scrDetected
+		}
+		return m, nil
+	case installMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.err = "Not installed: " + strings.TrimSuffix(msg.err.Error(), ".") + "."
+			if m.deferLogin() {
+				m.err += " Nothing was changed on the SQL Server. Try again, or install later with askchief-bridge install, then run askchief-bridge configure."
+			} else {
+				m.err += " You can run it in this window for now."
+				m.runOpt = runHere
+			}
+			return m, nil
+		}
+		m.installed = true
+		if m.deferLogin() {
+			// The service's account exists now: its login and permissions.
+			d := m.draft
+			d.Stage = "database"
+			choices := m.choices()
+			m.busy = "Setting up the Windows sign-in on " + d.Server + "…"
+			return m, func() tea.Msg {
+				res, err := m.be.Apply(m.ctx, d, choices)
+				return loginMsg{res, err}
+			}
+		}
+		m.scr = scrDone
+		return m, nil
+	case loginMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.loginErr = msg.err.Error()
+		} else {
+			m.loginRes = msg.res
+		}
+		m.scr = scrDone
+		return m, nil
+	case applyMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			return m, nil
+		}
+		m.result = msg.res
+		m.scr = scrApplied
+		return m, nil
+	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		if m.busy != "" {
+			return m, nil
+		}
+		return m.key(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s := k.String()
+	switch m.scr {
+	case scrCode:
+		if m.enrolled {
+			if s == "enter" {
+				m.scr = scrType
+			}
+			return m, nil
+		}
+		if s == "enter" {
+			return m, m.enroll()
+		}
+		var cmd tea.Cmd
+		m.code, cmd = m.code.Update(k)
+		m.err = ""
+		return m, cmd
+	case scrHome:
+		return m.homeKey(s)
+	case scrType:
+		switch s {
+		case "enter":
+			m.scr, m.err = scrServer, ""
+			m.serverFocus = 0
+			m.server.Focus()
+			m.database.Blur()
+		case "esc":
+			if m.laterRun {
+				m.scr = scrHome
+			}
+		case "q":
+			return m, tea.Quit
+		}
+		return m, nil
+	case scrServer:
+		return m.serverKey(k)
+	case scrSignin:
+		return m.signinKey(k)
+	case scrDetected:
+		switch s {
+		case "enter":
+			m.scr = scrModules
+		case "esc":
+			m.scr = scrSignin
+		}
+		return m, nil
+	case scrModules:
+		return m.modulesKey(s)
+	case scrTables:
+		return m.tablesKey(s)
+	case scrColumns:
+		return m.columnsKey(s)
+	case scrReview:
+		return m.reviewKey(k)
+	case scrDBA:
+		return m.dbaKey(k)
+	case scrApplied:
+		if s == "enter" {
+			if m.service != "" && (!m.laterRun || m.deferLogin()) {
+				m.scr, m.runOpt, m.err = scrRun, runInstall, ""
+			} else {
+				m.scr = scrDone
+			}
+		}
+		return m, nil
+	case scrRun:
+		switch s {
+		case "up", "k":
+			m.runOpt = runInstall
+		case "down", "j":
+			m.runOpt = runHere
+		case "enter":
+			m.err = ""
+			if m.runOpt == runHere && m.deferLogin() {
+				m.err = "With Windows sign-in the bridge runs as its service: install it (or go back to the sign-in and choose another)."
+				return m, nil
+			}
+			if m.runOpt == runHere {
+				m.runHere = true
+				m.scr = scrDone
+				return m, nil
+			}
+			// The install gets the terminal (sudo asks for a password here;
+			// Windows shows its own permission prompt).
+			return m, tea.Exec(execFunc(m.be.Install), func(err error) tea.Msg { return installMsg{err} })
+		}
+		return m, nil
+	case scrDone:
+		if s == "enter" || s == "q" || s == "esc" {
+			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
+	conns := m.be.Connections()
+	n := len(conns) + 1 // + "Add a connection"
+	switch s {
+	case "up", "k":
+		if m.homeCursor > 0 {
+			m.homeCursor--
+		}
+	case "down", "j":
+		if m.homeCursor < n-1 {
+			m.homeCursor++
+		}
+	case "enter":
+		m.err = ""
+		if m.homeCursor < len(conns) {
+			c := conns[m.homeCursor]
+			m.changing = true
+			m.server.SetValue(c.Server)
+			m.database.SetValue(c.Database)
+			m.trustCert = c.TrustServerCertificate
+			m.draft = configure.Draft{Name: c.Name, Server: c.Server, Port: c.Port, Database: c.Database,
+				Encrypt: c.Encrypt, TrustServerCertificate: c.TrustServerCertificate, Auth: c.Auth, Login: c.Login}
+			m.signinOpt = 0
+			if c.Auth == "windows" {
+				m.signinOpt = m.optIndex(optWindows)
+			}
+			m.toSigninKeep()
+			return m, nil
+		}
+		m.changing = false
+		m.server.SetValue("")
+		m.database.SetValue("")
+		m.scr = scrType
+	case "q", "esc":
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m *Model) optIndex(opt string) int {
+	for i, o := range m.signinOpts {
+		if o == opt {
+			return i
+		}
+	}
+	return 0
+}
+
+func (m *Model) serverKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "esc":
+		m.scr = scrType
+		return m, nil
+	case "tab", "down":
+		m.serverFocus = (m.serverFocus + 1) % 3
+		m.focusServer()
+		return m, nil
+	case "shift+tab", "up":
+		m.serverFocus = (m.serverFocus + 2) % 3
+		m.focusServer()
+		return m, nil
+	case " ":
+		if m.serverFocus == 2 {
+			m.trustCert = !m.trustCert
+			return m, nil
+		}
+	case "enter":
+		if m.serverFocus == 0 {
+			m.serverFocus = 1
+			m.focusServer()
+			return m, nil
+		}
+		srv, dbn := strings.TrimSpace(m.server.Value()), strings.TrimSpace(m.database.Value())
+		if srv == "" || dbn == "" {
+			m.err = "Enter the server and the database."
+			return m, nil
+		}
+		m.busy, m.err = "Checking that "+srv+" answers…", ""
+		return m, func() tea.Msg { return reachMsg{m.be.Reachable(m.ctx, srv, 0)} }
+	}
+	var cmd tea.Cmd
+	switch m.serverFocus {
+	case 0:
+		m.server, cmd = m.server.Update(k)
+	case 1:
+		m.database, cmd = m.database.Update(k)
+	}
+	m.err = ""
+	return m, cmd
+}
+
+func (m *Model) focusServer() {
+	m.server.Blur()
+	m.database.Blur()
+	switch m.serverFocus {
+	case 0:
+		m.server.Focus()
+	case 1:
+		m.database.Focus()
+	}
+}
+
+// toSignin moves from the server screen to sign-in, starting a new draft.
+func (m *Model) toSignin() {
+	dbn := strings.TrimSpace(m.database.Value())
+	m.draft = configure.Draft{Name: connectionName(dbn), Server: strings.TrimSpace(m.server.Value()), Database: dbn,
+		TrustServerCertificate: m.trustCert}
+	m.toSigninKeep()
+}
+
+func (m *Model) toSigninKeep() {
+	m.scr, m.err = scrSignin, ""
+	m.signinFocus = 0
+	m.adminUser.Blur()
+	m.adminPass.Blur()
+	m.adminPass.SetValue("")
+}
+
+// connectionName makes a connection name (letters, digits, - and _) from
+// the database's name.
+func connectionName(database string) string {
+	var b strings.Builder
+	for _, r := range database {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+	if b.Len() == 0 {
+		return "database"
+	}
+	return b.String()
+}
+
+func (m *Model) signinKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	opt := m.signinOpts[m.signinOpt]
+	fields := 0
+	if opt != optWindows {
+		fields = 2
+	}
+	switch k.String() {
+	case "esc":
+		if m.changing {
+			m.scr = scrHome
+		} else {
+			m.scr = scrServer
+		}
+		return m, nil
+	case "up", "shift+tab":
+		if m.signinFocus == 0 {
+			if m.signinOpt > 0 {
+				m.signinOpt--
+			}
+		} else {
+			m.signinFocus--
+		}
+		m.focusSignin()
+		return m, nil
+	case "down", "tab":
+		if m.signinFocus == 0 && k.String() == "down" && m.signinOpt < len(m.signinOpts)-1 {
+			m.signinOpt++
+		} else if m.signinFocus < fields {
+			m.signinFocus++
+		}
+		m.focusSignin()
+		return m, nil
+	case "enter":
+		if m.signinFocus < fields {
+			m.signinFocus++
+			m.focusSignin()
+			return m, nil
+		}
+		return m, m.inspect()
+	}
+	if m.signinFocus == 1 {
+		var cmd tea.Cmd
+		m.adminUser, cmd = m.adminUser.Update(k)
+		return m, cmd
+	}
+	if m.signinFocus == 2 {
+		var cmd tea.Cmd
+		m.adminPass, cmd = m.adminPass.Update(k)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m *Model) focusSignin() {
+	m.adminUser.Blur()
+	m.adminPass.Blur()
+	switch m.signinFocus {
+	case 1:
+		m.adminUser.Focus()
+	case 2:
+		m.adminPass.Focus()
+	}
+}
+
+func (m *Model) inspect() tea.Cmd {
+	d := m.draft
+	d.AdminUser, d.AdminPassword, d.LoginPassword = "", "", ""
+	switch m.signinOpts[m.signinOpt] {
+	case optCreate:
+		d.Mode, d.Auth = "create", "sql"
+		if !m.changing || d.Login == "" {
+			d.Login = "askchief"
+		}
+		d.AdminUser, d.AdminPassword = strings.TrimSpace(m.adminUser.Value()), m.adminPass.Value()
+	case optWindows:
+		d.Mode, d.Auth = "create", "windows"
+		if !m.changing {
+			d.Login = ""
+		}
+	case optDBA:
+		d.Mode, d.Auth = "dba", "sql"
+		if d.Login == "" {
+			d.Login = "askchief"
+		}
+		d.AdminUser, d.AdminPassword = strings.TrimSpace(m.adminUser.Value()), m.adminPass.Value()
+	}
+	m.draft = d
+	m.busy, m.err = "Connecting to "+d.Server+" and reading what's in "+d.Database+"…", ""
+	return func() tea.Msg {
+		in, err := m.be.Inspect(m.ctx, d)
+		return inspectMsg{in, err}
+	}
+}
+
+// modules lists the module ids in screen order, "other" last.
+func (m *Model) modules() []configure.Module {
+	var out []configure.Module
+	for _, mod := range m.insp.Modules {
+		if mod.ID == otherModule {
+			continue
+		}
+		if len(m.rowsIn(mod.ID)) > 0 {
+			out = append(out, mod)
+		}
+	}
+	return append(out, configure.Module{ID: otherModule, Name: "Everything else"})
+}
+
+// rowsIn are the rows of a module (technical tables left out of "other").
+func (m *Model) rowsIn(module string) []int {
+	var out []int
+	for i, r := range m.rows {
+		if r.Module != module {
+			continue
+		}
+		if module == otherModule && r.Technical {
+			continue
+		}
+		out = append(out, i)
+	}
+	return out
+}
+
+func (m *Model) modulesKey(s string) (tea.Model, tea.Cmd) {
+	mods := m.modules()
+	switch s {
+	case "up", "k":
+		if m.modCursor > 0 {
+			m.modCursor--
+		}
+	case "down", "j":
+		if m.modCursor < len(mods)-1 {
+			m.modCursor++
+		}
+	case " ":
+		m.toggleModule(mods[m.modCursor].ID)
+	case "enter":
+		m.curModule, m.tabCursor = mods[m.modCursor].ID, 0
+		m.scr = scrTables
+	case "c":
+		return m, m.review()
+	case "esc":
+		if m.changing {
+			m.scr = scrSignin
+		} else {
+			m.scr = scrDetected
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) toggleModule(module string) {
+	idx := m.rowsIn(module)
+	on := false
+	for _, i := range idx {
+		if m.rows[i].Read {
+			on = true
+			break
+		}
+	}
+	for _, i := range idx {
+		r := &m.rows[i]
+		r.Read = !on
+		if !r.Read {
+			r.Write = false
+			continue
+		}
+		resetColumns(r)
+	}
+}
+
+// resetColumns ticks a table's columns as the catalog proposes: all but the
+// excluded ones.
+func resetColumns(r *configure.Row) {
+	partial := false
+	for j := range r.Columns {
+		c := &r.Columns[j]
+		c.Ticked = c.Excluded == ""
+		if !c.Ticked {
+			partial = true
+		}
+	}
+	r.Partial = partial
+}
+
+func (m *Model) tablesKey(s string) (tea.Model, tea.Cmd) {
+	idx := m.rowsIn(m.curModule)
+	if len(idx) == 0 {
+		if s == "esc" {
+			m.scr = scrModules
+		}
+		return m, nil
+	}
+	switch s {
+	case "up", "k":
+		if m.tabCursor > 0 {
+			m.tabCursor--
+		}
+	case "down", "j":
+		if m.tabCursor < len(idx)-1 {
+			m.tabCursor++
+		}
+	case "pgdown":
+		m.tabCursor = min(m.tabCursor+10, len(idx)-1)
+	case "pgup":
+		m.tabCursor = max(m.tabCursor-10, 0)
+	case " ":
+		r := &m.rows[idx[m.tabCursor]]
+		r.Read = !r.Read
+		if r.Read {
+			resetColumns(r)
+		} else {
+			r.Write = false
+		}
+	case "w":
+		r := &m.rows[idx[m.tabCursor]]
+		if r.Kind == "table" {
+			r.Write = !r.Write
+			if r.Write {
+				r.Read = true
+			}
+		}
+	case "enter":
+		r := m.rows[idx[m.tabCursor]]
+		if r.Kind == "table" && len(r.Columns) > 0 {
+			m.curRow, m.colCursor = idx[m.tabCursor], 0
+			m.scr = scrColumns
+		}
+	case "esc":
+		m.scr = scrModules
+	}
+	return m, nil
+}
+
+func (m *Model) columnsKey(s string) (tea.Model, tea.Cmd) {
+	r := &m.rows[m.curRow]
+	switch s {
+	case "up", "k":
+		if m.colCursor > 0 {
+			m.colCursor--
+		}
+	case "down", "j":
+		if m.colCursor < len(r.Columns)-1 {
+			m.colCursor++
+		}
+	case " ":
+		c := &r.Columns[m.colCursor]
+		c.Ticked = !c.Ticked
+		ticked, all := 0, len(r.Columns)
+		for _, c := range r.Columns {
+			if c.Ticked {
+				ticked++
+			}
+		}
+		r.Partial = ticked < all
+		r.Read = ticked > 0
+	case "esc", "enter":
+		m.scr = scrTables
+	}
+	return m, nil
+}
+
+// choices are the ticked rows as the session takes them.
+func (m *Model) choices() []configure.Choice {
+	var out []configure.Choice
+	for _, r := range m.rows {
+		if !r.Read {
+			continue
+		}
+		c := configure.Choice{Key: r.Key, Write: r.Write}
+		if r.Partial {
+			for _, col := range r.Columns {
+				if col.Ticked {
+					c.Columns = append(c.Columns, col.Name)
+				}
+			}
+			if len(c.Columns) == 0 {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func (m *Model) review() tea.Cmd {
+	ch, err := m.be.Changes(m.draft, m.choices())
+	if err != nil {
+		m.err = err.Error()
+		return nil
+	}
+	m.changes, m.showSQL, m.sqlScroll, m.savedPath, m.err = ch, false, 0, "", ""
+	m.yes.SetValue("")
+	m.yes.Focus()
+	m.scr = scrReview
+	return textinput.Blink
+}
+
+func (m *Model) reviewKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s := k.String()
+	dba := m.draft.Mode == "dba"
+	switch s {
+	case "esc":
+		m.scr = scrModules
+		return m, nil
+	case "v", "s":
+		// The SQL keys, while nothing is typed in the confirmation (so
+		// typing "yes" still works).
+		if dba || m.yes.Value() == "" {
+			if s == "v" {
+				m.showSQL = !m.showSQL
+			} else {
+				m.saveSQL()
+			}
+			return m, nil
+		}
+	case "pgdown":
+		m.sqlScroll += 10
+		return m, nil
+	case "pgup":
+		m.sqlScroll = max(0, m.sqlScroll-10)
+		return m, nil
+	case "enter":
+		if dba {
+			sql, err := m.be.DBAScript(m.draft, m.choices())
+			if err != nil {
+				m.err = err.Error()
+				return m, nil
+			}
+			p, err := m.be.SaveScript("askchief-setup-"+m.draft.Name+".sql", sql)
+			if err != nil {
+				m.err = err.Error()
+				return m, nil
+			}
+			m.scriptPath = p
+			m.dbaLogin.SetValue(m.draft.Login)
+			m.dbaPass.SetValue("")
+			m.dbaFocus = 2
+			m.dbaLogin.Blur()
+			m.dbaPass.Focus()
+			m.scr = scrDBA
+			return m, nil
+		}
+		if m.changes.None() {
+			m.err = "Nothing to change."
+			return m, nil
+		}
+		if strings.ToLower(strings.TrimSpace(m.yes.Value())) != "yes" {
+			m.err = "Type yes to apply these changes, or press Esc to go back."
+			return m, nil
+		}
+		m.verifyOnly = false
+		return m, m.apply(m.draft)
+	}
+	if dba {
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.yes, cmd = m.yes.Update(k)
+	m.err = ""
+	return m, cmd
+}
+
+func (m *Model) saveSQL() {
+	if m.changes == nil {
+		return
+	}
+	sql := strings.Join(m.changes.Statements, "\n") + "\n"
+	p, err := m.be.SaveScript("askchief-changes-"+m.draft.Name+".sql", sql)
+	if err != nil {
+		m.err = err.Error()
+		return
+	}
+	m.savedPath = p
+}
+
+func (m *Model) apply(d configure.Draft) tea.Cmd {
+	choices := m.choices()
+	m.busy, m.err = "Applying the changes to "+d.Server+"…", ""
+	if m.verifyOnly {
+		m.busy = "Checking the login " + d.Login + "…"
+	}
+	return func() tea.Msg {
+		if d.Mode == "existing" {
+			// The DBA's login: what it can read is read first (the check
+			// needs the inspection), then saved and compared with the choice.
+			if _, err := m.be.Inspect(m.ctx, d); err != nil {
+				return applyMsg{nil, err}
+			}
+		}
+		if m.deferLogin() {
+			d.Stage = "config"
+		}
+		res, err := m.be.Apply(m.ctx, d, choices)
+		return applyMsg{res, err}
+	}
+}
+
+func (m *Model) dbaKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k.String() {
+	case "esc":
+		m.scr = scrReview
+		return m, nil
+	case "q":
+		if m.dbaFocus == 0 {
+			return m, tea.Quit
+		}
+	case "tab", "down", "shift+tab", "up":
+		m.dbaFocus = 3 - m.dbaFocus // 1 <-> 2
+		if m.dbaFocus == 1 {
+			m.dbaLogin.Focus()
+			m.dbaPass.Blur()
+		} else {
+			m.dbaPass.Focus()
+			m.dbaLogin.Blur()
+		}
+		return m, nil
+	case "enter":
+		d := m.draft
+		d.Mode, d.Auth = "existing", "sql"
+		d.Login = strings.TrimSpace(m.dbaLogin.Value())
+		d.LoginPassword = m.dbaPass.Value()
+		d.AdminUser, d.AdminPassword = "", ""
+		m.verifyOnly = true
+		m.draft = d
+		return m, m.apply(d)
+	}
+	var cmd tea.Cmd
+	if m.dbaFocus == 1 {
+		m.dbaLogin, cmd = m.dbaLogin.Update(k)
+	} else {
+		m.dbaPass, cmd = m.dbaPass.Update(k)
+	}
+	return m, cmd
+}
+
+// moduleState is a module's checkbox: " ", "x" or "~" (partly), with the
+// note shown beside it.
+func (m *Model) moduleState(module string) (string, int, string) {
+	idx := m.rowsIn(module)
+	read, partial := 0, false
+	reasons := map[string]bool{}
+	var sensitive string
+	for _, i := range idx {
+		r := m.rows[i]
+		if r.Read {
+			read++
+			if r.Partial {
+				partial = true
+				for _, c := range r.Columns {
+					if !c.Ticked && c.Excluded != "" && c.Excluded != "not needed by Ask Chief" {
+						reasons[c.Excluded] = true
+					}
+				}
+			}
+		} else if r.Sensitive != "" && sensitive == "" {
+			sensitive = r.Sensitive
+		}
+	}
+	box := " "
+	switch {
+	case read == 0:
+	case read < len(idx) || partial:
+		box = "~"
+	default:
+		box = "x"
+	}
+	note := ""
+	switch {
+	case read == 0 && sensitive != "":
+		note = "⚠ " + sensitive
+	case partial && len(reasons) > 0:
+		var rs []string
+		for r := range reasons {
+			rs = append(rs, r)
+		}
+		sort.Strings(rs)
+		note = "partial: no " + strings.Join(rs, ", ")
+	case partial:
+		note = "partial: only the columns Ask Chief needs"
+	}
+	return box, len(idx), note
+}
+
+func (m *Model) totals() (tables, writable int) {
+	for _, r := range m.rows {
+		if r.Read {
+			tables++
+			if r.Write {
+				writable++
+			}
+		}
+	}
+	return
+}

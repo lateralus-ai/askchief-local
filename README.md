@@ -10,7 +10,7 @@ answers read-only queries on **only the tables you granted** to its database
 login. This repository is the complete source code of what you install, so
 your IT team can read exactly what it does.
 
-> Status: early development (pilot). The configuration screen is here; the
+> Status: early development (pilot). The setup app is here; the
 > installers are not yet.
 
 ## What it does
@@ -53,39 +53,52 @@ heartbeat above. **The database password never leaves your server.**
 - At most 5,000 rows and about 8 MB; larger results are cut and marked.
 - Exclusive locking hints are refused.
 
-## Choosing what Ask Chief may read
+## Setting it up
 
-Run the configuration screen on the server, as someone allowed to manage
-logins on the database server:
+In Ask Chief, **Connectors → Organization → Bridges → New bridge** gives the
+bridge a name and shows a **setup code** once (valid for 7 days). Then, on the
+server, as someone allowed to manage logins on the database server:
 
 ```sh
 askchief-bridge configure
 ```
 
-It opens a page in the server's browser (only reachable from that machine,
-behind a one-time link; `-no-browser` prints the address, `-port` fixes the
-port). For each connection:
+It is an app in the terminal (PowerShell, Windows Terminal, an SSH session or
+a Linux console; nothing is served on the network). On a server with no bridge
+yet it first asks for the setup code, then shows the bridge's name and
+organization. Then, for each connection:
 
-1. **Where:** server, database, encryption.
-2. **Which login:** let the screen **create a dedicated login** (`askchief`
-   by default, with a random password you never see) using an administrator
-   login that is used once and never saved, or use **a login your DBA made**.
-3. **What:** the screen lists the database's tables and functions. If it
-   recognises the product (an ERP, for example) it ticks the tables Ask Chief
-   uses, shows sensitive ones unticked with the reason, and proposes column
-   by column for tables that mix needed and personal data. Change anything.
-   The exact `GRANT` / `REVOKE` statements are shown before they run.
-4. **Apply:** the login gets exactly what you ticked and nothing else:
-   `SELECT` per table or column, `INSERT` and `UPDATE` only where you tick
-   Write (never `DELETE`), `EXECUTE` only on ticked functions, no roles, no
-   views, no database-wide permissions. The screen then signs in as the login
-   and checks it can read exactly that.
+1. **Database server:** server (`SERVER\INSTANCE` for a named instance) and
+   database.
+2. **How the bridge reads it.** Setting this up **changes your SQL Server**,
+   and nothing is changed before you confirm. Either let the setup **create a
+   dedicated login** (`askchief`, with a random password you never see) using
+   an administrator login that is used once and never saved; or, on Windows,
+   use **Windows sign-in** for the bridge's service account
+   (`NT SERVICE\askchief-bridge`); or **change nothing** and get the SQL for
+   your DBA to review and run (you then enter the login they created and the
+   setup checks it).
+3. **What's in it:** if the database is a product Ask Chief knows (an ERP,
+   for example), it says so and proposes what Ask Chief needs.
+4. **What Ask Chief may read:** by module, with the proposal ticked and
+   sensitive parts unticked with the reason; open a module for its tables
+   (Read, and an optional Write) and a table for its columns.
+5. **Review:** every change to the SQL Server is listed (the login, its user,
+   the grants), with the exact SQL one key away; you type `yes` to apply.
+   The login then gets exactly what you ticked and nothing else: `SELECT` per
+   table or column, `INSERT` and `UPDATE` only where you tick Write (never
+   `DELETE`), `EXECUTE` only on ticked functions, no roles, no views, no
+   database-wide permissions. The setup signs in as the login and checks it
+   can read exactly that.
 
-Run it again any time to change the selection. Objects a newer catalog
-proposes appear marked **new**, never ticked for you. For scripted installs,
-`askchief-bridge configure -selection file.json` applies the same choices
-unattended (administrator passwords come only from environment variables).
-How products are recognised: [docs/catalog.md](docs/catalog.md).
+Run it again any time: it opens on your connections, and changing one shows
+only the differences before you confirm. Objects a newer catalog proposes
+appear marked **new**, never ticked for you. `askchief-bridge uninstall
+--database` drops the login (and its user) the setup created, after showing
+exactly that and asking for `yes`. For scripted installs,
+`askchief-bridge configure -selection file.json -code CODE` applies the same
+choices unattended (administrator passwords come only from environment
+variables). How products are recognised: [docs/catalog.md](docs/catalog.md).
 
 While running, the bridge re-checks its login's actual permissions every day
 and reports any difference (a role added, an extra grant) to Ask Chief. For a
@@ -105,7 +118,8 @@ running it.
    what you chose in your own profile (Windows: `%LOCALAPPDATA%\AskChief\Bridge`,
    the database password encrypted with DPAPI for you; Linux:
    `~/.config/askchief-bridge`, readable by you only).
-2. **Install it as a service** when the setup offers it. Only this step needs
+2. **Install it as a service** on the setup's last screen, *Run the bridge*
+   (or **just run it in this window** for now). Only this step needs
    an administrator: on Windows a UAC prompt, on Linux `sudo` in the same
    terminal. It copies the program to its place, moves your configuration to
    the service's protected folder (deleting your copy), registers and starts
@@ -121,8 +135,11 @@ running it.
 | Logs | `bridge.log` beside the configuration, and the Event Log (source `askchief-bridge`) | `journalctl -u askchief-bridge` |
 
 With **Windows authentication** the setup grants the tables to the login
-`NT SERVICE\askchief-bridge` (the service's own account; create the service
-first, or install and then add the connection). The SQL Server must accept TCP
+`NT SERVICE\askchief-bridge`, the service's own account, which exists only
+once the service is installed: on a first setup, the setup saves the
+connection, changes nothing on the SQL Server, and creates that login and its
+grants right after installing (as you: your Windows account must be a SQL
+Server administrator). A declined install changes nothing. The SQL Server must accept TCP
 connections; a named instance is written `SERVER\INSTANCE`.
 
 Other commands:
@@ -142,13 +159,12 @@ Other commands:
 ### With Docker
 
 The same program in the release image, its configuration in a volume. The
-setup (it asks for the setup code; the screen is published on this server's
-`127.0.0.1` only), then the bridge:
+setup, in the terminal (it asks for the setup code), then the bridge:
 
 ```sh
-docker run --rm -it -v askchief-bridge:/config -p 127.0.0.1:8765:8765 \
+docker run --rm -it -v askchief-bridge:/config \
   ghcr.io/lateralus-ai/askchief-local:<version> \
-  configure -config /config/config.json -in-container -listen 0.0.0.0 -port 8765
+  configure -config /config/config.json
 docker run -d --name askchief-bridge --restart always -v askchief-bridge:/config \
   ghcr.io/lateralus-ai/askchief-local:<version>
 ```
