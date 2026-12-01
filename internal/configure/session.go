@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -526,4 +527,60 @@ func (s *Session) UseCatalog(c *catalog.Catalog, source string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cat, s.catalogSource = c, source
+}
+
+// DatabaseChoice is a database offered on the screen's pick-list.
+type DatabaseChoice struct {
+	Name   string
+	System bool
+	// Product names the product its tables look like ("Benefit ERP"), or "".
+	Product string
+}
+
+// Databases lists the server's databases for the pick-list, signing in as
+// the draft would to list (an administrator, the DBA path's reading login,
+// or, with Windows authentication and no login, the account running the
+// screen), and recognises products from the catalog. User databases come
+// first, system ones last. The draft's database may be empty.
+func (s *Session) Databases(ctx context.Context, d Draft) ([]DatabaseChoice, error) {
+	if d.Auth == "" {
+		d.Auth = "sql"
+	}
+	if d.Mode == "" {
+		d.Mode = "create"
+	}
+	if strings.TrimSpace(d.Server) == "" {
+		return nil, errors.New("a server is needed")
+	}
+	c := d.connection()
+	c.Database = "master"
+	user, pass := d.Login, d.LoginPassword
+	if d.lists() {
+		user, pass = d.AdminUser, d.AdminPassword
+	}
+	if d.Auth == "sql" && user == "" {
+		return nil, errors.New("a login is needed to list the databases")
+	}
+	a, err := db.OpenAdmin(ctx, c, user, pass)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to %s: %w", d.Server, err)
+	}
+	defer a.Close()
+	dbs, err := a.Databases(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing the databases on %s: %w", d.Server, err)
+	}
+	cat, _, cerr := s.Catalog(ctx) // without a catalog, nothing is recognised
+	var out []DatabaseChoice
+	for _, x := range dbs {
+		ch := DatabaseChoice{Name: x.Name, System: x.System}
+		if cerr == nil && cat != nil && len(x.Tables) > 0 {
+			if m := cat.Detect(x.Tables); m != nil {
+				ch.Product = m.Product.Name
+			}
+		}
+		out = append(out, ch)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return !out[i].System && out[j].System })
+	return out, nil
 }

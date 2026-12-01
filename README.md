@@ -69,10 +69,10 @@ yet it first asks for the setup code, then shows the bridge's name and
 organization. Then, for each database:
 
 1. **Database server:** a SQL Server found on this machine is suggested
-   (←/→ to switch, or type another; `SERVER\INSTANCE` for a named instance),
-   then the database. For a server on this machine, "Trust the server's
-   certificate" is ticked (SQL Server's own self-signed certificate is normal
-   there; the connection is still encrypted).
+   (with several, ←/→ switches between them; or type another;
+   `SERVER\INSTANCE` for a named instance). For a server on this machine,
+   "Trust the server's certificate" is ticked (SQL Server's own self-signed
+   certificate is normal there; the connection is still encrypted).
 2. **How the bridge reads it.** Setting this up **changes your SQL Server**,
    and nothing is changed before you confirm. Either let the setup **create a
    dedicated login** (`askchief`, with a random password you never see) using
@@ -81,8 +81,12 @@ organization. Then, for each database:
    (`NT SERVICE\askchief-bridge`); or **change nothing** and get the SQL for
    your DBA to review and run (you then enter the login they created and the
    setup checks it).
-3. **What's in it:** if the database is a product Ask Chief knows (an ERP,
-   for example), it says so and proposes what Ask Chief needs.
+3. **Which database:** a list of the server's databases (yours first, the
+   system ones last), the one a known product (an ERP, for example) is
+   recognised in already selected; "Other…" to type a name. On Windows, when
+   your own Windows account can already list them, this comes before step 2.
+   **What's in it** then confirms what was recognised and that Ask Chief
+   proposes what it needs.
 4. **What Ask Chief may read:** by module, with the proposal ticked and
    sensitive parts unticked with the reason; open a module for its tables
    (Read, and an optional Write) and a table for its columns.

@@ -374,3 +374,62 @@ WHERE sp.name = @n`, sql.Named("n", login)).Scan(&user)
 	}
 	return done, nil
 }
+
+// Database is a database on the server, for the screen's pick-list.
+type Database struct {
+	Name string
+	// System: master, tempdb, model or msdb.
+	System bool
+	// Tables are the database's table names, read when the login can enter
+	// it (nil otherwise): enough to recognise a product.
+	Tables []string
+}
+
+// maxProbed caps how many databases have their tables read to recognise a
+// product.
+const maxProbed = 50
+
+// Databases lists the server's online databases, and reads the table names
+// of each user database the login can enter. A database it can't read is
+// listed without them.
+func (a *Admin) Databases(ctx context.Context) ([]Database, error) {
+	qctx, cancel := context.WithTimeout(ctx, QueryTimeout)
+	defer cancel()
+	rows, err := a.db.QueryContext(qctx,
+		`SELECT name, database_id, ISNULL(HAS_DBACCESS(name), 0) FROM sys.databases WHERE state = 0 ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var out []Database
+	var access []bool
+	for rows.Next() {
+		var d Database
+		var id, ok int
+		if err := rows.Scan(&d.Name, &id, &ok); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		d.System = id <= 4
+		out = append(out, d)
+		access = append(access, ok == 1)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	probed := 0
+	for i := range out {
+		if out[i].System || !access[i] || probed >= maxProbed {
+			continue
+		}
+		probed++
+		q := "SELECT name FROM " + quoteName(out[i].Name) + ".sys.tables"
+		if names, err := a.strings(ctx, q); err == nil {
+			out[i].Tables = names
+		}
+	}
+	return out, nil
+}
+
+// quoteName quotes an identifier as T-SQL's QUOTENAME does.
+func quoteName(s string) string { return "[" + strings.ReplaceAll(s, "]", "]]") + "]" }

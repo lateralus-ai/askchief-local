@@ -32,6 +32,10 @@ type Backend interface {
 	Connections() []configure.Summary
 	// Reachable checks that the database server answers on the network.
 	Reachable(ctx context.Context, server string, port int) error
+	// Databases lists the server's databases for the pick-list, signing in
+	// as the draft does to list (with Windows authentication and no login:
+	// the account running the screen). The draft's database may be empty.
+	Databases(ctx context.Context, d configure.Draft) ([]configure.DatabaseChoice, error)
 	Inspect(ctx context.Context, d configure.Draft) (*configure.Inspection, error)
 	Changes(d configure.Draft, choices []configure.Choice) (*configure.Changes, error)
 	Apply(ctx context.Context, d configure.Draft, choices []configure.Choice) (*configure.Result, error)
@@ -209,6 +213,10 @@ func (l *Live) Reachable(ctx context.Context, server string, port int) error {
 		return fmt.Errorf("no answer from %s on port %d: %w", host, port, err)
 	}
 	return c.Close()
+}
+
+func (l *Live) Databases(ctx context.Context, d configure.Draft) ([]configure.DatabaseChoice, error) {
+	return l.Session.Databases(ctx, d)
 }
 
 func (l *Live) Inspect(ctx context.Context, d configure.Draft) (*configure.Inspection, error) {
