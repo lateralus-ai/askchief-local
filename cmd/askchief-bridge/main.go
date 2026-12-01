@@ -302,10 +302,12 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 			return
 		case <-tick.C:
 		}
+		failed := false
 		for i, m := range conns {
 			r := m.SelfCheck(ctx)
 			switch {
 			case r.Error != "":
+				failed = true
 				log.Warn("self-check failed", "connection", m.Name(), "err", r.Error)
 			case !r.OK:
 				log.Warn("the login's permissions differ from its selection", "connection", m.Name(),
@@ -328,7 +330,13 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 				}
 			}
 		}
-		tick.Reset(24 * time.Hour)
+		// Daily; a minute after a check that could not run (the database
+		// still starting after a reboot, say).
+		if failed {
+			tick.Reset(time.Minute)
+		} else {
+			tick.Reset(24 * time.Hour)
+		}
 	}
 }
 
