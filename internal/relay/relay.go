@@ -161,35 +161,50 @@ func (c *Client) once(ctx context.Context) error {
 	return c.serve(ctx, token)
 }
 
+// Enrollment is what the relay answers a setup code with: the bridge's id
+// and permanent token, and the bridge's name and organization as Ask Chief
+// shows them.
+type Enrollment struct {
+	BridgeID string `json:"bridge_id"`
+	Token    string `json:"token"`
+	Name     string `json:"name"`
+	OrgName  string `json:"org_name"`
+}
+
 func (c *Client) enroll(ctx context.Context, enrollment string) (string, string, error) {
+	e, err := c.enrollFull(ctx, enrollment)
+	if err != nil {
+		return "", "", err
+	}
+	return e.BridgeID, e.Token, nil
+}
+
+func (c *Client) enrollFull(ctx context.Context, enrollment string) (*Enrollment, error) {
 	body, _ := json.Marshal(map[string]string{"enrollment_token": enrollment})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.RelayURL, "/")+"/bridges/enroll", bytes.NewReader(body))
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Bridge-Version", c.Version)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("enrolling: %w", err)
+		return nil, fmt.Errorf("enrolling: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden ||
 		resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound {
-		return "", "", fmt.Errorf("%w: enrollment refused (%d); download the bridge again from the Connectors page", ErrRejected, resp.StatusCode)
+		return nil, fmt.Errorf("%w: the setup code was refused (%d): it may be mistyped, already used or expired; generate a new one on Ask Chief's Connectors page", ErrRejected, resp.StatusCode)
 	}
 	if resp.StatusCode/100 != 2 {
-		return "", "", fmt.Errorf("enrolling: relay answered %d", resp.StatusCode)
+		return nil, fmt.Errorf("enrolling: relay answered %d", resp.StatusCode)
 	}
-	var out struct {
-		BridgeID string `json:"bridge_id"`
-		Token    string `json:"token"`
-	}
+	var out Enrollment
 	if err := json.Unmarshal(raw, &out); err != nil || out.Token == "" || out.BridgeID == "" {
-		return "", "", errors.New("enrolling: the relay's answer had no bridge token")
+		return nil, errors.New("enrolling: the relay's answer had no bridge token")
 	}
-	return out.BridgeID, out.Token, nil
+	return &out, nil
 }
 
 func wsURL(relay string) (string, error) {
@@ -374,8 +389,8 @@ func (c *Client) heartbeat(ctx context.Context, send func([]byte) error, cache *
 // configuration screen uses it so that, on a fresh install, it can fetch the
 // signed detection catalog (which needs the bridge token) before the service
 // has ever run.
-func Enroll(ctx context.Context, relayURL, version, enrollment string) (bridgeID, token string, err error) {
+func Enroll(ctx context.Context, relayURL, version, enrollment string) (*Enrollment, error) {
 	c := &Client{RelayURL: relayURL, Version: version, Server: mcp.NewServer(version, nil)}
 	c.defaults()
-	return c.enroll(ctx, enrollment)
+	return c.enrollFull(ctx, strings.TrimSpace(enrollment))
 }

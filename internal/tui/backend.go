@@ -1,0 +1,141 @@
+// Package tui is the bridge's setup and configuration app in the terminal:
+// the setup code, then each connection's database, how the bridge signs in,
+// what Ask Chief may read, a review of every change to the SQL Server, and
+// applying and checking it. It works in PowerShell, Windows Terminal, SSH
+// sessions and Linux consoles; the logic underneath is package configure's.
+package tui
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lateralus-ai/askchief-local/internal/config"
+	"github.com/lateralus-ai/askchief-local/internal/configure"
+	"github.com/lateralus-ai/askchief-local/internal/relay"
+)
+
+// Backend is what the screens do; tests give a fake.
+type Backend interface {
+	// Enroll exchanges a setup code for the bridge's credential and saves it.
+	Enroll(ctx context.Context, code string) (*relay.Enrollment, error)
+	Connections() []configure.Summary
+	// Reachable checks that the database server answers on the network.
+	Reachable(ctx context.Context, server string, port int) error
+	Inspect(ctx context.Context, d configure.Draft) (*configure.Inspection, error)
+	Changes(d configure.Draft, choices []configure.Choice) (*configure.Changes, error)
+	Apply(ctx context.Context, d configure.Draft, choices []configure.Choice) (*configure.Result, error)
+	// SaveScript writes SQL to a file next to the configuration and returns
+	// its path.
+	SaveScript(name, sql string) (string, error)
+	DBAScript(d configure.Draft, choices []configure.Choice) (string, error)
+	// Install installs the bridge as a service from this setup (the one step
+	// that asks for administrator rights: Windows' UAC, or sudo). The app
+	// hands it the terminal while it runs; its failure (a declined prompt
+	// among them) is shown, and the other choices stay open.
+	Install() error
+}
+
+// Live is the real backend: the configuration file, the relay and SQL Server.
+type Live struct {
+	Path    string
+	Cfg     *config.Config
+	Session *configure.Session
+	Version string
+	// Enrolled is called after a successful enrollment (the session's catalog
+	// is fetched with the new token).
+	Enrolled func()
+	// InstallService installs the bridge as a service from this setup's
+	// configuration (install.InstallElevated); nil: not offered here.
+	InstallService func() error
+}
+
+func (l *Live) Enroll(ctx context.Context, code string) (*relay.Enrollment, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, fmt.Errorf("enter the setup code")
+	}
+	e, err := relay.Enroll(ctx, l.Cfg.RelayURL, l.Version, code)
+	if err != nil {
+		return nil, err
+	}
+	l.Cfg.EnrollmentToken = ""
+	l.Cfg.BridgeID, l.Cfg.BridgeToken = e.BridgeID, e.Token
+	l.Cfg.BridgeName, l.Cfg.OrgName = e.Name, e.OrgName
+	if err := os.MkdirAll(filepath.Dir(l.Path), 0o700); err != nil {
+		return nil, err
+	}
+	if err := l.Cfg.Save(l.Path); err != nil {
+		return nil, fmt.Errorf("saving the bridge's credential: %w", err)
+	}
+	if l.Enrolled != nil {
+		l.Enrolled()
+	}
+	return e, nil
+}
+
+func (l *Live) Connections() []configure.Summary { return l.Session.Connections() }
+
+func (l *Live) Reachable(ctx context.Context, server string, port int) error {
+	host, instance, _ := strings.Cut(server, `\`)
+	if instance != "" && port == 0 {
+		// A named instance's port is found through SQL Server Browser
+		// (UDP 1434); signing in checks it.
+		return nil
+	}
+	if port == 0 {
+		port = 1433
+	}
+	d := net.Dialer{Timeout: 5 * time.Second}
+	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	if err != nil {
+		return fmt.Errorf("no answer from %s on port %d: %w", host, port, err)
+	}
+	return c.Close()
+}
+
+func (l *Live) Inspect(ctx context.Context, d configure.Draft) (*configure.Inspection, error) {
+	return l.Session.Inspect(ctx, d)
+}
+
+func (l *Live) Changes(d configure.Draft, choices []configure.Choice) (*configure.Changes, error) {
+	return l.Session.Changes(d, choices)
+}
+
+func (l *Live) Apply(ctx context.Context, d configure.Draft, choices []configure.Choice) (*configure.Result, error) {
+	return l.Session.Apply(ctx, d, choices)
+}
+
+func (l *Live) SaveScript(name, sql string) (string, error) {
+	p := filepath.Join(filepath.Dir(l.Path), name)
+	if err := os.WriteFile(p, []byte(sql), 0o600); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+func (l *Live) DBAScript(d configure.Draft, choices []configure.Choice) (string, error) {
+	return l.Session.DBAScript(d, choices, time.Now())
+}
+
+func (l *Live) Install() error {
+	if l.InstallService == nil {
+		return fmt.Errorf("installing as a service isn't available here: run the bridge in this window, or install it later with askchief-bridge install")
+	}
+	return l.InstallService()
+}
+
+// execFunc runs a function while the app has handed over the terminal
+// (tea.Exec): sudo asks for its password there.
+type execFunc func() error
+
+func (f execFunc) Run() error          { return f() }
+func (f execFunc) SetStdin(io.Reader)  {}
+func (f execFunc) SetStdout(io.Writer) {}
+func (f execFunc) SetStderr(io.Writer) {}

@@ -314,6 +314,17 @@ func NewPassword() (string, error) {
 // DB is the underlying connection pool.
 func (a *Admin) DB() *sql.DB { return a.db }
 
+// LoginExists reports whether a server login of this name exists.
+func (a *Admin) LoginExists(ctx context.Context, name string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
+	defer cancel()
+	var sid sql.NullInt64
+	if err := a.db.QueryRowContext(ctx, "SELECT SUSER_ID(@n)", sql.Named("n", name)).Scan(&sid); err != nil {
+		return false, err
+	}
+	return sid.Valid, nil
+}
+
 // DropLogin removes the bridge's database user from this database and then
 // its login from the server, when they exist. It reports what it dropped.
 func (a *Admin) DropLogin(ctx context.Context, login string) ([]string, error) {

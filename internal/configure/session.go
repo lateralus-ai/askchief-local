@@ -36,6 +36,12 @@ type Draft struct {
 	Login string `json:"login,omitempty"`
 	// LoginPassword is an existing login's password.
 	LoginPassword string `json:"login_password,omitempty"`
+	// Stage splits Apply in two: "config" saves the connection and changes
+	// nothing on the SQL Server; "database" makes the SQL Server's changes
+	// and saves nothing. Windows sign-in on a first setup needs both: its
+	// login is the service's account, which exists only once the service is
+	// installed, and installing moves the configuration in. Empty: both.
+	Stage string `json:"-"`
 }
 
 func (d *Draft) normalize() error {
@@ -73,8 +79,17 @@ func (d *Draft) normalize() error {
 		if d.Auth == "sql" && d.LoginPassword == "" {
 			return errors.New("the existing login's password is needed")
 		}
+	case "dba":
+		// The DBA makes the changes from a script: an account that can see
+		// the database lists it, and nothing is changed.
+		if d.Login == "" {
+			d.Login = "askchief"
+		}
+		if d.Auth == "sql" && d.AdminUser == "" {
+			return errors.New("a login that can see the database is needed to list its tables")
+		}
 	default:
-		return errors.New("mode must be create or existing")
+		return errors.New("mode must be create, existing or dba")
 	}
 	return nil
 }
@@ -90,8 +105,16 @@ func (d *Draft) connection() config.Connection {
 // Windows authentication, the account running the screen is the
 // administrator when creating).
 func (d *Draft) hasAdmin() bool {
+	if d.Mode == "dba" {
+		return false
+	}
 	return d.AdminUser != "" || (d.Auth == "windows" && d.Mode == "create")
 }
+
+// lists reports whether the draft lists the database as another account
+// (an administrator, or the reading account of the DBA path) rather than as
+// the bridge's own login.
+func (d *Draft) lists() bool { return d.hasAdmin() || d.Mode == "dba" }
 
 // WindowsServiceAccount is the account the bridge's Windows service runs as
 // (package winsvc): the login a Windows-authentication connection is
@@ -114,12 +137,15 @@ type Session struct {
 }
 
 type inspection struct {
-	draftHash string
-	inv       []db.Object
-	product   *catalog.Product
-	user      string
-	current   []grants.Perm
-	adminRan  bool
+	// loginExists, userExists: the bridge's login and its user in the
+	// database exist already (an administrator's inspection only).
+	loginExists, userExists bool
+	draftHash               string
+	inv                     []db.Object
+	product                 *catalog.Product
+	user                    string
+	current                 []grants.Perm
+	adminRan                bool
 }
 
 // Catalog loads the detection catalog once per session.
@@ -183,7 +209,7 @@ func (s *Session) saved(name, database string) (*config.Connection, *config.Sele
 
 func (s *Session) open(ctx context.Context, d *Draft) (*db.Admin, error) {
 	c := d.connection()
-	if d.hasAdmin() {
+	if d.lists() {
 		return db.OpenAdmin(ctx, c, d.AdminUser, d.AdminPassword)
 	}
 	return db.OpenAdmin(ctx, c, d.Login, d.LoginPassword)
@@ -221,9 +247,13 @@ func (s *Session) Inspect(ctx context.Context, d Draft) (*Inspection, error) {
 	_, saved := s.saved(d.Name, d.Database)
 	user := d.Login
 	var current []grants.Perm
+	var loginExists, userExists bool
 	if d.hasAdmin() {
+		if loginExists, err = a.LoginExists(ctx, d.Login); err != nil {
+			return nil, err
+		}
 		if u, err := a.UserFor(ctx, d.Login); err == nil {
-			user = u
+			user, userExists = u, true
 			if current, err = a.Permissions(ctx, user); err != nil {
 				return nil, err
 			}
@@ -234,6 +264,10 @@ func (s *Session) Inspect(ctx context.Context, d Draft) (*Inspection, error) {
 		if out.PublicReadable, err = a.PublicReadable(ctx); err != nil {
 			return nil, err
 		}
+	} else if d.Mode == "dba" {
+		// The DBA path: the catalog's proposal (or the saved choices), for a
+		// login that may not exist yet; nothing is read about it.
+		user = d.Login
 	} else {
 		// Without an administrator, the login itself: what it can read now
 		// is what is shown, and nothing is changed.
@@ -250,7 +284,8 @@ func (s *Session) Inspect(ctx context.Context, d Draft) (*Inspection, error) {
 	if s.inspected == nil {
 		s.inspected = map[string]*inspection{}
 	}
-	s.inspected[strings.ToLower(d.Name)] = &inspection{draftHash: d.hash(), inv: inv, product: prod, user: user, current: current, adminRan: d.hasAdmin()}
+	s.inspected[strings.ToLower(d.Name)] = &inspection{draftHash: d.hash(), inv: inv, product: prod, user: user, current: current, adminRan: d.hasAdmin(),
+		loginExists: loginExists, userExists: userExists}
 	s.mu.Unlock()
 	return out, nil
 }
@@ -354,7 +389,7 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 	res := &Result{}
 	conn := d.connection()
 	password := d.LoginPassword
-	if d.hasAdmin() {
+	if d.hasAdmin() && d.Stage != "config" {
 		a, err := s.open(ctx, &d)
 		if err != nil {
 			return nil, err
@@ -399,7 +434,9 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 		return nil, err
 	}
 	// The check, as the login itself.
-	if d.Auth == "windows" {
+	if d.Stage == "config" {
+		res.Note = "Saved. Nothing is changed on the SQL Server yet: the Windows login (" + d.Login + ") is the service's account, so it is created, with its permissions, right after the bridge is installed as a service."
+	} else if d.Auth == "windows" {
 		res.Note = "With Windows authentication the login is the account the bridge runs as; the bridge checks its permissions when it starts."
 	} else {
 		pool, err := db.OpenAdmin(ctx, conn, conn.User, password)
@@ -414,8 +451,10 @@ func (s *Session) Apply(ctx context.Context, d Draft, choices []Choice) (*Result
 		r := db.Compare(sel, eff)
 		res.Check = &r
 	}
-	if err := s.save(conn); err != nil {
-		return nil, err
+	if d.Stage != "database" {
+		if err := s.save(conn); err != nil {
+			return nil, err
+		}
 	}
 	return res, nil
 }
