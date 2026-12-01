@@ -16,6 +16,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,10 @@ type Client struct {
 	// State, if set, is told when the bridge connects, sends a heartbeat,
 	// and disconnects (err is why), for `askchief-bridge status`.
 	State func(connected bool, err error)
+	// Machine is this server's name, sent at enrollment and in every
+	// heartbeat so Ask Chief can show where the bridge runs. Empty: the
+	// host name.
+	Machine string
 }
 
 func (c *Client) state(connected bool, err error) {
@@ -93,6 +98,11 @@ func (c *Client) defaults() {
 	}
 	if c.MaxBackoff == 0 {
 		c.MaxBackoff = 5 * time.Minute
+	}
+	if c.Machine == "" {
+		if h, err := os.Hostname(); err == nil {
+			c.Machine = h
+		}
 	}
 	c.Server.OnRotateToken = func(tok string) error {
 		if err := c.Credentials.Rotated(tok); err != nil {
@@ -180,7 +190,7 @@ func (c *Client) enroll(ctx context.Context, enrollment string) (string, string,
 }
 
 func (c *Client) enrollFull(ctx context.Context, enrollment string) (*Enrollment, error) {
-	body, _ := json.Marshal(map[string]string{"enrollment_token": enrollment})
+	body, _ := json.Marshal(map[string]string{"enrollment_token": enrollment, "machine": c.Machine})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.RelayURL, "/")+"/bridges/enroll", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -399,7 +409,7 @@ func (c *Client) heartbeat(ctx context.Context, send func([]byte) error, cache *
 	}
 	b, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "method": "bridge/heartbeat",
-		"params": map[string]any{"version": c.Version, "connections": conns},
+		"params": map[string]any{"version": c.Version, "machine": c.Machine, "connections": conns},
 	})
 	if err := send(b); err != nil {
 		c.Log.Warn("sending a heartbeat failed", "err", err)

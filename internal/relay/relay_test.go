@@ -66,6 +66,7 @@ func (src) Query(_ context.Context, q string, _ map[string]any) (*db.Result, err
 type fakeRelay struct {
 	t        *testing.T
 	used     bool
+	machine  string // the machine name sent at enrollment
 	mu       sync.Mutex
 	got      chan map[string]any // every message the bridge sends
 	upgrader websocket.Upgrader
@@ -76,10 +77,12 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/bridges/enroll":
 		var body struct {
 			EnrollmentToken string `json:"enrollment_token"`
+			Machine         string `json:"machine"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.machine = body.Machine
 		if body.EnrollmentToken != "enr-1" || f.used {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -126,8 +129,9 @@ func TestEnrollConnectServe(t *testing.T) {
 	creds := &memCreds{enrollment: "enr-1", enrolled: make(chan struct{}), rotated: make(chan struct{})}
 	c := &Client{
 		RelayURL: srv.URL, Version: "test", Credentials: creds,
-		Server: mcp.NewServer("test", []db.Source{src{}}),
-		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Server:  mcp.NewServer("test", []db.Source{src{}}),
+		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Machine: "OFFICE-SRV",
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -152,6 +156,15 @@ func TestEnrollConnectServe(t *testing.T) {
 		}
 	}
 	hb := seen["heartbeat"]["params"].(map[string]any)
+	if hb["machine"] != "OFFICE-SRV" {
+		t.Fatalf("heartbeat machine %v", hb["machine"])
+	}
+	relay.mu.Lock()
+	enrolledOn := relay.machine
+	relay.mu.Unlock()
+	if enrolledOn != "OFFICE-SRV" {
+		t.Fatalf("enrollment machine %q", enrolledOn)
+	}
 	conn := hb["connections"].([]any)[0].(map[string]any)
 	if conn["name"] != "erp" || conn["grants_digest"] != "digest1" {
 		t.Fatalf("heartbeat %v", hb)
