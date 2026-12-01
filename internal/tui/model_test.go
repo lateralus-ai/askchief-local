@@ -453,3 +453,19 @@ func TestWindowsSignInWithTheServiceInstalledAppliesAtOnce(t *testing.T) {
 		t.Fatalf("staged %q", f.applied[0].Stage)
 	}
 }
+
+// A database of the same name on another server is a connection of its own.
+func TestANewConnectionNeverTakesAnotherOnesName(t *testing.T) {
+	f := &fake{conns: []configure.Summary{{Name: "BDEMO", Server: "office", Database: "BDEMO"}}}
+	m := newApp(f, Options{Enrolled: true})
+	if got := m.newName("BDEMO", "backup", "BDEMO"); got != "BDEMO-2" {
+		t.Fatalf("named %q", got)
+	}
+	if got := m.newName("BDEMO", "OFFICE", "bdemo"); got != "BDEMO" {
+		t.Fatalf("named %q", got)
+	}
+	f.conns = append(f.conns, configure.Summary{Name: "BDEMO-2", Server: "x", Database: "BDEMO"})
+	if got := m.newName("BDEMO", "backup", "BDEMO"); got != "BDEMO-3" {
+		t.Fatalf("named %q", got)
+	}
+}
