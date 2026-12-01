@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
 )
@@ -131,7 +132,7 @@ func (l linuxPlatform) PrepareAccount() error {
 
 // Unit is the systemd unit: the bridge in the foreground as its own user,
 // restarted on failure, with the system read-only but for its folder.
-const Unit = `[Unit]
+const unitTemplate = `[Unit]
 Description=Ask Chief bridge (https://github.com/lateralus-ai/askchief-local)
 Wants=network-online.target
 After=network-online.target
@@ -141,7 +142,7 @@ User=askchief-bridge
 Group=askchief-bridge
 ExecStart=/var/lib/askchief-bridge/bin/askchief-bridge run -config /etc/askchief-bridge/config.json
 Restart=always
-RestartSec=10
+RestartSec=%d
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -152,8 +153,17 @@ ReadWritePaths=/etc/askchief-bridge /var/lib/askchief-bridge
 WantedBy=multi-user.target
 `
 
-func (l linuxPlatform) RegisterService() error {
-	if err := os.WriteFile(linuxUnit, []byte(Unit), 0o644); err != nil {
+// Unit is the unit for a restart wait (0: 10 seconds).
+func Unit(restart time.Duration) string {
+	sec := int(restart / time.Second)
+	if sec <= 0 {
+		sec = 10
+	}
+	return fmt.Sprintf(unitTemplate, sec)
+}
+
+func (l linuxPlatform) RegisterService(restart time.Duration) error {
+	if err := os.WriteFile(linuxUnit, []byte(Unit(restart)), 0o644); err != nil {
 		return err
 	}
 	if err := l.run("systemctl", "daemon-reload"); err != nil {

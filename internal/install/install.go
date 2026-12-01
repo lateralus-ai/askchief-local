@@ -59,7 +59,7 @@ type Platform interface {
 	PrepareAccount() error
 	// RegisterService registers (or updates) the service for BinaryPath and
 	// ConfigPath, not started.
-	RegisterService() error
+	RegisterService(restart time.Duration) error
 	// SecureData creates ConfigPath's folder and gives it, and what is in it,
 	// to the service's account and administrators alone.
 	SecureData() error
@@ -169,7 +169,13 @@ func Install(ctx context.Context, p Platform, o Options, out io.Writer) (err err
 	if err := p.PrepareAccount(); err != nil {
 		return fmt.Errorf("creating the service's account: %w", err)
 	}
-	if err := p.RegisterService(); err != nil {
+	// The service manager's wait before a restart: the configuration's
+	// (the setup's, or the installed one being repaired).
+	timings := setup
+	if timings == nil {
+		timings, _ = config.Load(p.ConfigPath())
+	}
+	if err := p.RegisterService(timings.ServiceRestart()); err != nil {
 		return fmt.Errorf("registering the service: %w", err)
 	}
 	if err := p.SecureData(); err != nil {

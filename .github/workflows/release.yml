@@ -171,8 +171,14 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
 
+  integration:
+    # The service end to end, updates and rollback included, before anything
+    # is published.
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/integration.yml
+
   release:
-    needs: [binaries, image]
+    needs: [binaries, image, integration]
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-latest
     permissions:

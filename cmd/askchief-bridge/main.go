@@ -578,13 +578,15 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 	go maintain(ctx, log, cfg, mssql, creds)
 	srv := mcp.NewServer(version, sources)
 	*server = srv
-	go updater.Watch(ctx, 30*time.Second)
+	updater.ProbationFor, updater.StableFor = cfg.UpdateProbation(), cfg.UpdateStable()
+	go updater.Watch(ctx, cfg.UpdateCheck())
 	client := &relay.Client{
-		RelayURL:    cfg.RelayURL,
-		Version:     version,
-		Server:      srv,
-		Credentials: creds,
-		Log:         log,
+		RelayURL:       cfg.RelayURL,
+		HeartbeatEvery: cfg.Heartbeat(),
+		Version:        version,
+		Server:         srv,
+		Credentials:    creds,
+		Log:            log,
 		State: func(connected bool, err error) {
 			st := status.State{Connected: connected, Version: version, At: time.Now().UTC()}
 			if err != nil {

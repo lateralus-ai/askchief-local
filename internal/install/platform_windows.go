@@ -87,8 +87,8 @@ func (w windowsPlatform) PlaceBinary() (bool, error) {
 
 func (windowsPlatform) PrepareAccount() error { return nil }
 
-func (w windowsPlatform) RegisterService() error {
-	return winsvc.Install(w.BinaryPath(), w.ConfigPath())
+func (w windowsPlatform) RegisterService(restart time.Duration) error {
+	return winsvc.Install(w.BinaryPath(), w.ConfigPath(), restart)
 }
 
 // SecureData gives the folder to SYSTEM, Administrators and the service's

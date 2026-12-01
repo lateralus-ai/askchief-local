@@ -258,6 +258,18 @@ func TestUpdatesAndRemoteCare(t *testing.T) {
 	selection := filepath.Join(work, "selection.json")
 	write(t, selection, map[string]any{"connections": []any{}})
 	bridge(t, v1, false, "configure", "-config", setup, "-code", "enr-up", "-relay", relayURL, "-selection", selection)
+	// Waits of seconds, not minutes: the configuration's timings.
+	var cfg map[string]any
+	raw, err := os.ReadFile(setup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	json.Unmarshal(raw, &cfg) //nolint:errcheck
+	cfg["timings"] = map[string]int{
+		"heartbeat_seconds": 2, "update_probation_seconds": 60, "update_stable_seconds": 4,
+		"update_check_seconds": 1, "service_restart_seconds": 2,
+	}
+	write(t, setup, cfg)
 	t.Log(bridge(t, v1, true, "install", "--from-setup", setup))
 
 	hb := r.await(t, "v1 connects", 2*time.Minute, func(hb map[string]any) bool { return hb["version"] == "v9.0.1" })

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
 )
@@ -44,7 +45,7 @@ func (otherPlatform) Installed() bool                        { return false }
 func (otherPlatform) Running() bool                          { return false }
 func (otherPlatform) PlaceBinary() (bool, error)             { return false, errUnsupported }
 func (otherPlatform) PrepareAccount() error                  { return errUnsupported }
-func (otherPlatform) RegisterService() error                 { return errUnsupported }
+func (otherPlatform) RegisterService(time.Duration) error    { return errUnsupported }
 func (otherPlatform) SecureData() error                      { return errUnsupported }
 func (otherPlatform) ProtectForService(*config.Config) error { return errUnsupported }
 func (otherPlatform) Start() error                           { return errUnsupported }

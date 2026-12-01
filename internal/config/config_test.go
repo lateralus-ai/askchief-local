@@ -143,3 +143,19 @@ func TestASharedLoginRotatesForEveryDatabaseUsingIt(t *testing.T) {
 		}
 	}
 }
+
+func TestTimingsDefaultAndOverride(t *testing.T) {
+	var none *Config
+	c := &Config{}
+	for _, cfg := range []*Config{none, c} {
+		if cfg.Heartbeat() != 30*time.Second || cfg.UpdateProbation() != 5*time.Minute ||
+			cfg.UpdateStable() != time.Minute || cfg.UpdateCheck() != 30*time.Second || cfg.ServiceRestart() != 0 {
+			t.Fatal("defaults")
+		}
+	}
+	c.Timings = &Timings{HeartbeatSeconds: 2, UpdateProbationSeconds: 20, UpdateStableSeconds: 3, UpdateCheckSeconds: 1, ServiceRestartSeconds: 2}
+	if c.Heartbeat() != 2*time.Second || c.UpdateProbation() != 20*time.Second ||
+		c.UpdateStable() != 3*time.Second || c.UpdateCheck() != time.Second || c.ServiceRestart() != 2*time.Second {
+		t.Fatal("overrides")
+	}
+}
