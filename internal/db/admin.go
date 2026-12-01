@@ -339,6 +339,23 @@ WHERE sp.name = @n`, sql.Named("n", login)).Scan(&user)
 		return done, err
 	}
 	if sid.Valid {
+		// Sessions still open with it (a stopped service's, closing) would
+		// stop the drop: end them.
+		var spids []int
+		rows, err := a.db.QueryContext(ctx, "SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = @n AND session_id <> @@SPID", sql.Named("n", login))
+		if err != nil {
+			return done, err
+		}
+		for rows.Next() {
+			var id int
+			if err := rows.Scan(&id); err == nil {
+				spids = append(spids, id)
+			}
+		}
+		rows.Close()
+		for _, id := range spids {
+			a.db.ExecContext(ctx, fmt.Sprintf("KILL %d", id)) //nolint:errcheck // gone already is fine
+		}
 		if _, err := a.db.ExecContext(ctx, "DROP LOGIN "+grants.Quote(login)); err != nil {
 			return done, fmt.Errorf("dropping the login %s: %w", login, err)
 		}
