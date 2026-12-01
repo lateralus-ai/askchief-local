@@ -15,6 +15,7 @@
 # Options:
 #   -Code CODE        the setup code (else asked for, the first time)
 #   -Relay URL        the relay's address (default https://relay.askchief.ai)
+#   -Catalog FILE     a signed detection catalog file (offline installs)
 #   -Selection FILE   apply a selection file instead of opening the screen
 #   -SkipConfigure    don't open the screen (keep the current configuration)
 #   -ExePath FILE     install this askchief-bridge.exe instead of downloading
@@ -26,6 +27,7 @@
 param(
     [string]$Code = "",
     [string]$Relay = "",
+    [string]$Catalog = "",
     [string]$Selection = "",
     [switch]$SkipConfigure,
     [string]$ExePath = "",
@@ -91,7 +93,7 @@ try {
         if (-not $line) { Die "SHA256SUMS of $Version has no line for windows-$arch" }
         $want = ($line -split "\s+")[0].ToLowerInvariant()
     }
-    if ($got -ne $want) { Die "the downloaded bridge's SHA-256 is $got, expected $want: not installed." }
+    if ($got -ne $want) { Die "the downloaded bridge's SHA-256 is $got, expected ${want}: not installed." }
     Say "SHA-256 checked: $got"
     if (Get-Command gh -ErrorAction SilentlyContinue) {
         Say "To check its build provenance too: gh attestation verify `"$Exe`" --repo lateralus-ai/askchief-local"
@@ -121,6 +123,7 @@ if ($LASTEXITCODE -ne 0) { Die "setting the data folder's access failed" }
 $extra = @()
 if ($Code) { $extra += @("-code", $Code) }
 if ($Relay) { $extra += @("-relay", $Relay) }
+if ($Catalog) { $extra += @("-catalog", $Catalog) }
 if ($Selection) {
     & $Exe configure -config $Config -selection $Selection @extra
     if ($LASTEXITCODE -ne 0) { Die "applying the selection failed" }
