@@ -274,3 +274,22 @@ func TestSelfRevoke(t *testing.T) {
 		t.Fatal("an unreachable relay should be reported")
 	}
 }
+
+// A connection the relay accepted resets the backoff however short it was: a
+// relay restart right after a reconnect must not leave the bridge waiting
+// the minutes a run of failures had built up (the chaos harness's "relay
+// drops the tunnel" waited 1m55s).
+func TestBackoffResetsOnceConnected(t *testing.T) {
+	c := &Client{MaxBackoff: 5 * time.Minute}
+	attempt := 0
+	for range 8 {
+		attempt = nextAttempt(attempt, false)
+	}
+	if d := c.backoff(attempt, false); d < time.Minute {
+		t.Fatalf("after 8 failures the wait is %v; want it to have grown", d)
+	}
+	attempt = nextAttempt(attempt, true)
+	if d := c.backoff(attempt, false); d > 5*time.Second {
+		t.Fatalf("after an accepted connection the wait is %v", d)
+	}
+}
