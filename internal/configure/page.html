@@ -152,6 +152,7 @@ function syncMode() {
   const existing = $("f-mode").value === "existing";
   document.querySelectorAll(".m-existing").forEach(e => e.classList.toggle("hidden", !existing || $("f-auth").value === "windows"));
   $("l-login").textContent = existing ? "Existing login" : ($("f-auth").value === "windows" ? "Windows account (e.g. NT SERVICE\\askchief-bridge)" : "Login name");
+  $("f-login").placeholder = $("f-auth").value === "windows" ? "NT SERVICE\\askchief-bridge" : "askchief";
   document.querySelectorAll(".m-admin").forEach(e => e.classList.toggle("hidden", $("f-auth").value === "windows" && !existing));
 }
 $("f-mode").onchange = syncMode; $("f-auth").onchange = syncMode;
