@@ -72,7 +72,10 @@ type Status struct {
 	// Unreachable: running but can't reach Ask Chief (Reason says why);
 	// otherwise offline (not running, or no recent heartbeat).
 	Unreachable bool
-	Reason      string
+	// Revoked: Ask Chief refused the bridge's credential (revoked in Ask
+	// Chief, or rotated without this bridge saving the new token).
+	Revoked bool
+	Reason  string
 }
 
 // Live is the real backend: the configuration file, the relay and SQL Server.
@@ -146,6 +149,8 @@ func (l *Live) Status() Status {
 	}
 	ok, why := status.Healthy(st, time.Now())
 	switch {
+	case !st.Connected && strings.Contains(st.Error, relay.ErrRejected.Error()):
+		return Status{Revoked: true, Reason: st.Error}
 	case ok:
 		return Status{Online: true}
 	case !st.Connected && st.Error != "" && time.Since(st.At) <= status.FreshFor:

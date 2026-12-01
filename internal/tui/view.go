@@ -231,29 +231,12 @@ func (m *Model) viewHome() string {
 		b.WriteString(field("Organization", m.orgName, false) + "\n")
 	}
 	st := m.be.Status()
-	switch {
-	case st.Online:
-		b.WriteString(field("Status", sOK.Render("● Online"), false) + "\n")
-	case st.Unreachable:
-		b.WriteString(field("Status", sWarn.Render("● Can't reach Ask Chief"), false) + "\n")
-		b.WriteString(indent(sDim.Render(wrap(st.Reason, m.textWidth()-18)), 15) + "\n")
-	default:
-		line := sWarn.Render("● Offline")
-		if st.Reason != "" {
-			line += sDim.Render("  " + st.Reason)
-		}
-		b.WriteString(field("Status", line, false) + "\n")
+	if st.Revoked {
+		b.WriteString(field("Registered", sErr.Render("✗ revoked in Ask Chief"), false) + "\n")
+	} else {
+		b.WriteString(field("Registered", sOK.Render("✓ with Ask Chief"), false) + "\n")
 	}
-	if m.service != "" {
-		switch {
-		case m.serviceInstalled:
-			b.WriteString(field("Service", "installed ("+m.service+")", false) + "\n")
-		case m.canInstallFromHome():
-			b.WriteString(field("Service", sWarn.Render("not installed")+sDim.Render(" · i install it as a "+m.service), false) + "\n")
-		default:
-			b.WriteString(field("Service", sDim.Render("not installed (add a database first)"), false) + "\n")
-		}
-	}
+	b.WriteString(field("Running", m.runningLine(st), false) + "\n")
 	b.WriteString("\n  " + sTitle.Render("Databases this bridge reads") + "\n")
 	conns := m.be.Connections()
 	if len(conns) == 0 {
@@ -270,6 +253,36 @@ func (m *Model) viewHome() string {
 	}
 	b.WriteString(m.item(m.homeCursor == len(conns), "+ Add a database"))
 	return b.String()
+}
+
+// runningLine says whether the bridge runs, and what to do if it doesn't. Only
+// a bridge that should be running but isn't (or was revoked) reads as a
+// problem; one still being set up says what starts it.
+func (m *Model) runningLine(st Status) string {
+	reason := func() string {
+		if st.Reason != "" {
+			return st.Reason
+		}
+		return "not running"
+	}
+	switch {
+	case st.Revoked:
+		return sErr.Render("✗ this bridge was revoked in Ask Chief: remove it (r) and set it up again with a new code")
+	case st.Online && m.serviceInstalled && m.service != "":
+		return sOK.Render("● online as a " + m.service)
+	case st.Online && m.service == "":
+		return sOK.Render("● online")
+	case st.Online:
+		return sOK.Render("● online in a window")
+	case m.serviceInstalled || st.Unreachable:
+		return sWarn.Render("● offline: " + reason())
+	case m.service == "":
+		return sDim.Render("not yet: start the bridge to connect it")
+	case len(m.be.Connections()) == 0:
+		return sDim.Render("not yet: it starts once you add a database and install it")
+	default:
+		return sDim.Render("not yet: install it as a service (i)")
+	}
 }
 
 func (m *Model) item(selected bool, text string) string {

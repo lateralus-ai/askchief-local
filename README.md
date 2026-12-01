@@ -95,9 +95,10 @@ organization. Then, for each database:
    can read exactly that.
 
 Run it again any time: it opens on **Home**: the bridge, its organization,
-whether it is online, its service (install it from there with `i` if the
-setup was closed before that step), and the databases it reads (`+ Add a
-database`). Changing one shows only the differences before you confirm.
+whether it is registered with Ask Chief, whether it is running (online as a
+service or in a window, offline with the reason, or "not yet" with what
+starts it: add a database, then install it with `i` if the setup was closed
+before that step), and the databases it reads (`+ Add a database`). Changing one shows only the differences before you confirm.
 **Remove the bridge from this server** (`r` on Home) lists what it will do
 (stop and uninstall the service, drop the SQL logins the setup created,
 delete its settings, tell Ask Chief to revoke it), asks you to type the
