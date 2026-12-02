@@ -53,6 +53,7 @@ func (otherPlatform) Stop() error                            { return errUnsuppo
 func (otherPlatform) RemoveService() error                   { return errUnsupported }
 func (otherPlatform) RemoveFiles(bool) error                 { return errUnsupported }
 func (otherPlatform) RemoveAccount() error                   { return errUnsupported }
+func (otherPlatform) RegisterApp(string) error               { return nil }
 
 // OwnWindow is false here.
 func OwnWindow() bool { return false }

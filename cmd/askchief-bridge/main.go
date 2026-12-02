@@ -100,6 +100,13 @@ func main() {
 	if len(os.Args) > 1 {
 		cmd, args = os.Args[1], os.Args[2:]
 	}
+	if p := install.System(); refreshesApp(cmd, p.Elevated(), p.Installed()) {
+		// Every administrator's run refreshes the Apps entry and the
+		// uninstaller it runs (install.RegisterApp; `install` does it itself).
+		if err := p.RegisterApp(version); err != nil {
+			log.Warn("writing the Apps entry failed", "err", err)
+		}
+	}
 	var err error
 	switch cmd {
 	case "":
@@ -252,15 +259,11 @@ func installCmd(args []string) error {
 			*from = install.UserConfigPath()
 		}
 	}
-	err := install.Install(context.Background(), p, install.Options{FromSetup: *from}, os.Stdout)
+	err := install.Install(context.Background(), p, install.Options{FromSetup: *from, Version: version}, os.Stdout)
 	if err == nil {
 		// Where the service tells everyone on the server how it is.
 		if perr := install.PreparePublic(); perr != nil && install.PublicStatusPath() != "" {
 			fmt.Println("The public status folder couldn't be made:", perr)
-		}
-		// Windows: the bridge in Apps (Programs and Features), to uninstall.
-		if rerr := install.RegisterUninstall(version); rerr != nil {
-			fmt.Println("The Apps entry couldn't be written:", rerr)
 		}
 	}
 	pauseIfOwnWindow()
@@ -517,14 +520,6 @@ func setup(a setupArgs, resume *tui.Resume, log *slog.Logger) error {
 		if pub, err := status.ReadPublic(install.PublicStatusPath()); err == nil {
 			public, locked = &pub, false
 		}
-	} else if serviceConfig && p.Elevated() {
-		// Compatibility: drop after v0.7.0. An install made by v0.5.0–v0.5.5
-		// and updated by itself since has no Apps entry (only `install`
-		// writes it, since v0.5.6): written here, by an administrator. The
-		// internal test bridge was installed so (v0.5.5).
-		if err := install.RegisterUninstall(version); err != nil {
-			log.Warn("writing the Apps entry failed", "err", err)
-		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -675,7 +670,7 @@ func serviceChoice(ctx context.Context, path string, elevated, container bool) (
 	if elevated {
 		// Already an administrator (continued as one): no second prompt.
 		return service, "", func() error {
-			return install.Install(ctx, install.System(), install.Options{FromSetup: path}, io.Discard)
+			return install.Install(ctx, install.System(), install.Options{FromSetup: path, Version: version}, io.Discard)
 		}
 	}
 	return service, elevation, func() error {
@@ -774,12 +769,6 @@ func runAs(ctx context.Context, path string, log *slog.Logger, kind string) erro
 		if f, err := winsvc.OpenLog(logFile(path)); err == nil {
 			defer f.Close()
 			log = slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, f), nil))
-		}
-	}
-	if kind == update.RuntimeWindowsService {
-		// After a self-update: the Apps entry shows this version.
-		if err := install.RefreshUninstallVersion(version); err != nil {
-			log.Info("the Apps entry's version can't be updated", "err", err)
 		}
 	}
 	// A crash loop: report it, and wait longer before each next try.

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,6 +157,13 @@ func logFile(configPath string) string { return winsvc.LogPath(configPath) }
 // an administrator: its service account may replace it (updates), so running
 // it elevated would hand that account the administrator's rights.
 const errServiceCopy = "this is the service's own copy of the program, which the service may replace when it updates, so it never runs as an administrator: run the program you downloaded from the releases instead"
+
+// refreshesApp says whether this run refreshes the Apps entry and its
+// uninstaller: an administrator's setup, configure or restart of an
+// installed bridge (install does it itself; uninstall removes them).
+func refreshesApp(cmd string, elevated, installed bool) bool {
+	return elevated && installed && slices.Contains([]string{"", "configure", "restart"}, cmd)
+}
 
 // serviceCopyElevated reports whether this process is an administrator's run
 // of the installed binary.

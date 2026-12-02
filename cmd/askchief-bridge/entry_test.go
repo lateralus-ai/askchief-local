@@ -111,12 +111,16 @@ func TestTheServicesFilesAreNeverGivenBack(t *testing.T) {
 	}
 }
 
-// The Apps entry's command line, as every install since v0.5.6 wrote it
-// (and as install still writes it), opens the uninstall screen.
+// The Apps entry's command line opens the uninstall screen, in the
+// uninstaller under Program Files, which an administrator may run (never the
+// service's own copy, which never runs as one).
 func TestTheAppsEntryOpensTheUninstallScreen(t *testing.T) {
-	exe := `C:\ProgramData\AskChief\Bridge\bin\askchief-bridge.exe`
+	exe := `C:\Program Files\AskChief\Bridge\askchief-bridge.exe`
+	if serviceCopyElevated(true, `C:\ProgramData\AskChief\Bridge\bin\askchief-bridge.exe`) {
+		t.Fatal("this test's program taken for the service's copy")
+	}
 	var cmd string
-	for _, v := range install.UninstallValues(exe, "v0.6.2", 1) {
+	for _, v := range install.UninstallValues(exe, "v0.6.4", 1) {
 		if v.Name == "UninstallString" {
 			cmd = v.Str
 		}
@@ -134,5 +138,24 @@ func TestTheAppsEntryOpensTheUninstallScreen(t *testing.T) {
 	}
 	if keep, dropDB, resume := uninstallArgs([]string{"--keep-config", "--database"}); !keep || !dropDB || resume != nil {
 		t.Fatalf("keep %v database %v resume %+v", keep, dropDB, resume)
+	}
+}
+
+// Every administrator's setup, configure or restart of an installed bridge
+// refreshes the Apps entry and its uninstaller; nothing else does (install
+// itself, uninstall removes them, the service never).
+func TestAnAdministratorsRunRefreshesTheAppsEntry(t *testing.T) {
+	for _, cmd := range []string{"", "configure", "restart"} {
+		if !refreshesApp(cmd, true, true) {
+			t.Errorf("%q: not refreshed", cmd)
+		}
+		if refreshesApp(cmd, false, true) || refreshesApp(cmd, true, false) {
+			t.Errorf("%q: refreshed without an administrator, or with nothing installed", cmd)
+		}
+	}
+	for _, cmd := range []string{"install", "uninstall", "run", "status", "version"} {
+		if refreshesApp(cmd, true, true) {
+			t.Errorf("%q refreshed it", cmd)
+		}
 	}
 }

@@ -55,6 +55,7 @@ func (f *fake) Stop() error                 { f.running = false; return f.step("
 func (f *fake) RemoveService() error        { f.installed = false; return f.step("remove-service") }
 func (f *fake) RemoveFiles(keep bool) error { return f.step("remove-files") }
 func (f *fake) RemoveAccount() error        { return f.step("remove-account") }
+func (f *fake) RegisterApp(v string) error  { return f.step("app:" + v) }
 
 func setupFile(t *testing.T) string {
 	t.Helper()
@@ -74,12 +75,12 @@ func TestInstallFromSetupMovesTheConfigurationIn(t *testing.T) {
 	f := &fake{dir: t.TempDir(), elevated: true}
 	setup := setupFile(t)
 	o := quick
-	o.FromSetup = setup
+	o.FromSetup, o.Version = setup, "v9.9.9"
 	var out bytes.Buffer
 	if err := Install(context.Background(), f, o, &out); err != nil {
 		t.Fatal(err, out.String())
 	}
-	want := "binary account register secure protect secure start"
+	want := "binary account register secure protect secure app:v9.9.9 start"
 	if got := strings.Join(f.steps, " "); got != want {
 		t.Fatalf("steps %q, want %q", got, want)
 	}

@@ -74,6 +74,11 @@ type Platform interface {
 	// configuration; RemoveAccount the service's account (Linux).
 	RemoveFiles(keepConfig bool) error
 	RemoveAccount() error
+	// RegisterApp lists the installed bridge among the system's apps, to be
+	// uninstalled from there (Windows' Apps: the entry and the
+	// administrators-only copy of the program it runs, refreshed to this
+	// version); nothing on Linux.
+	RegisterApp(version string) error
 }
 
 // Options are what `askchief-bridge install` was given.
@@ -85,6 +90,8 @@ type Options struct {
 	Wait time.Duration
 	// Poll is how often to look (tests make it short).
 	Poll time.Duration
+	// Version is this program's, for the Apps entry.
+	Version string
 }
 
 // Result is what Install reports back to the setup that launched it, in
@@ -198,6 +205,11 @@ func Install(ctx context.Context, p Platform, o Options, out io.Writer) (err err
 		os.Remove(status.PathFor(o.FromSetup))  //nolint:errcheck // a foreground run's status, if any
 		os.Remove(config.LockPath(o.FromSetup)) //nolint:errcheck
 		fmt.Fprintf(out, "Moved the configuration to %s\n", p.ConfigPath())
+	}
+	// Before starting it: a service that then fails to connect can still be
+	// uninstalled from Apps.
+	if err := p.RegisterApp(o.Version); err != nil {
+		fmt.Fprintf(out, "The Apps entry couldn't be written: %v\n", err)
 	}
 	if err := p.Start(); err != nil {
 		return fmt.Errorf("starting the service: %w", err)
