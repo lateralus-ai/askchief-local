@@ -205,9 +205,6 @@ func (linuxPlatform) PrepareConfig() error {
 	return os.Chmod(dir, 0o700)
 }
 
-// RegisterApp: Linux has no list of apps to be removed from (Windows' Apps).
-func (linuxPlatform) RegisterApp(string) error { return nil }
-
 func (l linuxPlatform) Start() error { return l.run("systemctl", "restart", "askchief-bridge") }
 func (l linuxPlatform) Stop() error  { return l.run("systemctl", "stop", "askchief-bridge") }
 

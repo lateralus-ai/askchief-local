@@ -301,9 +301,6 @@ func (m *Model) body() string {
 }
 
 func (m *Model) viewRemove() string {
-	if m.uninstalling {
-		return m.viewUninstall()
-	}
 	var b strings.Builder
 	name := m.bridgeName
 	if name == "" {

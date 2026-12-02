@@ -114,36 +114,17 @@ func (windowsPlatform) Stop() error { return winsvc.Stop() }
 
 func (windowsPlatform) RemoveService() error { return winsvc.Uninstall() }
 
-// RemoveFiles deletes the configuration's folder (unless keepConfig), the
-// program's, the uninstaller's, the public status and the Apps entry. A
-// program cannot delete its own file while it runs: the folder of this one
-// (the uninstaller, from Apps; the installed program) is deleted by a
-// short-lived cmd.exe once this process has exited.
+// RemoveFiles deletes the public status and the program's folder, or,
+// without keepConfig, the configuration's (the program's is inside it).
+// The program removing it is never the service's own copy (cmd refuses
+// it), so nothing deleted here is running.
 func (w windowsPlatform) RemoveFiles(keepConfig bool) error {
-	unregisterUninstall()                       //nolint:errcheck
 	removeAll(filepath.Dir(PublicStatusPath())) //nolint:errcheck
-	// The binary's folder is inside the configuration's: without keepConfig
-	// the whole folder goes.
 	target := filepath.Dir(w.BinaryPath())
 	if !keepConfig {
 		target = filepath.Dir(w.ConfigPath())
 	}
-	uninstaller := filepath.Dir(UninstallerPath())
-	self, _ := os.Executable()
-	now, later := removalPlan(self, []string{target, uninstaller})
-	for _, d := range now {
-		if err := removeAll(d); err != nil {
-			return err
-		}
-	}
-	parent := filepath.Dir(uninstaller) // Program Files\AskChief, once empty
-	if len(later) == 0 {
-		os.Remove(parent) //nolint:errcheck
-		return nil
-	}
-	cmd := exec.Command("cmd.exe", "/C", removeLaterScript(later, []string{parent}))
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
-	return cmd.Start()
+	return removeAll(target)
 }
 
 func (windowsPlatform) RemoveAccount() error { return nil }
@@ -266,4 +247,17 @@ func PublicStatusPath() string {
 // own it, the service may write in it, everyone else (Users) may only read.
 func PreparePublic() error {
 	return secureReadable(filepath.Dir(PublicStatusPath()), true)
+}
+
+// secureReadable makes dir SYSTEM's and Administrators' (owner and full
+// control), the service's account Modify when withService, and everyone
+// else (Users) read and run.
+func secureReadable(dir string, withService bool) error {
+	if err := secureFolder(dir, withService); err != nil {
+		return err
+	}
+	if out, err := exec.Command("icacls", dir, "/grant", "*S-1-5-32-545:(OI)(CI)RX").CombinedOutput(); err != nil {
+		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

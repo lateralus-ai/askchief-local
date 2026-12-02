@@ -66,52 +66,17 @@ func TestUninstallDatabaseReportsEachLogin(t *testing.T) {
 	}
 }
 
-// The Apps entry's command line opens the uninstall screen, in the
-// uninstaller under Program Files, which an administrator may run (never the
-// service's own copy, which never runs as one).
-func TestTheAppsEntryOpensTheUninstallScreen(t *testing.T) {
-	exe := `C:\Program Files\AskChief\Bridge\askchief-bridge.exe`
+// uninstall's flags; an administrator's run of the service's own copy is
+// refused.
+func TestUninstallsFlags(t *testing.T) {
+	if keep, dropDB := uninstallArgs(nil); keep || dropDB {
+		t.Fatalf("keep %v database %v", keep, dropDB)
+	}
+	if keep, dropDB := uninstallArgs([]string{"--keep-config", "--database"}); !keep || !dropDB {
+		t.Fatalf("keep %v database %v", keep, dropDB)
+	}
 	if serviceCopyElevated(true, `C:\ProgramData\AskChief\Bridge\bin\askchief-bridge.exe`) {
 		t.Fatal("this test's program taken for the service's copy")
-	}
-	var cmd string
-	for _, v := range install.UninstallValues(exe, "v0.6.4", 1) {
-		if v.Name == "UninstallString" {
-			cmd = v.Str
-		}
-	}
-	if cmd != `"`+exe+`" uninstall --interactive` {
-		t.Fatalf("UninstallString %q", cmd)
-	}
-	args := strings.Fields(strings.TrimPrefix(cmd, `"`+exe+`" `))
-	if args[0] != "uninstall" {
-		t.Fatalf("command %q", args[0])
-	}
-	keep, dropDB, interactive := uninstallArgs(args[1:])
-	if keep || dropDB || !interactive {
-		t.Fatalf("keep %v database %v interactive %v", keep, dropDB, interactive)
-	}
-	if keep, dropDB, interactive := uninstallArgs([]string{"--keep-config", "--database"}); !keep || !dropDB || interactive {
-		t.Fatalf("keep %v database %v interactive %v", keep, dropDB, interactive)
-	}
-}
-
-// Every administrator's setup, configure or restart of an installed bridge
-// refreshes the Apps entry and its uninstaller; nothing else does (install
-// itself, uninstall removes them, the service never).
-func TestAnAdministratorsRunRefreshesTheAppsEntry(t *testing.T) {
-	for _, cmd := range []string{"", "configure", "restart"} {
-		if !refreshesApp(cmd, true, true) {
-			t.Errorf("%q: not refreshed", cmd)
-		}
-		if refreshesApp(cmd, false, true) || refreshesApp(cmd, true, false) {
-			t.Errorf("%q: refreshed without an administrator, or with nothing installed", cmd)
-		}
-	}
-	for _, cmd := range []string{"install", "uninstall", "run", "status", "version"} {
-		if refreshesApp(cmd, true, true) {
-			t.Errorf("%q refreshed it", cmd)
-		}
 	}
 }
 
@@ -146,8 +111,8 @@ func TestStartingAgainAsAnAdministrator(t *testing.T) {
 	var got []string
 	var out strings.Builder
 	var waited bool
-	code := asAdministrator([]string{"uninstall", "--interactive"}, false, func(wait bool, args ...string) (int, error) { got, waited = args, wait; return 3, nil }, &out)
-	if code != 3 || !waited || strings.Join(got, " ") != "uninstall --interactive" {
+	code := asAdministrator([]string{"uninstall", "--database"}, false, func(wait bool, args ...string) (int, error) { got, waited = args, wait; return 3, nil }, &out)
+	if code != 3 || !waited || strings.Join(got, " ") != "uninstall --database" {
 		t.Fatalf("code %d waited %v args %v", code, waited, got)
 	}
 	out.Reset()
@@ -160,7 +125,7 @@ func TestStartingAgainAsAnAdministrator(t *testing.T) {
 	}
 }
 
-// Started in a window of its own (Explorer, the Apps entry), it hands over
+// Started in a window of its own (Explorer), it hands over
 // without waiting, so that window closes and only the administrator's stays.
 func TestAWindowOfItsOwnClosesOnceHandedOver(t *testing.T) {
 	var out strings.Builder

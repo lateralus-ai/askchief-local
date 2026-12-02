@@ -4,8 +4,7 @@
 // on Windows (SQL Server Express) and Linux (SQL Server in a container,
 // systemd): the setup with a setup code against a fake relay (as an
 // administrator, on the service's configuration), `install` (starting the
-// service; on Windows its Apps entry, run from the copy under Program
-// Files), queries through the service, a repair, `uninstall --database`.
+// service), queries through the service, a repair, `uninstall --database`.
 //
 // It changes the machine (a service, its files and account, SQL Server
 // logins, a database), so it runs only with ASKCHIEF_INSTALL_IT=1 and:
@@ -201,9 +200,6 @@ func TestInstallAsAService(t *testing.T) {
 	bridge(t, exe, true, "configure", "-code", "enr-it", "-relay", relayURL, "-selection", first)
 	out := bridge(t, exe, true, "install")
 	t.Log(out)
-	if runtime.GOOS == "windows" {
-		appsEntryRunsTheUninstaller(t)
-	}
 	select {
 	case <-r.conns:
 	case <-time.After(60 * time.Second):
@@ -255,7 +251,6 @@ func TestInstallAsAService(t *testing.T) {
 	if logins != 0 {
 		t.Fatalf("%d logins left after uninstall --database", logins)
 	}
-	time.Sleep(6 * time.Second) // Windows deletes the program's folder once the uninstaller exits
 	for _, p := range leftovers() {
 		if _, err := os.Stat(p); err == nil {
 			t.Fatalf("%s is still there after uninstall", p)
@@ -263,23 +258,9 @@ func TestInstallAsAService(t *testing.T) {
 	}
 }
 
-// appsEntryRunsTheUninstaller: the Apps entry runs the copy under Program
-// Files (only administrators may change it), never the service's own.
-func appsEntryRunsTheUninstaller(t *testing.T) {
-	t.Helper()
-	uninstaller := filepath.Join(os.Getenv("ProgramFiles"), "AskChief", "Bridge", "askchief-bridge.exe")
-	out, err := exec.Command("reg", "query", `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AskChiefBridge`, "/v", "UninstallString").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), `"`+uninstaller+`" uninstall --interactive`) {
-		t.Fatalf("the Apps entry: %v\n%s", err, out)
-	}
-	if _, err := os.Stat(uninstaller); err != nil {
-		t.Fatalf("the uninstaller: %v", err)
-	}
-}
-
 func leftovers() []string {
 	if runtime.GOOS == "windows" {
-		return []string{filepath.Join(os.Getenv("ProgramFiles"), "AskChief", "Bridge"), filepath.Join(os.Getenv("ProgramData"), "AskChief", "Bridge")}
+		return []string{filepath.Join(os.Getenv("ProgramData"), "AskChief", "Bridge")}
 	}
 	return []string{"/usr/local/bin/askchief-bridge", "/var/lib/askchief-bridge", "/etc/askchief-bridge", "/etc/systemd/system/askchief-bridge.service"}
 }

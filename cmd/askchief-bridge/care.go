@@ -159,13 +159,6 @@ func logFile(configPath string) string { return winsvc.LogPath(configPath) }
 // it elevated would hand that account the administrator's rights.
 const errServiceCopy = "this is the service's own copy of the program, which the service may replace when it updates, so it never runs as an administrator: run the program you downloaded from the releases instead"
 
-// refreshesApp says whether this run refreshes the Apps entry and its
-// uninstaller: an administrator's setup, configure or restart of an
-// installed bridge (install does it itself; uninstall removes them).
-func refreshesApp(cmd string, elevated, installed bool) bool {
-	return elevated && installed && slices.Contains([]string{"", "configure", "restart"}, cmd)
-}
-
 // serviceCopyElevated reports whether this process is an administrator's run
 // of the installed binary.
 func serviceCopyElevated(elevated bool, installed string) bool {
@@ -195,7 +188,7 @@ func adminCommand(cmd, goos string, container bool) bool {
 // asAdministrator runs this program again with args as an administrator
 // (elevate: a UAC prompt, its window of its own; sudo in this terminal) and
 // returns the exit code to end with. Started in a window of its own (opened
-// from Explorer or the Apps entry), it hands over and ends, so that window
+// from Explorer), it hands over and ends, so that window
 // closes and only the administrator's stays; in a terminal it waits and ends
 // with the administrator run's exit code.
 func asAdministrator(args []string, ownWindow bool, elevate func(wait bool, args ...string) (int, error), out io.Writer) int {

@@ -154,34 +154,3 @@ func TestRemoveTheBridgeWithAWrongAdminPasswordRemovesNothing(t *testing.T) {
 		t.Fatalf("dropped %v", f.dropped)
 	}
 }
-
-// Uninstalling from Windows' Apps, removing the logins: the same check.
-func TestUninstallWithAWrongAdminPasswordRemovesNothing(t *testing.T) {
-	f := bridgeConns()
-	f.adminErr = errors.New("signing in as an administrator: mssql: login error: Login failed for user 'sa'.")
-	m := uninstallApp(f)
-	press(t, m, "down", "sa", "tab", "wrong")
-	useButton(t, m, "Uninstall")
-	on(t, m, scrRemove)
-	see(t, m, `The login "sa" can't sign in to OFFICE\SQLEXPRESS: check the name and password. Nothing was removed.`)
-	if f.uninstalled || len(f.dropped) != 0 || f.revoked || f.forgot {
-		t.Fatal("removed something")
-	}
-	if m.rmFocus != 2 || !m.rmAdminPass.Focused() || m.onBtn != 0 {
-		t.Fatalf("focus %d button %d", m.rmFocus, m.onBtn)
-	}
-}
-
-// No logins to drop: nothing to sign in to, the removal starts at once.
-func TestUninstallKeepingTheLoginsSignsInNowhere(t *testing.T) {
-	f := bridgeConns()
-	f.adminErr = errors.New("not asked")
-	m := uninstallApp(f)
-	press(t, m, "space")
-	useButton(t, m, "Uninstall")
-	run(m, uninstallMsg{f.UninstallService()})
-	on(t, m, scrRemoved)
-	if len(f.adminChecks) != 0 {
-		t.Fatalf("checked %v", f.adminChecks)
-	}
-}

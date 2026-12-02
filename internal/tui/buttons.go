@@ -109,10 +109,6 @@ func (m *Model) buttons() []button {
 	case scrDone, scrRemoved:
 		return []button{{label: "Done", key: "enter"}}
 	case scrRemove:
-		if m.uninstalling {
-			return []button{{label: "Uninstall", key: "enter", ready: func(m *Model) { m.rmFocus = len(m.uninstallFields()); m.focusRemove() }},
-				{label: "Cancel", key: "esc"}}
-		}
 		return []button{{label: "Continue", key: "enter", ready: func(m *Model) { m.rmFocus = len(m.removeFields()) - 1; m.focusRemove() }}, back}
 	}
 	return nil
@@ -126,9 +122,6 @@ func (m *Model) fieldsGoRound() (round, last bool) {
 	case scrFindLogin:
 		return true, m.findFocus == 2
 	case scrRemove:
-		if m.uninstalling {
-			return true, m.rmFocus == len(m.uninstallFields())
-		}
 		return true, m.rmFocus == len(m.removeFields())-1
 	case scrServer:
 		return true, m.serverFocus == 1
@@ -229,9 +222,7 @@ func (m *Model) typing() bool {
 	switch m.scr {
 	case scrCode:
 		return !m.enrolled
-	case scrRemove:
-		return !(m.uninstalling && m.rmFocus == 0)
-	case scrFindLogin, scrServer, scrDBA:
+	case scrRemove, scrFindLogin, scrServer, scrDBA:
 		return true
 	case scrSignin:
 		return m.signinOpen && m.signinOpts[m.signinOpt] != optWindows

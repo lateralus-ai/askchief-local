@@ -8,7 +8,7 @@ unit tests, which cover the same logic with fakes.
 
 | Test | What it does |
 |---|---|
-| `TestInstallAsAService` | the setup (as an administrator), install as the service (on Windows: its Apps entry runs the copy under Program Files), queries through it (a SQL-login and, on Windows, a Windows-authentication connection), a repair, `uninstall --database` |
+| `TestInstallAsAService` | the setup (as an administrator), install as the service, queries through it (a SQL-login and, on Windows, a Windows-authentication connection), a repair, `uninstall --database` |
 | `TestUpdatesAndRemoteCare` | a release key made by the test and a local release server: v1 installed, updated to v2 (healthy), diagnostics and a restart through a fake relay, then a v3 that crashes at start rolled back to v2 and refused afterwards (about a minute: the test's configuration sets the waits to seconds) |
 
 Both need Go (the version in `go.mod`) and, on Linux, systemd and `sudo`

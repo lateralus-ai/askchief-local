@@ -89,9 +89,6 @@ type Options struct {
 	Service string
 	// ServiceInstalled: the service is installed already (a later run).
 	ServiceInstalled bool
-	// Uninstall opens the uninstall screen (Windows' Apps: `uninstall
-	// --interactive`); Cancel there ends the app with nothing touched.
-	Uninstall bool
 	// RestartService, when set, is how the installed service takes the new
 	// settings: it runs once they are applied, before the Done screen, which
 	// then says so. With it the bridge never runs in this window.
@@ -219,12 +216,9 @@ type Model struct {
 	dbItem        int
 	editName      string
 	serviceConfig bool
-	// uninstalling: the uninstall screen; dropLogins its choice to remove
-	// the SQL Server logins and permissions too.
-	uninstalling, dropLogins bool
-	serviceState             func() string
-	service                  string
-	runOpt                   int
+	serviceState  func() string
+	service       string
+	runOpt        int
 	// installed / runHere: what the "Run the bridge" screen did.
 	installed, runHere bool
 	serviceInstalled   bool
@@ -268,12 +262,7 @@ func New(ctx context.Context, o Options) *Model {
 	m.rdbUser = input("", false)
 	m.rdbPass = input("", true)
 	m.signinOpts = []string{optCreate, optWindows, optDBA}
-	if o.Uninstall {
-		m.laterRun = true
-		m.uninstalling, m.dropLogins = true, true
-		m.scr = scrRemove
-		m.focusRemove()
-	} else if o.Enrolled {
+	if o.Enrolled {
 		m.scr = scrHome
 		m.laterRun = true
 	} else {
@@ -301,9 +290,6 @@ func input(placeholder string, secret bool) textinput.Model {
 // Init starts the cursor blinking, and enrolls a code given on the command
 // line.
 func (m *Model) Init() tea.Cmd {
-	if m.uninstalling {
-		return textinput.Blink
-	}
 	if m.scr == scrCode && strings.TrimSpace(m.code.Value()) != "" {
 		return tea.Batch(textinput.Blink, m.enroll())
 	}
@@ -878,10 +864,6 @@ func (m *Model) toRemove() {
 }
 
 func (m *Model) focusRemove() {
-	if m.uninstalling {
-		m.focusUninstall()
-		return
-	}
 	fields := m.removeFields()
 	for i, f := range fields {
 		if i == m.rmFocus {
@@ -893,9 +875,6 @@ func (m *Model) focusRemove() {
 }
 
 func (m *Model) removeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if m.uninstalling {
-		return m.uninstallKey(k)
-	}
 	fields := m.removeFields()
 	switch k.String() {
 	case "esc":
@@ -990,9 +969,6 @@ func (m *Model) adminChecked(msg adminCheckedMsg) tea.Cmd {
 	if msg.user == "" {
 		at = 0
 	}
-	if m.uninstalling {
-		at++ // after the choice
-	}
 	m.rmFocus = at
 	m.focusRemove()
 	m.rmAdminPass.CursorEnd()
@@ -1001,24 +977,19 @@ func (m *Model) adminChecked(msg adminCheckedMsg) tea.Cmd {
 
 // removeRest removes the bridge's own logins (Backend.RemoveLogins), tells
 // Ask Chief, and deletes the bridge's settings here, after the service
-// (done so far). Uninstalling with the logins unticked leaves them.
+// (done so far).
 func (m *Model) removeRest(done []string) tea.Cmd {
 	user, pass := strings.TrimSpace(m.rmAdminUser.Value()), m.rmAdminPass.Value()
-	dropLogins := !m.uninstalling || m.dropLogins
 	conns := m.be.Connections()
 	m.busy = "Removing the bridge from this server…"
 	return func() tea.Msg {
-		if dropLogins {
-			for _, d := range m.be.RemoveLogins(m.ctx, user, pass) {
-				done = append(done, loginLine(d))
+		for _, d := range m.be.RemoveLogins(m.ctx, user, pass) {
+			done = append(done, loginLine(d))
+		}
+		for _, c := range conns {
+			if !c.CreatedLogin && c.Auth != "windows" {
+				done = append(done, fmt.Sprintf("· left the login %q on %s alone (not created by the setup)", c.Login, c.Server))
 			}
-			for _, c := range conns {
-				if !c.CreatedLogin && c.Auth != "windows" {
-					done = append(done, fmt.Sprintf("· left the login %q on %s alone (not created by the setup)", c.Login, c.Server))
-				}
-			}
-		} else if len(conns) > 0 {
-			done = append(done, "· left the SQL Server logins and permissions as they are")
 		}
 		if err := m.be.SelfRevoke(m.ctx); errors.Is(err, relay.ErrUnreachable) {
 			done = append(done, "! couldn't reach Ask Chief ("+err.Error()+"): revoke it in Ask Chief, Connectors → Organization → Bridges")

@@ -100,13 +100,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error: "+errServiceCopy)
 		os.Exit(1)
 	}
-	if refreshesApp(cmd, p.Elevated(), p.Installed()) {
-		// Every administrator's run refreshes the Apps entry and the
-		// uninstaller it runs (install.RegisterApp; `install` does it itself).
-		if err := p.RegisterApp(version); err != nil {
-			log.Warn("writing the Apps entry failed", "err", err)
-		}
-	}
 	var err error
 	switch cmd {
 	case "":
@@ -254,7 +247,7 @@ func installCmd(args []string) error {
 // installService installs the service (install.Install), and makes the
 // public status folder, where it tells everyone on the server how it is.
 func installService(ctx context.Context, out io.Writer) error {
-	if err := install.Install(ctx, install.System(), install.Options{Version: version}, out); err != nil {
+	if err := install.Install(ctx, install.System(), install.Options{}, out); err != nil {
 		return err
 	}
 	if err := install.PreparePublic(); err != nil && install.PublicStatusPath() != "" {
@@ -266,11 +259,8 @@ func installService(ctx context.Context, out io.Writer) error {
 // uninstallCmd removes the service, its files and its account; with
 // --database first the bridge's own SQL Server logins (removeLoginsCmd).
 func uninstallCmd(args []string, log *slog.Logger) error {
-	keep, dropDB, interactive := uninstallArgs(args)
+	keep, dropDB := uninstallArgs(args)
 	p := install.System()
-	if interactive {
-		return setup(setupArgs{path: p.ConfigPath()}, true, log)
-	}
 	if !keep {
 		// As "Remove the bridge" does: Ask Chief revokes it first.
 		if cfg, err := config.Load(p.ConfigPath()); err == nil {
@@ -291,16 +281,13 @@ func uninstallCmd(args []string, log *slog.Logger) error {
 	return install.Uninstall(p, keep, os.Stdout)
 }
 
-// uninstallArgs are uninstall's flags. --interactive (the command line of
-// the Apps entry, install.UninstallValues) opens the setup at its uninstall
-// screen.
-func uninstallArgs(args []string) (keep, dropDB, interactive bool) {
+// uninstallArgs are uninstall's flags.
+func uninstallArgs(args []string) (keep, dropDB bool) {
 	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
 	k := fs.Bool("keep-config", false, "keep the configuration")
 	d := fs.Bool("database", false, "also drop the SQL Server logins the setup created (and the Windows sign-in's), as Remove the bridge does")
-	i := fs.Bool("interactive", false, "the uninstall screen (what Windows' Apps runs)")
 	fs.Parse(args) //nolint:errcheck
-	return *k, *d, *i
+	return *k, *d
 }
 
 // removeDatabaseCmd removes one database without the screen (a server with
@@ -451,13 +438,12 @@ func configureCmd(args []string, log *slog.Logger) error {
 	fs.StringVar(&a.removeDB, "remove", "", "remove this database from the bridge: its grants revoked, the login and user the setup made dropped (unless shared), the settings saved, the service restarted (signs in with ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD, or asks; Windows: empty is your Windows account)")
 	fs.BoolVar(&a.sqlOnly, "sql-only", false, "with -remove: change nothing on the SQL Server, print its SQL for a DBA")
 	fs.Parse(args) //nolint:errcheck
-	return setup(a, false, log)
+	return setup(a, log)
 }
 
 // setup opens the setup app (or applies a selection, or removes a
-// database) on the configuration at a.path; uninstall opens it at the
-// uninstall screen (Windows' Apps).
-func setup(a setupArgs, uninstall bool, log *slog.Logger) error {
+// database) on the configuration at a.path.
+func setup(a setupArgs, log *slog.Logger) error {
 	p := install.System()
 	container := inContainer(os.Getenv, fileExists)
 	if a.path == serviceConfigPath() && !container {
@@ -515,9 +501,8 @@ func setup(a setupArgs, uninstall bool, log *slog.Logger) error {
 		Backend:    live,
 		Enrolled:   cfg.BridgeToken != "",
 		BridgeName: cfg.BridgeName, OrgName: cfg.OrgName,
-		Code:      strings.TrimSpace(a.code),
-		Windows:   runtime.GOOS == "windows",
-		Uninstall: uninstall,
+		Code:    strings.TrimSpace(a.code),
+		Windows: runtime.GOOS == "windows",
 	}
 	opts.Service, live.InstallService = serviceChoice(ctx, a.path, p.Installed(), container)
 	if serviceConfig {
@@ -550,7 +535,7 @@ func setup(a setupArgs, uninstall bool, log *slog.Logger) error {
 	if summary := app.Summary(); summary != "" {
 		fmt.Println(summary)
 		if !app.RunHere() {
-			// A window of its own (a UAC relaunch, Apps) would close on it.
+			// A window of its own (a UAC relaunch) would close on it.
 			defer pauseIfOwnWindow()
 		}
 	}
