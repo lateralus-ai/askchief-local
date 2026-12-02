@@ -39,10 +39,8 @@ type fake struct {
 	// dbs (it sees databases it can't read inside).
 	windowsDBs []configure.DatabaseChoice
 	// windowsDenied: the screen's own Windows account can't open the
-	// database (an ordinary window); resumes: what ContinueElevated saved.
+	// database.
 	windowsDenied bool
-	resumes       []Resume
-	elevateErr    error
 	// sqlErr: what a SQL login's sign-in meets (e.g. a Windows-only server)
 	sqlErr error
 	// removal
@@ -71,7 +69,7 @@ type fake struct {
 
 func (f *fake) UninstallService() error {
 	if f.noUninstall {
-		return errors.New("the administrator prompt was declined")
+		return errors.New("the service couldn't be stopped")
 	}
 	f.uninstalled = true
 	return nil
@@ -207,10 +205,6 @@ func (f *fake) Inspect(_ context.Context, d configure.Draft) (*configure.Inspect
 	}
 	return f.inspection, nil
 }
-func (f *fake) ContinueElevated(r Resume) error {
-	f.resumes = append(f.resumes, r)
-	return f.elevateErr
-}
 func (f *fake) Changes(d configure.Draft, c []configure.Choice) (*configure.Changes, error) {
 	f.choices = c
 	ch := *f.changes
@@ -232,7 +226,7 @@ func (f *fake) SaveScript(name, sql string) (string, error) {
 }
 func (f *fake) Install() error {
 	if f.noInstall {
-		return errors.New("the administrator prompt was declined")
+		return errors.New("the service didn't start")
 	}
 	return nil
 }
@@ -573,15 +567,15 @@ func appliedApp(f *fake, o Options) *Model {
 
 func TestRunTheBridgeOffersTheServiceThenThisWindow(t *testing.T) {
 	f := &fake{inspection: benefit(), noInstall: true}
-	m := appliedApp(f, Options{Service: "Windows service", Elevation: "Windows will ask for administrator permission for this step only."})
+	m := appliedApp(f, Options{Service: "Windows service"})
 	press(t, m, "enter")
 	see(t, m, "Run the bridge", "The bridge needs to keep running so Ask Chief can reach BDELIA.",
-		"Install it as a Windows service", "(recommended)", "administrator permission for this step only",
+		"Install it as a Windows service", "(recommended)",
 		"Just run it in this window for now", "askchief-bridge install")
-	// The administrator prompt declined: said, and "this window" is chosen.
+	// The install failed: said, and "this window" is chosen.
 	press(t, m, "enter")
 	run(m, installMsg{f.Install()})
-	see(t, m, "Not installed: the administrator prompt was declined.")
+	see(t, m, "Not installed: the service didn't start.")
 	if m.scr != scrRun || m.runOpt != runHere {
 		t.Fatalf("screen %v opt %v", m.scr, m.runOpt)
 	}
@@ -839,7 +833,7 @@ func TestHomeFinishesAnInterruptedInstall(t *testing.T) {
 		t.Fatal("no install started")
 	}
 	run(m, installMsg{f.Install()})
-	see(t, m, "Not installed: the administrator prompt was declined")
+	see(t, m, "Not installed: the service didn't start")
 	f.noInstall = false
 	run(m, installMsg{f.Install()})
 	see(t, m, "✓ Installed as a Windows service")
@@ -860,7 +854,7 @@ func TestRemoveTheBridgeFromThisServer(t *testing.T) {
 	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service", ServiceInstalled: true})
 	see(t, m, "r remove the bridge")
 	press(t, m, "r")
-	see(t, m, "Remove the bridge from this server", "stop and uninstall the service", "Windows asks for administrator permission",
+	see(t, m, "Remove the bridge from this server", "stop and uninstall the service",
 		`drop the SQL login "askchief" it created on localhost\SQLEXPRESS`, `the login "dba_made" on DB-02 is left alone`,
 		"delete its settings from this server", "tell Ask Chief to revoke it", "type the bridge's name (GCP Test)")
 	press(t, m, "tab", "tab", "wrong", "enter")
@@ -869,7 +863,7 @@ func TestRemoveTheBridgeFromThisServer(t *testing.T) {
 	m.rmFocus = 0
 	m.focusRemove()
 	press(t, m, "sa", "tab", "pw", "tab", "gcp test")
-	// Enter hands the terminal to the elevated uninstall (tea.Exec); the
+	// Enter hands the terminal to the uninstall (tea.Exec); the
 	// program then delivers its result, as here.
 	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd == nil {
 		t.Fatal("no uninstall started")
@@ -882,14 +876,14 @@ func TestRemoveTheBridgeFromThisServer(t *testing.T) {
 	}
 }
 
-func TestRemoveStopsWhenTheAdministratorPromptIsDeclined(t *testing.T) {
+func TestRemoveStopsWhenTheServiceCantBeUninstalled(t *testing.T) {
 	f := removable()
 	f.noUninstall = true
 	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service", ServiceInstalled: true})
 	press(t, m, "r", "sa", "tab", "pw", "tab", "GCP Test")
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	run(m, uninstallMsg{f.UninstallService()})
-	see(t, m, "Nothing was removed: the administrator prompt was declined")
+	see(t, m, "Nothing was removed: the service couldn't be stopped")
 	if m.scr != scrRemove || len(f.dropped) != 0 || f.revoked || f.forgot {
 		t.Fatalf("screen %v dropped %v revoked %v forgot %v", m.scr, f.dropped, f.revoked, f.forgot)
 	}

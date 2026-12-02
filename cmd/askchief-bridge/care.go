@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -168,9 +169,44 @@ func refreshesApp(cmd string, elevated, installed bool) bool {
 // serviceCopyElevated reports whether this process is an administrator's run
 // of the installed binary.
 func serviceCopyElevated(elevated bool, installed string) bool {
-	if !elevated || installed == "" {
+	return elevated && isServiceCopy(installed)
+}
+
+// isServiceCopy reports whether this process runs the installed binary (the
+// service's own copy).
+func isServiceCopy(installed string) bool {
+	if installed == "" {
 		return false
 	}
 	exe, err := os.Executable()
 	return err == nil && sameFile(exe, installed)
+}
+
+// adminCommand says whether cmd runs as an administrator (root on Linux):
+// the setup and the commands that change the machine, on Windows and Linux,
+// never in a container (which has no service and runs as its own user).
+func adminCommand(cmd, goos string, container bool) bool {
+	if container || (goos != "windows" && goos != "linux") {
+		return false
+	}
+	return slices.Contains([]string{"", "configure", "install", "uninstall", "restart"}, cmd)
+}
+
+// asAdministrator runs this program again with args as an administrator
+// (elevate: a UAC prompt, its window of its own; sudo in this terminal) and
+// returns the exit code to end with.
+func asAdministrator(args []string, elevate func(args ...string) (int, error), out io.Writer) int {
+	if runtime.GOOS == "windows" {
+		fmt.Fprintln(out, "This needs an administrator: it continues in the administrator window.")
+	}
+	code, err := elevate(args...)
+	switch {
+	case errors.Is(err, install.ErrDeclined):
+		fmt.Fprintln(out, "Nothing was changed: the administrator prompt was declined.")
+		return 1
+	case err != nil:
+		fmt.Fprintln(out, "error:", err)
+		return 1
+	}
+	return code
 }

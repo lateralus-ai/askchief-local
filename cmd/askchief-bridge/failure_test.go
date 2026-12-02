@@ -140,14 +140,6 @@ func TestTheServiceNeverOverwritesTheSetupsChanges(t *testing.T) {
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// The lock file an elevated setup made is given back with the settings.
-func TestGiveBackCoversTheLockFile(t *testing.T) {
-	path := filepath.Join("home", "config.json")
-	if got := setupFiles(path); len(got) != 3 || got[1] != config.LockPath(path) {
-		t.Fatalf("%v", got)
-	}
-}
-
 // A connection of a type or sign-in this version doesn't know (a newer
 // bridge's, after a rollback) never stops the bridge: it is set aside, the
 // others load.

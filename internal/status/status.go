@@ -108,8 +108,8 @@ func Healthy(s State, now time.Time) (bool, string) {
 // Public is what anyone on the server may read about the installed bridge
 // (no secrets): its name, its organization, its link to Ask Chief and the
 // databases it reads. The service writes it beside its private status, so
-// an ordinary window's Home can show what the service's own files, readable
-// only by administrators, would.
+// that `askchief-bridge status` works for anyone (the service's own files
+// are readable only by administrators).
 type Public struct {
 	State
 	Bridge       string           `json:"bridge,omitempty"`

@@ -19,7 +19,7 @@ func twoDBs() *fake {
 // service restarts without it.
 func TestRemovingADatabase(t *testing.T) {
 	f := twoDBs()
-	m, restarts := serviceApp(f, true, false)
+	m, restarts := serviceApp(f)
 	press(t, m, "enter") // BDEMO's screen
 	on(t, m, scrDB)
 	// After its other action, not first.
@@ -48,7 +48,7 @@ func TestRemovingADatabase(t *testing.T) {
 func TestRemovingADatabaseWithASharedLogin(t *testing.T) {
 	f := twoDBs()
 	f.sharedLogin = true
-	m, _ := serviceApp(f, true, false)
+	m, _ := serviceApp(f)
 	press(t, m, "enter", "x")
 	see(t, m, "the user of askchief in BDEMO is dropped", "The login stays:", "use it.")
 	notOn(t, m, "the login askchief and its user")
@@ -58,7 +58,7 @@ func TestRemovingADatabaseWithASharedLogin(t *testing.T) {
 // forgotten here.
 func TestRemovingADatabaseByTheDBA(t *testing.T) {
 	f := twoDBs()
-	m, restarts := serviceApp(f, true, false)
+	m, restarts := serviceApp(f)
 	press(t, m, "down", "enter", "x") // DANAOS: a login the setup didn't make
 	see(t, m, "The login dba_made isn't the setup's: it stays.")
 	useButton(t, m, "Change nothing on the SQL Server (give me the SQL)")
@@ -87,16 +87,4 @@ func TestRemovingADatabaseOffWindowsAsksForTheLogin(t *testing.T) {
 	if strings.Join(f.removedDBs, ",") != "BDEMO:sa:pw" {
 		t.Fatalf("removed %v", f.removedDBs)
 	}
-}
-
-// The administrator window opens right at removing it.
-func TestTheAdministratorWindowOpensAtRemovingADatabase(t *testing.T) {
-	f := twoDBs()
-	m, _ := serviceApp(f, true, false)
-	m.startResume = &Resume{Step: "remove-db", Conn: "BDEMO"}
-	drain(m, m.Init())
-	on(t, m, scrRemoveDB)
-	see(t, m, "Remove BDEMO")
-	press(t, m, "esc")
-	on(t, m, scrDB)
 }

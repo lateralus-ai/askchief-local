@@ -11,7 +11,7 @@ import (
 // sign-in is tried there again.
 func TestEditingADatabasesServer(t *testing.T) {
 	f := twoDBs()
-	m, _ := serviceApp(f, true, false)
+	m, _ := serviceApp(f)
 	press(t, m, "enter", "down") // BDEMO's screen, Edit the server
 	see(t, m, "▸ Edit the server")
 	press(t, m, "enter")
@@ -30,7 +30,7 @@ func TestEditingADatabasesServer(t *testing.T) {
 		t.Fatalf("inspected %+v", f.inspected)
 	}
 	// Esc on the server screen goes back to the database.
-	m, _ = serviceApp(f, true, false)
+	m, _ = serviceApp(f)
 	press(t, m, "enter", "down", "enter", "esc")
 	on(t, m, scrDB)
 }
@@ -56,7 +56,7 @@ func itoa(n int) string { return strconv.Itoa(n) }
 // restarts and rotates it (the 30-day rotation's own code).
 func TestRotatingAPasswordNow(t *testing.T) {
 	f := twoDBs()
-	m, restarts := serviceApp(f, true, false)
+	m, restarts := serviceApp(f)
 	press(t, m, "enter")
 	useButton(t, m, "Rotate the password now")
 	if strings.Join(f.rotateSoon, ",") != "BDEMO" || *restarts != 1 {
@@ -64,7 +64,7 @@ func TestRotatingAPasswordNow(t *testing.T) {
 	}
 	see(t, m, "rotates the password of askchief now")
 	// A DBA's login: no such button.
-	m, _ = serviceApp(f, true, false)
+	m, _ = serviceApp(f)
 	press(t, m, "down", "enter")
 	notOn(t, m, "Rotate the password now")
 }
@@ -74,7 +74,7 @@ func TestStoppingAndStartingTheService(t *testing.T) {
 	state := "running"
 	var did []string
 	m := newApp(twoDBs(), Options{Enrolled: true, BridgeName: "Office server", Windows: true, ServiceInstalled: true,
-		ServiceConfig: true, ServiceState: func() string { return state }, Elevated: true,
+		ServiceConfig: true, ServiceState: func() string { return state },
 		RestartService: func() error { return nil },
 		StopService:    func() error { did = append(did, "stop"); state = "stopped"; return nil },
 		StartService:   func() error { did = append(did, "start"); state = "running"; return nil }})
@@ -85,25 +85,5 @@ func TestStoppingAndStartingTheService(t *testing.T) {
 	see(t, m, "The service was started.", "[ Stop the service ]")
 	if strings.Join(did, ",") != "stop,start" {
 		t.Fatalf("did %v", did)
-	}
-}
-
-// From an ordinary window each of these opens the administrator window
-// right at it.
-func TestTheseChangesAskForAnAdministrator(t *testing.T) {
-	f := twoDBs()
-	for _, keys := range [][]string{{"enter", "down", "enter"}, {"enter", "p"}, {"t"}} {
-		m := newApp(f, Options{Enrolled: true, Windows: true, ServiceInstalled: true, ServiceConfig: true, CanElevate: true,
-			ServiceState: func() string { return "running" }, RestartService: func() error { return nil },
-			StopService: func() error { return nil }, StartService: func() error { return nil }})
-		press(t, m, keys...)
-		elevate(t, m, f)
-	}
-	var at []string
-	for _, r := range f.resumes {
-		at = append(at, r.Step+":"+r.Conn)
-	}
-	if strings.Join(at, " ") != "edit-server:BDEMO rotate:BDEMO stop:" {
-		t.Fatalf("opened at %v", at)
 	}
 }

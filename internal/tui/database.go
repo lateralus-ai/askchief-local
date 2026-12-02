@@ -48,9 +48,6 @@ func serverAndPort(s string) (string, int) {
 // rotateNow makes the login's password due, then restarts the service,
 // which rotates it at once (the same rotation as every 30 days).
 func (m *Model) rotateNow() tea.Cmd {
-	if m.needsAdmin() {
-		return m.asAdmin(Resume{Step: "rotate", Conn: m.dbConn.Name})
-	}
 	if err := m.be.RotateSoon(m.dbConn.Name); err != nil {
 		m.err = err.Error()
 		return nil
@@ -114,20 +111,11 @@ func (m *Model) dbKey(s string) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		if m.dbItem == 1 {
-			if m.needsAdmin() {
-				return m, m.asAdmin(Resume{Step: "edit-server", Conn: m.dbConn.Name})
-			}
 			m.startEditServer(m.dbConn)
 			return m, nil
 		}
-		if m.needsAdmin() {
-			return m, m.asAdmin(Resume{Step: "db", Conn: m.dbConn.Name})
-		}
 		m.startChange(m.dbConn)
 	case "x":
-		if m.needsAdmin() {
-			return m, m.asAdmin(Resume{Step: "remove-db", Conn: m.dbConn.Name})
-		}
 		m.toRemoveDB()
 	}
 	return m, nil

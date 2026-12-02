@@ -437,10 +437,6 @@ func (m *Model) batchInspected(msg batchInspectMsg) {
 				d = x
 			}
 		}
-		if m.mayElevate(msg.err, d) {
-			m.toElevate("Your Windows account can't open "+msg.errDB+" from this window.", m.resumeHere(), scrSignin)
-			return
-		}
 		m.signinFailed(msg.err, d, msg.errDB)
 		return
 	}

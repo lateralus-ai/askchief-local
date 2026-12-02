@@ -11,7 +11,7 @@ import (
 // --interactive): resumed at the uninstall step.
 func uninstallApp(f *fake) *Model {
 	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Windows: true, Service: "Windows service",
-		ServiceInstalled: true, Elevated: true, Resume: &Resume{Step: "uninstall"}})
+		ServiceInstalled: true, Uninstall: true})
 	m.Init()
 	return m
 }

@@ -15,19 +15,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/lateralus-ai/askchief-local/internal/config"
-	"github.com/lateralus-ai/askchief-local/internal/secret"
 	"github.com/lateralus-ai/askchief-local/internal/winsvc"
 )
-
-// UserConfigPath is the setup's configuration, in the user's profile.
-func UserConfigPath() string {
-	base := os.Getenv("LOCALAPPDATA")
-	if base == "" {
-		base, _ = os.UserConfigDir()
-	}
-	return filepath.Join(base, "AskChief", "Bridge", "config.json")
-}
 
 func programData() string {
 	if p := os.Getenv("ProgramData"); p != "" {
@@ -76,6 +65,14 @@ func (w windowsPlatform) RegisterService(restart time.Duration) error {
 	return winsvc.Install(w.BinaryPath(), w.ConfigPath(), restart)
 }
 
+// PrepareConfig makes the configuration's folder SYSTEM's and
+// Administrators' alone (and the service's account's, once the service is
+// registered), before the setup writes its settings there.
+func (w windowsPlatform) PrepareConfig() error {
+	st, err := winsvc.State()
+	return secureFolder(filepath.Dir(w.ConfigPath()), err == nil && st != "")
+}
+
 // SecureData gives the folder to SYSTEM, Administrators and the service's
 // account alone (no inherited access), and resets what is in it to inherit
 // that.
@@ -106,30 +103,6 @@ func secureFolder(dir string, withService bool) error {
 	if len(entries) > 0 {
 		if out, err := exec.Command("icacls", filepath.Join(dir, "*"), "/reset", "/T", "/C", "/Q").CombinedOutput(); err != nil {
 			return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
-		}
-	}
-	return nil
-}
-
-// ProtectForService re-protects the passwords with DPAPI machine scope: the
-// setup protected them for the user, whom the service is not.
-func (windowsPlatform) ProtectForService(c *config.Config) error {
-	secret.UseMachineScope()
-	for i := range c.Connections {
-		conn := &c.Connections[i]
-		pw, err := conn.Secret()
-		if err != nil {
-			return fmt.Errorf("connection %q: %w", conn.Name, err)
-		}
-		if err := conn.SetPassword(pw); err != nil {
-			return err
-		}
-		next, err := conn.NextSecret()
-		if err != nil {
-			return fmt.Errorf("connection %q: %w", conn.Name, err)
-		}
-		if err := conn.SetNextPassword(next); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -231,40 +204,6 @@ func Elevate(args ...string) (int, error) {
 		return 0, err
 	}
 	return int(code), nil
-}
-
-// StartElevated starts `<this program> <args>` as an administrator (a UAC
-// prompt) in a window of its own and returns as soon as it has started,
-// without waiting for it; ErrDeclined when the prompt was declined.
-func StartElevated(args ...string) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	params := make([]string, len(args))
-	for i, a := range args {
-		params[i] = syscall.EscapeArg(a)
-	}
-	verb, _ := windows.UTF16PtrFromString("runas")
-	file, _ := windows.UTF16PtrFromString(exe)
-	ps, _ := windows.UTF16PtrFromString(strings.Join(params, " "))
-	dir, _ := windows.UTF16PtrFromString(filepath.Dir(exe))
-	info := shellExecuteInfo{
-		fMask:        seeMaskNoAsync,
-		lpVerb:       verb,
-		lpFile:       file,
-		lpParameters: ps,
-		lpDirectory:  dir,
-		nShow:        windows.SW_SHOWNORMAL,
-	}
-	info.cbSize = uint32(unsafe.Sizeof(info))
-	if r, _, e := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&info))); r == 0 {
-		if errors.Is(e, windows.ERROR_CANCELLED) {
-			return ErrDeclined
-		}
-		return fmt.Errorf("starting it as an administrator: %w", e)
-	}
-	return nil
 }
 
 const (

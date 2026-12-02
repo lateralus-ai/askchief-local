@@ -254,23 +254,19 @@ func TestUpdatesAndRemoteCare(t *testing.T) {
 		exec.Command(v1, "uninstall").Run()         //nolint:errcheck // Windows
 	})
 	work := t.TempDir()
-	setup := filepath.Join(work, "user", "config.json")
 	selection := filepath.Join(work, "selection.json")
 	write(t, selection, map[string]any{"connections": []any{}})
-	bridge(t, v1, false, "configure", "-config", setup, "-code", "enr-up", "-relay", relayURL, "-selection", selection)
+	bridge(t, v1, true, "configure", "-code", "enr-up", "-relay", relayURL, "-selection", selection)
 	// Waits of seconds, not minutes: the configuration's timings.
 	var cfg map[string]any
-	raw, err := os.ReadFile(setup)
-	if err != nil {
-		t.Fatal(err)
-	}
-	json.Unmarshal(raw, &cfg) //nolint:errcheck
+	json.Unmarshal(serviceFile(t, nil), &cfg) //nolint:errcheck
 	cfg["timings"] = map[string]int{
 		"heartbeat_seconds": 2, "update_probation_seconds": 60, "update_stable_seconds": 4,
 		"update_check_seconds": 1, "service_restart_seconds": 2,
 	}
-	write(t, setup, cfg)
-	t.Log(bridge(t, v1, true, "install", "--from-setup", setup))
+	b, _ := json.MarshalIndent(cfg, "", "  ")
+	serviceFile(t, b)
+	t.Log(bridge(t, v1, true, "install"))
 
 	hb := r.await(t, "v1 connects", 2*time.Minute, func(hb map[string]any) bool { return hb["version"] == "v9.0.1" })
 	wantRuntime := "systemd"
@@ -363,4 +359,35 @@ func adminRun(exe string, args ...string) (string, error) {
 	}
 	out, err := exec.Command(name, argv...).CombinedOutput()
 	return string(out), err
+}
+
+// serviceFile reads the service's configuration (an administrator's file),
+// or writes it when b is given (Linux: through sudo).
+func serviceFile(t *testing.T, b []byte) []byte {
+	t.Helper()
+	path := filepath.Join(os.Getenv("ProgramData"), "AskChief", "Bridge", "config.json")
+	if runtime.GOOS == "linux" {
+		path = "/etc/askchief-bridge/config.json"
+		cmd := exec.Command("sudo", "cat", path)
+		if b != nil {
+			cmd = exec.Command("sudo", "tee", path)
+			cmd.Stdin = bytes.NewReader(b)
+		}
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		return out
+	}
+	if b != nil {
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	out, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

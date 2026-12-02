@@ -18,7 +18,7 @@ func TestDriverErrorsReadAsSentences(t *testing.T) {
 		d    configure.Draft
 		want string
 	}{
-		{open, win, "Your Windows account can't open BDEMO from this window."},
+		{open, win, "Your Windows account can't open BDEMO: it has no access there, even as administrator."},
 		{open, sa, `The login "sa" can't open BDEMO: it has no access`},
 		{open, dba, `The login "reader" can't open BDEMO`},
 		{errors.New("mssql: login error: Login failed for user 'sa'."), sa, `The login "sa" can't sign in to DB-01: check the name and password.`},
