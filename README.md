@@ -69,6 +69,12 @@ server, as someone allowed to manage logins on the database server:
 askchief-bridge configure
 ```
 
+The setup runs as an administrator (root on Linux): started otherwise, it
+asks for that first (Windows' UAC prompt, then it opens in an administrator
+window; `sudo` in the same terminal on Linux, refused plainly where there is
+no sudo) and keeps its settings where the service reads them. Declined,
+nothing has changed.
+
 It is an app in the terminal (PowerShell, Windows Terminal, an SSH session or
 a Linux console; nothing is served on the network). On a server with no bridge
 yet it first asks for the setup code, then shows the bridge's name and
@@ -98,19 +104,11 @@ Systems found later and not set up yet are listed on Home
 (`+ DANAOS found in DANAOS_PROD: add it`). A database your account can see
 but not read inside isn't hidden: it is listed to check
 (`+ BDEMO on localhost\SQLEXPRESS: check what it is`), with an administrator
-login or by continuing as administrator.
+login.
 
-**Administrator windows.** Windows uses an administrator's rights only in a
-window started as administrator, so SQL Server, which lets the
-Administrators group in, may not let your account in from an ordinary
-window. When Windows sign-in can't open the database for that reason, the
-setup offers **Continue as administrator**: after the UAC prompt it carries
-on in an administrator window at the same step, with the same choices (and
-installing the service there asks nothing more); declined, nothing has
-changed. On Linux the same is done with sudo. Errors from SQL Server are
-shown as what happened and what to do, with the driver's own text on a
-details line. The steps, for a database set up
-by hand:
+Errors from SQL Server are shown as what happened and what to do, with the
+driver's own text on a details line. The steps, for a database set up by
+hand:
 
 1. **Database server:** a SQL Server found on this machine is suggested
    (with several, ←/→ switches between them; or type another;
@@ -153,22 +151,17 @@ by hand:
    can read exactly that.
 
 Once the bridge is installed as a service, running the program again opens
-on its **Home**, the same from an ordinary window or an administrator's: the
-service's state, then the databases it reads (Enter on one to change what
-Ask Chief may read there, or add one), **Restart the service** and **Remove
-the bridge**. An ordinary window, which can't open the service's own
-files, reads what the service publishes for everyone on the server (no
-secrets: its name, organization, link to Ask Chief, version and databases;
+on its **Home**: the service's state, then the databases it reads (Enter on
+one to change what Ask Chief may read there, or add one), **Restart the
+service** and **Remove the bridge**. After the service's settings change,
+the service restarts to take them. It never asks for a setup code again, and
+never runs a second bridge in a window beside the service (`askchief-bridge
+run` refuses while the service runs on the same configuration). What the
+service publishes for everyone on the server (no secrets: its name,
+organization, link to Ask Chief, version and databases;
 `ProgramData\AskChief\Public\status.json`,
-`/var/lib/askchief-bridge/public/status.json`). From an ordinary window
-each change asks for an administrator and the administrator window opens
-right at it (the change is handed over in a file in your own profile,
-`configure -resume <file>`, which the administrator window reads and
-deletes; nothing is written beside the service's files); after the service's
-settings change, the service restarts to take them. It never asks for a
-setup code again, and never runs a second bridge in a window beside the
-service (`askchief-bridge run` refuses while the service runs on the same
-configuration).
+`/var/lib/askchief-bridge/public/status.json`) is what `askchief-bridge
+status` reads, without an administrator.
 
 **Removing one database:** on Home, Enter on it, then **Remove this
 database**. A plain box says what happens: Ask Chief stops reading it; the
@@ -195,10 +188,21 @@ unreachable: it says so and goes on). A rename on Ask Chief's Connectors page
 reaches the running bridge (`bridge/identity`), and Home shows the new name.
 
 **Uninstalling on Windows:** the bridge is in **Settings → Apps** (and
-Programs and Features) as *Ask Chief bridge* by Lateralus. Uninstall opens
-the bridge's own screen: what goes (the service, the program and its
-settings, its Apps entry; Ask Chief revokes the bridge), with **Also remove
-the bridge's SQL Server logins and permissions** ticked unless you untick it.
+Programs and Features) as *Ask Chief bridge* by Lateralus. Uninstall asks
+for an administrator, then opens the bridge's own screen: what goes (the
+service, the program and its settings, its Apps entry; Ask Chief revokes the
+bridge), with **Also remove the bridge's SQL Server logins and permissions**
+ticked unless you untick it. The entry runs a copy of the program in
+`C:\Program Files\AskChief\Bridge`, which only administrators may change
+(never the service's own copy, see [Updates](#updates)). Every
+administrator's run of the program (the setup, `configure`, `install`,
+`restart`) refreshes that copy to itself and writes the entry again; the
+service never touches either, so the copy is the version of the last
+administrator's run, which is enough to uninstall any later one. Installs
+made by v0.5.6 to v0.6.3 have an entry that can't uninstall (it runs the
+service's copy, which refuses to run as an administrator): it is fixed the
+next time an administrator runs the setup (`askchief-bridge`) or any of
+those commands; until then, uninstall with `askchief-bridge uninstall`.
 
 Run it again any time: it opens on **Home**: the bridge, its organization,
 whether it is registered with Ask Chief, whether it is running (online as a
@@ -233,18 +237,15 @@ Download the release for your server from this repository's
 it (see [Verifying what you install](#verifying-what-you-install)) before
 running it.
 
-1. **Run it, as yourself** (no administrator needed): the setup asks for the
-   setup code, then for your database and what Ask Chief may read. It keeps
-   what you chose in your own profile (Windows: `%LOCALAPPDATA%\AskChief\Bridge`,
-   the database password encrypted with DPAPI for you; Linux:
-   `~/.config/askchief-bridge`, readable by you only).
+1. **Run it.** It asks for an administrator first (Windows' UAC prompt; on
+   Linux `sudo`). The setup asks for the setup code, then for your database
+   and what Ask Chief may read, and keeps what you chose in the service's
+   protected folder (below; on Windows the database password encrypted with
+   DPAPI for the machine).
 2. **Install it as a service** on the setup's last screen, *Run the bridge*
-   (or **just run it in this window** for now). Only this step needs
-   an administrator: on Windows a UAC prompt, on Linux `sudo` in the same
-   terminal. It copies the program to its place, moves your configuration to
-   the service's protected folder (deleting your copy), registers and starts
-   the service and waits until it is connected. Declined? Run it in a window
-   instead (`askchief-bridge run`), or install later (`askchief-bridge install`).
+   (or **just run it in this window** for now). It copies the program to its
+   place, registers and starts the service, lists it in Windows' Apps and
+   waits until it is connected. Or install later (`askchief-bridge install`).
 
 | | Windows | Linux |
 |---|---|---|
@@ -256,32 +257,35 @@ running it.
 
 The program sits in a folder the service's account may change, so that it can
 update itself (see [Updates](#updates)). For the same reason that copy never
-runs as an administrator: run the commands below (install, configure,
-uninstall, status) with the program you downloaded.
+runs as an administrator: run the commands below with the program you
+downloaded (or, on Windows, the copy in `C:\Program Files\AskChief\Bridge`).
+They ask for an administrator when started without one; for a script, run
+them from an administrator's terminal (or as root): the UAC prompt opens a
+window of its own, without the terminal's environment variables, and `sudo`
+keeps only the `ASKCHIEF_*` ones.
 
 With **Windows authentication** the setup grants the tables to the login
 `NT SERVICE\askchief-bridge`, the service's own account, which exists only
 once the service is installed: on a first setup, the setup saves the
 connection, changes nothing on the SQL Server, and creates that login and its
-grants right after installing (as you: your Windows account must be a SQL
-Server administrator). A declined install changes nothing. The SQL Server must accept TCP
+grants right after installing (your Windows account must be a SQL Server
+administrator). A declined install changes nothing. The SQL Server must accept TCP
 connections; a named instance is written `SERVER\INSTANCE`.
 
 Other commands:
 
 - `askchief-bridge install`: repair or update the service (keeps its
   configuration); run the new version's binary to update.
-- `askchief-bridge configure -config <the service's configuration>` as an
-  administrator, then `askchief-bridge install`: change what Ask Chief may read.
-- `askchief-bridge uninstall [--keep-config] [--database]` as an administrator:
-  removes the service, its program, files and account; `--database` first
+- `askchief-bridge configure`: change what Ask Chief may read (Home).
+- `askchief-bridge uninstall [--keep-config] [--database]`: removes the service, its program, files and account; `--database` first
   removes the bridge's own SQL Server logins as **Remove the bridge** does
   (the setup's and the Windows sign-in's; a shared login with the last
   database using it), signing in with `ASKCHIEF_ADMIN_USER` /
   `ASKCHIEF_ADMIN_PASSWORD`, else asked once per server (Windows: your
   Windows account). If one can't be removed, nothing is uninstalled.
 - `askchief-bridge run`: run in the foreground, without installing (testing).
-- `askchief-bridge status`: is the installed bridge connected?
+- `askchief-bridge status`: is the installed bridge connected? (No
+  administrator needed: it reads the service's public status.)
 
 ### Updates
 

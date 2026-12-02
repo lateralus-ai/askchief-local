@@ -92,7 +92,7 @@ func on(t *testing.T, m *Model, want screen) {
 func TestTheFirstRunByButtonsAlone(t *testing.T) {
 	f := &fake{inspection: benefit(), dbs: deliaDBs(), changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA",
 		CreateLogin: true, Tables: 3, Statements: []string{"GRANT SELECT ON OBJECT::[dbo].[PLWO] TO [askchief];"}}}
-	m := newApp(f, Options{Service: "Windows service", Elevation: "Windows will ask."})
+	m := newApp(f, Options{Service: "Windows service"})
 	on(t, m, scrCode)
 	press(t, m, "ACB-GOOD")
 	useButton(t, m, "Continue") // check the code
@@ -209,22 +209,11 @@ func TestRemoveButton(t *testing.T) {
 	see(t, m, "Type the bridge's name, GCP Test")
 }
 
-// Found on this machine, then Windows sign-in refused: the administrator
-// screen; and the look-for-databases and check-what's-in screens.
-func TestFoundElevateAndCheckButtons(t *testing.T) {
-	f := benefitHere()
-	m := newApp(f, winOpts())
-	press(t, m, "enter")
-	on(t, m, scrFound)
-	useButton(t, m, "Set up")
-	on(t, m, scrSignin)
-	signinWindows(t, m)
-	on(t, m, scrElevate)
-	useButton(t, m, "Back")
-	on(t, m, scrSignin)
-
-	f = fastFake(configure.DatabaseChoice{Name: "BDEMO", Product: "Benefit ERP"})
-	m = newApp(f, Options{Enrolled: true, Windows: true})
+// Found on this machine: the look-for-databases and check-what's-in
+// screens.
+func TestFoundAndCheckButtons(t *testing.T) {
+	f := fastFake(configure.DatabaseChoice{Name: "BDEMO", Product: "Benefit ERP"})
+	m := newApp(f, Options{Enrolled: true, Windows: true})
 	press(t, m, "enter")
 	on(t, m, scrFindLogin)
 	press(t, m, "sa", "tab", "pw")
@@ -240,7 +229,7 @@ func TestFoundElevateAndCheckButtons(t *testing.T) {
 	drain(m, m.Init())
 	press(t, m, "enter")
 	on(t, m, scrCheck)
-	press(t, m, "down", "enter") // the SQL Server login's fields
+	press(t, m, "enter") // the SQL Server login's fields
 	press(t, m, "sa")
 	useButton(t, m, "Back")
 	if m.checkFocus != 0 {
@@ -294,21 +283,9 @@ func TestShortcutsStillWorkOnAButton(t *testing.T) {
 	}
 }
 
-// The administrator screen's Continue continues as administrator; the
-// removed screen's Done ends the app.
-func TestElevateContinueAndRemovedDone(t *testing.T) {
-	f := benefitHere()
-	m := newApp(f, winOpts())
-	press(t, m, "enter")
-	useButton(t, m, "Set up")
-	signinWindows(t, m)
-	on(t, m, scrElevate)
-	useButton(t, m, "Continue")
-	if m.pending == nil || m.pending.Draft.Database != "BDEMO" {
-		t.Fatalf("not continuing as administrator:\n%s", m.View())
-	}
-
-	m = newApp(&fake{}, Options{Enrolled: true, BridgeName: "GCP Test"})
+// The removed screen's Done ends the app.
+func TestRemovedDone(t *testing.T) {
+	m := newApp(&fake{}, Options{Enrolled: true, BridgeName: "GCP Test"})
 	m.scr = scrRemoved
 	if !useButton(t, m, "Done") {
 		t.Fatal("Done didn't end the app")

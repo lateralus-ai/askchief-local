@@ -12,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/lateralus-ai/askchief-local/internal/config"
 )
 
 const (
@@ -26,15 +24,6 @@ const (
 	linuxConfig = "/etc/askchief-bridge/config.json"
 	linuxUnit   = "/etc/systemd/system/askchief-bridge.service"
 )
-
-// UserConfigPath is the setup's configuration, in the user's profile.
-func UserConfigPath() string {
-	base, err := os.UserConfigDir()
-	if err != nil {
-		base = filepath.Join(os.Getenv("HOME"), ".config")
-	}
-	return filepath.Join(base, "askchief-bridge", "config.json")
-}
 
 // System is this machine's platform.
 func System() Platform { return linuxPlatform{run: runCmd} }
@@ -205,9 +194,19 @@ func (linuxPlatform) SecureData() error {
 	})
 }
 
-// ProtectForService has nothing to do: on Linux the folder's access is the
-// protection.
-func (linuxPlatform) ProtectForService(*config.Config) error { return nil }
+// PrepareConfig makes /etc/askchief-bridge (0700) before the setup writes
+// its settings there: root's until the install gives it to the service's
+// user (SecureData).
+func (linuxPlatform) PrepareConfig() error {
+	dir := filepath.Dir(linuxConfig)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o700)
+}
+
+// RegisterApp: Linux has no list of apps to be removed from (Windows' Apps).
+func (linuxPlatform) RegisterApp(string) error { return nil }
 
 func (l linuxPlatform) Start() error { return l.run("systemctl", "restart", "askchief-bridge") }
 func (l linuxPlatform) Stop() error  { return l.run("systemctl", "stop", "askchief-bridge") }
@@ -238,14 +237,18 @@ func (l linuxPlatform) RemoveAccount() error {
 }
 
 // Elevate runs `sudo <this program> <args>` in this terminal and waits for
-// it, returning its exit code. (sudo's own refusal is an exit code too;
-// InstallElevated tells it apart by the result file.)
+// it, returning its exit code. The ASKCHIEF_* variables set here go along
+// (sudo drops the environment otherwise). No sudo: ErrNoSudo.
 func Elevate(args ...string) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return 0, err
 	}
-	cmd := exec.Command("sudo", append([]string{exe}, args...)...)
+	sudo, err := exec.LookPath("sudo")
+	if err != nil {
+		return 0, ErrNoSudo
+	}
+	cmd := exec.Command(sudo, sudoArgs(exe, args, os.Environ())...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	err = cmd.Run()
 	var exit *exec.ExitError
@@ -253,13 +256,6 @@ func Elevate(args ...string) (int, error) {
 		return exit.ExitCode(), nil
 	}
 	return 0, err
-}
-
-// StartElevated on Linux is Elevate: sudo runs in this same terminal, so
-// "started" is "ran" (it returns when that run ends).
-func StartElevated(args ...string) error {
-	_, err := Elevate(args...)
-	return err
 }
 
 // OwnWindow is false on Linux: sudo runs in the same terminal.

@@ -2,15 +2,17 @@
 
 // Package it is the end-to-end test of the self-installing bridge, run in CI
 // on Windows (SQL Server Express) and Linux (SQL Server in a container,
-// systemd): the setup as the user with a setup code against a fake relay,
-// `install --from-setup` (moving the configuration in and starting the
-// service), queries through the service, a repair, `uninstall --database`.
+// systemd): the setup with a setup code against a fake relay (as an
+// administrator, on the service's configuration), `install` (starting the
+// service; on Windows its Apps entry, run from the copy under Program
+// Files), queries through the service, a repair, `uninstall --database`.
 //
 // It changes the machine (a service, its files and account, SQL Server
 // logins, a database), so it runs only with ASKCHIEF_INSTALL_IT=1 and:
 // ASKCHIEF_BRIDGE_EXE (the built bridge), ASKCHIEF_IT_SERVER (e.g.
-// localhost\SQLEXPRESS or localhost), ASKCHIEF_IT_SA_PASSWORD. On Linux the
-// install and uninstall run under sudo.
+// localhost\SQLEXPRESS or localhost), ASKCHIEF_IT_SA_PASSWORD. On Windows
+// it runs in an administrator's terminal; on Linux the setup, install and
+// uninstall run under sudo.
 package it
 
 import (
@@ -121,7 +123,7 @@ func bridge(t *testing.T, exe string, admin bool, args ...string) string {
 	t.Helper()
 	name, argv := exe, args
 	if admin && runtime.GOOS == "linux" {
-		name, argv = "sudo", append([]string{"--preserve-env=ASKCHIEF_ADMIN_USER,ASKCHIEF_ADMIN_PASSWORD", exe}, args...)
+		name, argv = "sudo", append([]string{"--preserve-env=ASKCHIEF_ADMIN_USER,ASKCHIEF_ADMIN_PASSWORD,ASKCHIEF_IT_SA_PASSWORD", exe}, args...)
 	}
 	cmd := exec.Command(name, argv...)
 	for _, kv := range os.Environ() {
@@ -174,10 +176,10 @@ func TestInstallAsAService(t *testing.T) {
 	go http.Serve(ln, r) //nolint:errcheck
 	relayURL := "http://" + ln.Addr().String()
 
-	// The setup, as the user: a SQL-login connection (and on Windows a
-	// Windows-authentication one, granted to the service's account).
+	// The setup, as an administrator: a SQL-login connection (and on
+	// Windows a Windows-authentication one, granted to the service's
+	// account).
 	work := t.TempDir()
-	setup := filepath.Join(work, "user", "config.json")
 	conns := []any{map[string]any{"name": "sql", "server": server, "database": database, "encrypt": "disable",
 		"auth": "sql", "mode": "create", "admin_user": "sa", "admin_password_env": "ASKCHIEF_IT_SA_PASSWORD",
 		"objects": []map[string]any{{"key": "dbo.orders"}}}}
@@ -196,11 +198,11 @@ func TestInstallAsAService(t *testing.T) {
 	}
 	first := filepath.Join(work, "selection-sql.json")
 	write(t, first, map[string]any{"connections": conns[:1]})
-	bridge(t, exe, false, "configure", "-config", setup, "-code", "enr-it", "-relay", relayURL, "-selection", first)
-	out := bridge(t, exe, true, "install", "--from-setup", setup)
+	bridge(t, exe, true, "configure", "-code", "enr-it", "-relay", relayURL, "-selection", first)
+	out := bridge(t, exe, true, "install")
 	t.Log(out)
-	if _, err := os.Stat(setup); !os.IsNotExist(err) {
-		t.Fatal("the setup's copy (with its credential) was left in the user's profile")
+	if runtime.GOOS == "windows" {
+		appsEntryRunsTheUninstaller(t)
 	}
 	select {
 	case <-r.conns:
@@ -214,7 +216,7 @@ func TestInstallAsAService(t *testing.T) {
 		// restarts with it.
 		second := filepath.Join(work, "selection-win.json")
 		write(t, second, map[string]any{"connections": conns[1:]})
-		bridge(t, exe, true, "configure", "-config", serviceConfig(), "-selection", second)
+		bridge(t, exe, true, "configure", "-selection", second)
 		bridge(t, exe, true, "install")
 		select {
 		case <-r.conns:
@@ -261,8 +263,18 @@ func TestInstallAsAService(t *testing.T) {
 	}
 }
 
-func serviceConfig() string {
-	return filepath.Join(os.Getenv("ProgramData"), "AskChief", "Bridge", "config.json")
+// appsEntryRunsTheUninstaller: the Apps entry runs the copy under Program
+// Files (only administrators may change it), never the service's own.
+func appsEntryRunsTheUninstaller(t *testing.T) {
+	t.Helper()
+	uninstaller := filepath.Join(os.Getenv("ProgramFiles"), "AskChief", "Bridge", "askchief-bridge.exe")
+	out, err := exec.Command("reg", "query", `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AskChiefBridge`, "/v", "UninstallString").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), `"`+uninstaller+`" uninstall --interactive`) {
+		t.Fatalf("the Apps entry: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(uninstaller); err != nil {
+		t.Fatalf("the uninstaller: %v", err)
+	}
 }
 
 func leftovers() []string {

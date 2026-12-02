@@ -41,9 +41,7 @@ const (
 	scrDone
 	scrRemove
 	scrRemoved
-	scrElevate
 	scrCheck
-	scrContinued
 	// scrDB is one database's screen (Enter on it on Home); scrRemoveDB
 	// removing it.
 	scrDB
@@ -87,17 +85,13 @@ type Options struct {
 	// running."). Empty: "Saved."
 	Finish string
 	// Service names the service the "Run the bridge" screen offers to install
-	// ("Windows service", "systemd service"); empty: no such screen. Elevation
-	// says what installing asks for ("Windows will ask for administrator
-	// permission for this step only.").
-	Service, Elevation string
+	// ("Windows service", "systemd service"); empty: no such screen.
+	Service string
 	// ServiceInstalled: the service is installed already (a later run).
 	ServiceInstalled bool
-	// Elevated: this run is an administrator's (or root's). CanElevate: the
-	// setup can continue in an administrator window (Backend.ContinueElevated).
-	Elevated, CanElevate bool
-	// Resume: an elevated run picks up here.
-	Resume *Resume
+	// Uninstall opens the uninstall screen (Windows' Apps: `uninstall
+	// --interactive`); Cancel there ends the app with nothing touched.
+	Uninstall bool
 	// RestartService, when set, is how the installed service takes the new
 	// settings: it runs once they are applied, before the Done screen, which
 	// then says so. With it the bridge never runs in this window.
@@ -105,14 +99,10 @@ type Options struct {
 	// StopService and StartService stop and start the installed service
 	// (Home's Stop / Start the service, beside Restart).
 	StopService, StartService func() error
-	// ServiceConfig: this is the installed service's own configuration. From
-	// an ordinary window, each change on Home starts this setup again as an
-	// administrator, right at that change. ServiceState is the service's
-	// state ("running", "stopped", ...). Locked: the configuration can't be
-	// read from this window (Home shows the service's state alone).
+	// ServiceConfig: this is the installed service's own configuration.
+	// ServiceState is the service's state ("running", "stopped", ...).
 	ServiceConfig bool
 	ServiceState  func() string
-	Locked        bool
 }
 
 // Run choices on the "Run the bridge" screen.
@@ -143,16 +133,7 @@ type Model struct {
 	width, height     int
 	busy, err, notice string
 	// errRaw is the driver's own text of err (errFor), for the details line.
-	errRaw, errFor string
-	// elevated: this run is an administrator's (or root); canElevate: an
-	// administrator window can be offered. pending is the state an elevated
-	// run resumes; startResume the one this run was started with.
-	elevated, canElevate bool
-	pending, startResume *Resume
-	elevateWhy           string
-	elevateBack          screen
-	elevateCursor        int
-	continued            bool
+	errRaw, errFor       string
 	checkDB              foundDB
 	checkBack            screen
 	checkOpt, checkFocus int
@@ -242,8 +223,7 @@ type Model struct {
 	// the SQL Server logins and permissions too.
 	uninstalling, dropLogins bool
 	serviceState             func() string
-	locked                   bool
-	service, elevation       string
+	service                  string
 	runOpt                   int
 	// installed / runHere: what the "Run the bridge" screen did.
 	installed, runHere bool
@@ -270,9 +250,8 @@ func New(ctx context.Context, o Options) *Model {
 	host, _ := os.Hostname()
 	m := &Model{ctx: ctx, windows: o.Windows, enrolled: o.Enrolled, hostname: host,
 		bridgeName: o.BridgeName, orgName: o.OrgName, finish: o.Finish, restartService: o.RestartService, stopService: o.StopService, startService: o.StartService,
-		serviceConfig: o.ServiceConfig, serviceState: o.ServiceState, locked: o.Locked,
-		service: o.Service, elevation: o.Elevation, serviceInstalled: o.ServiceInstalled,
-		elevated: o.Elevated, canElevate: o.CanElevate, startResume: o.Resume}
+		serviceConfig: o.ServiceConfig, serviceState: o.ServiceState,
+		service: o.Service, serviceInstalled: o.ServiceInstalled}
 	m.be = revocationWatch{Backend: o.Backend, revoked: &m.revoked}
 	m.code = input("ACB-XXXX-XXXX-XXXX-XXXX-XXXX", false)
 	m.code.CharLimit = 64
@@ -289,7 +268,12 @@ func New(ctx context.Context, o Options) *Model {
 	m.rdbUser = input("", false)
 	m.rdbPass = input("", true)
 	m.signinOpts = []string{optCreate, optWindows, optDBA}
-	if o.Enrolled {
+	if o.Uninstall {
+		m.laterRun = true
+		m.uninstalling, m.dropLogins = true, true
+		m.scr = scrRemove
+		m.focusRemove()
+	} else if o.Enrolled {
 		m.scr = scrHome
 		m.laterRun = true
 	} else {
@@ -317,11 +301,7 @@ func input(placeholder string, secret bool) textinput.Model {
 // Init starts the cursor blinking, and enrolls a code given on the command
 // line.
 func (m *Model) Init() tea.Cmd {
-	if r := m.startResume; r != nil {
-		m.startResume = nil
-		if cmd := m.resume(*r); cmd != nil {
-			return tea.Batch(textinput.Blink, cmd)
-		}
+	if m.uninstalling {
 		return textinput.Blink
 	}
 	if m.scr == scrCode && strings.TrimSpace(m.code.Value()) != "" {
@@ -469,11 +449,11 @@ func ProgramOptions(extra ...tea.ProgramOption) []tea.ProgramOption {
 }
 
 // Summary is what stays in the terminal once the app ends: the last screen
-// when it said how things ended (all set, removed, continued as
-// administrator), without its buttons and keys; else nothing.
+// when it said how things ended (all set, removed), without its buttons
+// and keys; else nothing.
 func (m *Model) Summary() string {
 	switch m.scr {
-	case scrDone, scrRemoved, scrContinued:
+	case scrDone, scrRemoved:
 	default:
 		return ""
 	}
@@ -526,8 +506,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case scanMsg:
 		m.scanned(msg)
 		return m, nil
-	case elevatedMsg:
-		return m.handleElevated(msg)
 	case batchInspectMsg:
 		m.batchInspected(msg)
 		return m, nil
@@ -601,10 +579,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.err != nil {
-			if m.mayElevate(msg.err, m.draft) {
-				m.toElevate("Your Windows account can't list the databases on "+m.draft.Server+" from this window.", m.resumeHere(), scrSignin)
-				return m, nil
-			}
 			var listErr *configure.ListError
 			if !errors.As(msg.err, &listErr) {
 				// The sign-in itself failed: it stays on this step.
@@ -621,10 +595,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case inspectMsg:
 		m.busy = ""
 		if msg.err != nil {
-			if m.mayElevate(msg.err, m.draft) {
-				m.toElevate("Your Windows account can't open "+m.draft.Database+" from this window.", m.resumeHere(), scrSignin)
-				return m, nil
-			}
 			if m.scr == scrSignin {
 				m.signinFailed(msg.err, m.draft, "")
 				return m, nil
@@ -768,12 +738,8 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.findLoginKey(k)
 	case scrFound:
 		return m.foundKey(s)
-	case scrElevate:
-		return m.elevateKey(s)
 	case scrCheck:
 		return m.checkKey(k)
-	case scrContinued:
-		return m, tea.Quit
 	case scrServer:
 		return m.serverKey(k)
 	case scrSignin:
@@ -824,8 +790,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.scr = scrDone
 				return m, nil
 			}
-			// The install gets the terminal (sudo asks for a password here;
-			// Windows shows its own permission prompt).
+			// The install gets the terminal.
 			return m, tea.Exec(execFunc(m.be.Install), func(err error) tea.Msg { return installMsg{err} })
 		}
 		return m, nil
@@ -879,29 +844,11 @@ type (
 	}
 )
 
-// needsAdmin says whether a change on Home must start this setup again as
-// an administrator: the installed service's configuration, from an
-// ordinary window.
-func (m *Model) needsAdmin() bool {
-	return m.serviceConfig && !m.elevated && m.canElevate
-}
-
-// asAdmin starts this setup again as an administrator, at r: the
-// administrator window opens right at that change, not on Home.
-func (m *Model) asAdmin(r Resume) tea.Cmd {
-	m.err, m.notice = "", ""
-	m.pending = &r
-	return m.continueElevated(r)
-}
-
 // stopOrStart stops the installed service when it runs, else starts it.
 func (m *Model) stopOrStart() tea.Cmd {
-	step, do, done := "start", m.startService, "The service was started."
+	do, done := m.startService, "The service was started."
 	if m.serviceState != nil && m.serviceState() == "running" {
-		step, do, done = "stop", m.stopService, "The service was stopped: Ask Chief can't read the databases until it starts again."
-	}
-	if m.needsAdmin() {
-		return m.asAdmin(Resume{Step: step})
+		do, done = m.stopService, "The service was stopped: Ask Chief can't read the databases until it starts again."
 	}
 	m.busy, m.err, m.notice = "", "", ""
 	return func() tea.Msg { return serviceDoneMsg{err: do(), done: done} }
@@ -909,9 +856,6 @@ func (m *Model) stopOrStart() tea.Cmd {
 
 // restart restarts the installed service from Home.
 func (m *Model) restart() tea.Cmd {
-	if m.needsAdmin() {
-		return m.asAdmin(Resume{Step: "restart"})
-	}
 	m.busy, m.err, m.notice = "Restarting the service…", "", ""
 	restart := m.restartService
 	return func() tea.Msg { return homeRestartedMsg{err: restart()} }
@@ -1019,7 +963,7 @@ func (m *Model) removeGo(logins []configure.Summary) tea.Cmd {
 }
 
 // removeStart starts removing the bridge: the service first (its login is
-// in use while it runs; the administrator prompt gets the terminal).
+// in use while it runs).
 func (m *Model) removeStart() tea.Cmd {
 	if m.serviceInstalled {
 		return tea.Exec(execFunc(m.be.UninstallService), func(err error) tea.Msg { return uninstallMsg{err} })
@@ -1108,9 +1052,6 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 	conns := m.be.Connections()
 	rem := m.remaining()
 	n := len(conns) + len(rem) + 1 // + the systems found, + "Add a database"
-	if m.locked {
-		n = 2 // "See and change the databases", "Add a database"
-	}
 	switch s {
 	case "up", "k":
 		if m.homeCursor > 0 {
@@ -1122,21 +1063,6 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		m.err = ""
-		if m.needsAdmin() {
-			// As an administrator, right at the database chosen (or adding
-			// one): the administrator window opens there.
-			switch {
-			case m.locked && m.homeCursor == 0:
-				return m, m.asAdmin(Resume{Step: "home"})
-			case m.locked, m.homeCursor >= len(conns)+len(rem):
-				return m, m.asAdmin(Resume{Step: "add"})
-			case m.homeCursor < len(conns):
-				// Its screen first, here; what is done there asks.
-				m.toDBScreen(conns[m.homeCursor])
-				return m, nil
-			}
-			return m, m.asAdmin(Resume{Step: "home"})
-		}
 		if m.homeCursor < len(conns) {
 			m.toDBScreen(conns[m.homeCursor])
 			return m, nil
@@ -1159,16 +1085,10 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 		m.database.SetValue("")
 		return m, m.toConnection()
 	case "r":
-		if m.needsAdmin() {
-			return m, m.asAdmin(Resume{Step: "remove"})
-		}
 		m.toRemove()
 		return m, nil
 	case "n":
 		if m.isRevoked() {
-			if m.needsAdmin() {
-				return m, m.asAdmin(Resume{Step: "new-code"})
-			}
 			m.toNewCode()
 			return m, nil
 		}

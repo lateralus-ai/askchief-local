@@ -64,14 +64,21 @@ func TestOneContainerCheck(t *testing.T) {
 	if inContainer(env(nil), none) || inContainer(env(map[string]string{"ASKCHIEF_BRIDGE_RUNTIME": "systemd"}), none) {
 		t.Error("a container seen where there is none")
 	}
-	path := filepath.Join(t.TempDir(), "config.json")
-	if service, elevation, install := serviceChoice(context.Background(), path, false, true); service != "" || elevation != "" || install != nil {
-		t.Errorf("a container offers %q %q", service, elevation)
+	path := serviceConfigPath()
+	if service, install := serviceChoice(context.Background(), path, false, true); service != "" || install != nil {
+		t.Errorf("a container offers %q", service)
 	}
 	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
-		if service, _, install := serviceChoice(context.Background(), path, false, false); service == "" || install == nil {
+		if service, install := serviceChoice(context.Background(), path, false, false); service == "" || install == nil {
 			t.Error("no service offered outside a container")
 		}
+	}
+	// Installed already, or another configuration: nothing to install.
+	if service, _ := serviceChoice(context.Background(), path, true, false); service != "" {
+		t.Error("offered again once installed")
+	}
+	if service, _ := serviceChoice(context.Background(), filepath.Join(t.TempDir(), "config.json"), false, false); service != "" {
+		t.Error("offered on another configuration")
 	}
 }
 

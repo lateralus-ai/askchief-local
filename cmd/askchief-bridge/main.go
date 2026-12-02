@@ -7,17 +7,19 @@
 // Command askchief-bridge connects local databases to Ask Chief through one
 // outbound connection to Ask Chief's relay. See README.md.
 //
-//	askchief-bridge                       the setup (as the user, no administrator), then
-//	                                      "install as a service?" (elevates for that step only)
+//	askchief-bridge                       the setup, then "install as a service?"
 //	askchief-bridge configure [-config FILE] [-code CODE] …
 //	                                      the setup alone (the configuration screen)
-//	askchief-bridge install [--from-setup FILE]
-//	                                      install, repair or update the service (administrator)
+//	askchief-bridge install               install, repair or update the service
 //	askchief-bridge uninstall [--keep-config] [--database]
-//	                                      remove the service and its files (administrator)
+//	                                      remove the service and its files
 //	askchief-bridge run [-config FILE]    run in the foreground, without installing
 //	askchief-bridge status [-config FILE] is the running bridge connected? (exit 0 if so)
 //	askchief-bridge version
+//
+// The setup and the commands that change the machine run as an
+// administrator (root on Linux): started otherwise, the program starts
+// itself again as one (a UAC prompt; sudo). In a container nothing does.
 package main
 
 import (
@@ -34,7 +36,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,17 +64,6 @@ var version = "dev"
 // serviceConfigPath is the installed service's configuration.
 func serviceConfigPath() string { return install.System().ConfigPath() }
 
-// localConfigPath is the configuration `status` reads by default: the
-// installed service's when there is one, else the setup's.
-func localConfigPath() string {
-	if p := serviceConfigPath(); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	return install.UserConfigPath()
-}
-
 func main() {
 	if winsvc.IsService() {
 		// Started by the Windows service manager: its command line names
@@ -91,24 +81,36 @@ func main() {
 		}
 		return
 	}
-	if p := install.System(); serviceCopyElevated(p.Elevated(), p.BinaryPath()) {
-		fmt.Fprintln(os.Stderr, "error: "+errServiceCopy)
-		os.Exit(1)
-	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	cmd, args := "", []string(nil)
 	if len(os.Args) > 1 {
 		cmd, args = os.Args[1], os.Args[2:]
 	}
+	p := install.System()
+	if adminCommand(cmd, runtime.GOOS, inContainer(os.Getenv, fileExists)) {
+		if isServiceCopy(p.BinaryPath()) {
+			fmt.Fprintln(os.Stderr, "error: "+errServiceCopy)
+			os.Exit(1)
+		}
+		if !p.Elevated() {
+			os.Exit(asAdministrator(os.Args[1:], install.Elevate, os.Stderr))
+		}
+	}
+	if serviceCopyElevated(p.Elevated(), p.BinaryPath()) {
+		fmt.Fprintln(os.Stderr, "error: "+errServiceCopy)
+		os.Exit(1)
+	}
+	if refreshesApp(cmd, p.Elevated(), p.Installed()) {
+		// Every administrator's run refreshes the Apps entry and the
+		// uninstaller it runs (install.RegisterApp; `install` does it itself).
+		if err := p.RegisterApp(version); err != nil {
+			log.Warn("writing the Apps entry failed", "err", err)
+		}
+	}
 	var err error
 	switch cmd {
 	case "":
-		if err = setupCmd(log); err != nil && install.OwnWindow() {
-			// Started from Explorer: the window would close on the error.
-			fmt.Fprintln(os.Stderr, "error:", err)
-			pauseIfOwnWindow()
-			os.Exit(1)
-		}
+		err = setupCmd(log)
 	case "run":
 		err = runCmd(args, log)
 	case "configure":
@@ -130,38 +132,35 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
+		// A window of its own (Explorer, a UAC relaunch) would close on it.
+		pauseIfOwnWindow()
 		os.Exit(1)
 	}
 }
 
 const usage = `askchief-bridge: connects this server's chosen databases to Ask Chief.
 
-  askchief-bridge                 set up (as you, no administrator needed), then install as a service
+  askchief-bridge                 set up, then install as a service
   askchief-bridge configure       change what Ask Chief may read
-  askchief-bridge install         install, repair or update the service (administrator)
+  askchief-bridge install         install, repair or update the service
   askchief-bridge uninstall [--keep-config] [--database]
-                                  remove the service and its files (administrator); --database
-                                  first removes the bridge's SQL Server logins, as Remove the bridge does
-  askchief-bridge restart         restart the service (administrator)
+                                  remove the service and its files; --database first removes
+                                  the bridge's SQL Server logins, as Remove the bridge does
+  askchief-bridge restart         restart the service
   askchief-bridge run             run in this window, without installing
   askchief-bridge status          is the installed bridge connected?
   askchief-bridge version
 
+The setup, configure, install, uninstall and restart run as an administrator
+(root on Linux): started otherwise, the program asks for it (UAC; sudo).
+
 Source and how to verify this program: https://github.com/lateralus-ai/askchief-local`
 
-// setupCmd is what running the program with no arguments does: with the
-// service installed, change its configuration (administrator: its folder is
-// protected); otherwise the setup as the user, then the offer to install it
-// as a service. (A terminal screen replaces the console prompts here.)
+// setupCmd is what running the program with no arguments does: the setup
+// on the service's configuration (the installed bridge's Home, or the setup
+// code, then the offer to install it as a service).
 func setupCmd(log *slog.Logger) error {
-	p := install.System()
-	if p.Installed() {
-		// The installed bridge's Home, on the service's configuration: never
-		// the setup code again. From an ordinary window, each change starts
-		// it again as an administrator, right at that change.
-		return configureCmd([]string{"-config", p.ConfigPath()}, log)
-	}
-	return configureCmd([]string{"-config", install.UserConfigPath()}, log)
+	return configureCmd(nil, log)
 }
 
 // restartCmd restarts the installed service (administrator).
@@ -230,7 +229,7 @@ func runsHere(asked bool, service string, installed bool, cfg *config.Config) bo
 // runCmd runs the bridge in the foreground (no service, no administrator).
 func runCmd(args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	path := fs.String("config", install.UserConfigPath(), "path to the configuration file")
+	path := fs.String("config", serviceConfigPath(), "path to the configuration file")
 	fs.Parse(args) //nolint:errcheck
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -240,43 +239,37 @@ func runCmd(args []string, log *slog.Logger) error {
 	return run(ctx, *path, log)
 }
 
-// installCmd installs, repairs or updates the service. It needs an
-// administrator; the setup launches it elevated (install.InstallElevated).
+// installCmd installs, repairs or updates the service on the setup's
+// configuration.
 func installCmd(args []string) error {
 	fs := flag.NewFlagSet("install", flag.ExitOnError)
-	from := fs.String("from-setup", "", "the setup's configuration to move in (default: the setup's, if any)")
 	fs.Parse(args) //nolint:errcheck
-	p := install.System()
-	if *from == "" {
-		if _, err := os.Stat(install.UserConfigPath()); err == nil && !p.Installed() {
-			*from = install.UserConfigPath()
-		}
-	}
-	err := install.Install(context.Background(), p, install.Options{FromSetup: *from}, os.Stdout)
+	err := installService(context.Background(), os.Stdout)
 	if err == nil {
-		// Where the service tells everyone on the server how it is.
-		if perr := install.PreparePublic(); perr != nil && install.PublicStatusPath() != "" {
-			fmt.Println("The public status folder couldn't be made:", perr)
-		}
-		// Windows: the bridge in Apps (Programs and Features), to uninstall.
-		if rerr := install.RegisterUninstall(version); rerr != nil {
-			fmt.Println("The Apps entry couldn't be written:", rerr)
-		}
+		pauseIfOwnWindow()
 	}
-	pauseIfOwnWindow()
 	return err
+}
+
+// installService installs the service (install.Install), and makes the
+// public status folder, where it tells everyone on the server how it is.
+func installService(ctx context.Context, out io.Writer) error {
+	if err := install.Install(ctx, install.System(), install.Options{Version: version}, out); err != nil {
+		return err
+	}
+	if err := install.PreparePublic(); err != nil && install.PublicStatusPath() != "" {
+		fmt.Fprintln(out, "The public status folder couldn't be made:", err)
+	}
+	return nil
 }
 
 // uninstallCmd removes the service, its files and its account; with
 // --database first the bridge's own SQL Server logins (removeLoginsCmd).
 func uninstallCmd(args []string, log *slog.Logger) error {
-	keep, dropDB, resume := uninstallArgs(args)
+	keep, dropDB, interactive := uninstallArgs(args)
 	p := install.System()
-	if resume != nil {
-		return setup(setupArgs{path: p.ConfigPath()}, resume, log)
-	}
-	if !p.Elevated() {
-		return errors.New("uninstalling needs an administrator: run it from an administrator's terminal (Windows) or with sudo (Linux)")
+	if interactive {
+		return setup(setupArgs{path: p.ConfigPath()}, true, log)
 	}
 	if !keep {
 		// As "Remove the bridge" does: Ask Chief revokes it first.
@@ -299,18 +292,15 @@ func uninstallCmd(args []string, log *slog.Logger) error {
 }
 
 // uninstallArgs are uninstall's flags. --interactive (the command line of
-// every Apps entry since v0.5.6, install.UninstallValues) opens the setup
-// at its uninstall step: resume.
-func uninstallArgs(args []string) (keep, dropDB bool, resume *tui.Resume) {
+// the Apps entry, install.UninstallValues) opens the setup at its uninstall
+// screen.
+func uninstallArgs(args []string) (keep, dropDB, interactive bool) {
 	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
 	k := fs.Bool("keep-config", false, "keep the configuration")
 	d := fs.Bool("database", false, "also drop the SQL Server logins the setup created (and the Windows sign-in's), as Remove the bridge does")
-	interactive := fs.Bool("interactive", false, "the uninstall screen (what Windows' Apps runs)")
+	i := fs.Bool("interactive", false, "the uninstall screen (what Windows' Apps runs)")
 	fs.Parse(args) //nolint:errcheck
-	if *interactive {
-		resume = &tui.Resume{Step: "uninstall"}
-	}
-	return *k, *d, resume
+	return *k, *d, *i
 }
 
 // removeDatabaseCmd removes one database without the screen (a server with
@@ -435,8 +425,8 @@ func revokeBeforeUninstall(cfg *config.Config, revoke func(ctx context.Context, 
 	fmt.Fprintln(out, "Ask Chief revoked the bridge.")
 }
 
-// pauseIfOwnWindow keeps an elevated window open until Enter, so its output
-// can be read (Windows' UAC relaunch opens a window of its own).
+// pauseIfOwnWindow keeps a window of its own open until Enter, so its
+// output can be read (Windows' UAC relaunch opens one).
 func pauseIfOwnWindow() {
 	if install.OwnWindow() {
 		fmt.Print("\nPress Enter to close this window.")
@@ -453,78 +443,36 @@ type setupArgs struct {
 func configureCmd(args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("configure", flag.ExitOnError)
 	var a setupArgs
-	fs.StringVar(&a.path, "config", install.UserConfigPath(), "path to the configuration file")
+	fs.StringVar(&a.path, "config", serviceConfigPath(), "path to the configuration file")
 	fs.StringVar(&a.selection, "selection", "", "apply a selection file instead of opening the setup app (unattended)")
 	fs.StringVar(&a.catalogFile, "catalog", "", "a signed catalog file to use instead of fetching it from the relay")
 	fs.StringVar(&a.code, "code", "", "the bridge's one-time setup code, from Ask Chief's Connectors page (asked for when there is no configuration yet)")
 	fs.StringVar(&a.relayURL, "relay", "", "the relay's address (default "+config.DefaultRelayURL+")")
-	resumeFile := fs.String("resume", "", "continue in an administrator window where the setup in an ordinary window left off (the setup passes it when it continues as administrator)")
 	fs.StringVar(&a.removeDB, "remove", "", "remove this database from the bridge: its grants revoked, the login and user the setup made dropped (unless shared), the settings saved, the service restarted (signs in with ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD, or asks; Windows: empty is your Windows account)")
 	fs.BoolVar(&a.sqlOnly, "sql-only", false, "with -remove: change nothing on the SQL Server, print its SQL for a DBA")
 	fs.Parse(args) //nolint:errcheck
-	var resume *tui.Resume
-	if *resumeFile != "" {
-		r, err := tui.ReadResume(*resumeFile)
-		if err != nil {
-			return fmt.Errorf("continuing the setup: %w", err)
-		}
-		resume = r
-		defer giveBack(a.path)
-		defer pauseIfOwnWindow()
-	}
-	return setup(a, resume, log)
-}
-
-// homeIdentity is what Home says of the bridge: enrolled, and its name and
-// organization's. An ordinary window that can't read the service's
-// configuration (locked) has them from the service's public status, when
-// it can read that; the configuration itself is never given them, so no
-// stand-in for its token can reach Ask Chief.
-func homeIdentity(cfg *config.Config, public *status.Public, locked bool) (enrolled bool, name, org string) {
-	if public != nil {
-		return true, public.Bridge, public.Organization
-	}
-	return cfg.BridgeToken != "" || locked, cfg.BridgeName, cfg.OrgName
+	return setup(a, false, log)
 }
 
 // setup opens the setup app (or applies a selection, or removes a
-// database) on the configuration at a.path, picking up at resume when
-// given.
-func setup(a setupArgs, resume *tui.Resume, log *slog.Logger) error {
-	if a.path == serviceConfigPath() {
-		// The installed service's configuration (an administrator changing
-		// it): passwords protected for the service, not this user.
-		secret.UseMachineScope()
-	}
+// database) on the configuration at a.path; uninstall opens it at the
+// uninstall screen (Windows' Apps).
+func setup(a setupArgs, uninstall bool, log *slog.Logger) error {
 	p := install.System()
+	container := inContainer(os.Getenv, fileExists)
+	if a.path == serviceConfigPath() && !container {
+		// The service's configuration: passwords protected for the service
+		// (Windows: DPAPI machine scope), in a folder only administrators
+		// (and the service) may open, made so before anything is written.
+		secret.UseMachineScope()
+		if err := p.PrepareConfig(); err != nil {
+			return fmt.Errorf("preparing %s: %w", filepath.Dir(a.path), err)
+		}
+	}
 	serviceConfig := a.path == serviceConfigPath() && p.Installed()
 	cfg, fresh, err := loadConfig(a.path, a.relayURL)
-	locked := false
-	var unreadable *config.UnreadableError
-	if err != nil && serviceConfig && !p.Elevated() && !errors.As(err, &unreadable) {
-		// The service's configuration, not readable from an ordinary window:
-		// Home shows the service's state, and each change asks for an
-		// administrator.
-		cfg, fresh, err, locked = &config.Config{RelayURL: config.DefaultRelayURL, Connections: []config.Connection{}}, false, nil, true
-	}
 	if err != nil {
 		return err
-	}
-	var public *status.Public
-	if locked {
-		// What the service tells everyone on the server (no secrets): Home
-		// shows it as it would from the service's own files.
-		if pub, err := status.ReadPublic(install.PublicStatusPath()); err == nil {
-			public, locked = &pub, false
-		}
-	} else if serviceConfig && p.Elevated() {
-		// Compatibility: drop after v0.7.0. An install made by v0.5.0–v0.5.5
-		// and updated by itself since has no Apps entry (only `install`
-		// writes it, since v0.5.6): written here, by an administrator. The
-		// internal test bridge was installed so (v0.5.5).
-		if err := install.RegisterUninstall(version); err != nil {
-			log.Warn("writing the Apps entry failed", "err", err)
-		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -537,16 +485,13 @@ func setup(a setupArgs, resume *tui.Resume, log *slog.Logger) error {
 		s.UseCatalog(c, "file "+a.catalogFile)
 	}
 	if a.removeDB != "" {
-		if locked || public != nil {
-			return errors.New("removing a database needs an administrator: run it from an administrator's terminal (Windows) or with sudo (Linux)")
-		}
 		var restart func() error
 		if serviceConfig {
 			restart = func() error { return restartService(p) }
 		}
 		return removeDatabaseCmd(ctx, s, a.removeDB, a.sqlOnly, adminPrompt(), restart, os.Stdout)
 	}
-	live := &tui.Live{Path: a.path, Cfg: cfg, Session: s, Version: version, Public: public}
+	live := &tui.Live{Path: a.path, Cfg: cfg, Session: s, Version: version}
 	if a.selection != "" {
 		// Unattended: enroll with the code first (when given), then apply.
 		if strings.TrimSpace(a.code) != "" {
@@ -566,18 +511,15 @@ func setup(a setupArgs, resume *tui.Resume, log *slog.Logger) error {
 		// A new code (re)enrolls: this server becomes the bridge it names.
 		cfg.BridgeID, cfg.BridgeToken = "", ""
 	}
-	enrolled, name, org := homeIdentity(cfg, public, locked)
 	opts := tui.Options{
 		Backend:    live,
-		Enrolled:   enrolled,
-		Locked:     locked,
-		BridgeName: name, OrgName: org,
-		Code:    strings.TrimSpace(a.code),
-		Windows: runtime.GOOS == "windows",
-		Resume:  resume,
+		Enrolled:   cfg.BridgeToken != "",
+		BridgeName: cfg.BridgeName, OrgName: cfg.OrgName,
+		Code:      strings.TrimSpace(a.code),
+		Windows:   runtime.GOOS == "windows",
+		Uninstall: uninstall,
 	}
-	opts.Elevated = p.Elevated()
-	opts.Service, opts.Elevation, live.InstallService = serviceChoice(ctx, a.path, opts.Elevated, inContainer(os.Getenv, fileExists))
+	opts.Service, live.InstallService = serviceChoice(ctx, a.path, p.Installed(), container)
 	if serviceConfig {
 		// The installed service's own settings: shown with its state, and
 		// it restarts to take new ones (the bridge never runs here too).
@@ -595,15 +537,6 @@ func setup(a setupArgs, resume *tui.Resume, log *slog.Logger) error {
 		opts.StopService = p.Stop
 		opts.StartService = p.Start
 	}
-	if (opts.Service != "" || serviceConfig) && !opts.Elevated {
-		// "Continue as administrator": this setup again, elevated, resuming
-		// where this one stands (tui.Resume, in a file).
-		opts.CanElevate = true
-		live.Relaunch = func(at []string) error {
-			return relaunch(a, at, install.StartElevated)
-		}
-		live.RelaunchDetached = install.OwnWindow()
-	}
 	opts.ServiceInstalled = p.Installed()
 	live.Uninstall = uninstallService
 	if opts.Service == "" && !opts.ServiceInstalled {
@@ -616,15 +549,16 @@ func setup(a setupArgs, resume *tui.Resume, log *slog.Logger) error {
 	_, err = tea.NewProgram(app, tui.ProgramOptions(tea.WithContext(ctx))...).Run()
 	if summary := app.Summary(); summary != "" {
 		fmt.Println(summary)
+		if !app.RunHere() {
+			// A window of its own (a UAC relaunch, Apps) would close on it.
+			defer pauseIfOwnWindow()
+		}
 	}
 	if errors.Is(err, tea.ErrProgramKilled) || errors.Is(err, context.Canceled) {
 		return nil
 	}
 	if err != nil {
 		return err
-	}
-	if app.Continued() {
-		return nil
 	}
 	// "Just run it in this window" (or no service to install, as in a
 	// container): the bridge runs in the foreground from here.
@@ -635,112 +569,37 @@ func setup(a setupArgs, resume *tui.Resume, log *slog.Logger) error {
 	return nil
 }
 
-// relaunch starts this setup again as an administrator (start: UAC or
-// sudo) on the same configuration, catalog and relay, with at (-resume
-// FILE). Windows: the administrator window opens on its own and this one
-// ends at once; Linux: sudo runs it here, then this ends.
-func relaunch(a setupArgs, at []string, start func(args ...string) error) error {
-	args := append([]string{"configure", "-config", a.path}, at...)
-	if a.catalogFile != "" {
-		args = append(args, "-catalog", a.catalogFile)
-	}
-	if a.relayURL != "" {
-		args = append(args, "-relay", a.relayURL)
-	}
-	err := start(args...)
-	if errors.Is(err, install.ErrDeclined) {
-		return tui.ErrDeclined
-	}
-	return err
-}
-
 // serviceChoice is what the "Run the bridge" screen offers on this machine:
-// the service it installs, what that asks for, and the install itself
-// (install.InstallElevated: UAC or sudo; declined, nothing is touched). In a
-// container (inContainer), or when configuring the installed service's own
-// configuration: nothing.
-func serviceChoice(ctx context.Context, path string, elevated, container bool) (string, string, func() error) {
-	if path == serviceConfigPath() || container {
-		return "", "", nil
+// the service it installs and the install itself, on the service's
+// configuration not installed yet. In a container (inContainer), on
+// another configuration or once installed: nothing.
+func serviceChoice(ctx context.Context, path string, installed, container bool) (string, func() error) {
+	if path != serviceConfigPath() || installed || container {
+		return "", nil
 	}
-	var service, elevation string
+	var service string
 	switch runtime.GOOS {
 	case "windows":
-		service, elevation = "Windows service", "Windows will ask for administrator permission for this step only."
+		service = "Windows service"
 	case "linux":
-		service, elevation = "systemd service", "It asks for your password (sudo) for this step only."
+		service = "systemd service"
 	default:
-		return "", "", nil
+		return "", nil
 	}
-	if elevated {
-		// Already an administrator (continued as one): no second prompt.
-		return service, "", func() error {
-			return install.Install(ctx, install.System(), install.Options{FromSetup: path}, io.Discard)
-		}
-	}
-	return service, elevation, func() error {
-		r, err := install.InstallElevated(path)
-		if err != nil {
-			return err
-		}
-		if !r.OK {
-			return errors.New(r.Error)
-		}
-		return nil
-	}
-}
-
-// setupFiles are what an elevated setup may have made in the user's own
-// folder, given back to the user (giveBack): the settings, their lock file,
-// and the folder. The installed service's are never the user's: none.
-func setupFiles(path string) []string {
-	if path == serviceConfigPath() {
-		return nil
-	}
-	return []string{path, config.LockPath(path), filepath.Dir(path)}
-}
-
-// giveBack returns a setup's files that root wrote (continued with sudo) to
-// the user who started it.
-func giveBack(path string) {
-	uid, gid := os.Getenv("SUDO_UID"), os.Getenv("SUDO_GID")
-	if runtime.GOOS != "linux" || uid == "" {
-		return
-	}
-	u, err1 := strconv.Atoi(uid)
-	g, err2 := strconv.Atoi(gid)
-	if err1 != nil || err2 != nil {
-		return
-	}
-	for _, p := range setupFiles(path) {
-		if _, err := os.Stat(p); err == nil {
-			os.Chown(p, u, g) //nolint:errcheck
-		}
-	}
+	return service, func() error { return installService(ctx, io.Discard) }
 }
 
 // uninstallService is "Remove the bridge"'s first step: the service stopped
-// and uninstalled with its files, as an administrator (in this process when
-// it already is one, else elevated: UAC or sudo). Its logins are dropped by
-// the screen afterwards.
+// and uninstalled with its files. Its logins are dropped by the screen
+// afterwards.
 func uninstallService() error {
 	p := install.System()
-	if p.Elevated() {
-		if p.Installed() && p.Running() {
-			if err := p.Stop(); err != nil {
-				return fmt.Errorf("stopping the service: %w", err)
-			}
+	if p.Installed() && p.Running() {
+		if err := p.Stop(); err != nil {
+			return fmt.Errorf("stopping the service: %w", err)
 		}
-		return install.Uninstall(p, false, io.Discard)
 	}
-	code, err := install.Elevate("uninstall")
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return fmt.Errorf("the uninstall didn't finish (exit code %d)", code)
-	}
-	return nil
+	return install.Uninstall(p, false, io.Discard)
 }
 
 // loadConfig loads the configuration file, or starts a new one (fresh,
@@ -774,12 +633,6 @@ func runAs(ctx context.Context, path string, log *slog.Logger, kind string) erro
 		if f, err := winsvc.OpenLog(logFile(path)); err == nil {
 			defer f.Close()
 			log = slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, f), nil))
-		}
-	}
-	if kind == update.RuntimeWindowsService {
-		// After a self-update: the Apps entry shows this version.
-		if err := install.RefreshUninstallVersion(version); err != nil {
-			log.Info("the Apps entry's version can't be updated", "err", err)
 		}
 	}
 	// A crash loop: report it, and wait longer before each next try.
@@ -893,8 +746,8 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 				log.Warn("writing the status file failed", "err", werr)
 			}
 			if public := install.PublicStatusPath(); public != "" && kind != update.RuntimeForeground && kind != update.RuntimeDocker {
-				// The service: what anyone on the server may read (Home in an
-				// ordinary window). Its folder is made at install.
+				// The service: what anyone on the server may read
+				// (askchief-bridge status). Its folder is made at install.
 				if werr := status.WritePublic(public, creds.public(st)); werr != nil && !publicFailed.Swap(true) {
 					log.Info("the public status can't be written yet", "err", werr)
 				}
@@ -1169,9 +1022,9 @@ func (f *fileCredentials) Rotated(token string) error {
 // exit code: 0 connected, 1 not.
 func statusCmd(args []string) int {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	path := fs.String("config", localConfigPath(), "path to the configuration file")
+	path := fs.String("config", "", "path to the configuration file (default: the installed service's, from its public status)")
 	fs.Parse(args) //nolint:errcheck
-	st, err := status.Read(status.PathFor(*path))
+	st, err := readStatus(*path, install.PublicStatusPath(), serviceConfigPath())
 	if err != nil {
 		fmt.Println(err)
 		return 1
@@ -1182,4 +1035,19 @@ func statusCmd(args []string) int {
 		return 0
 	}
 	return 1
+}
+
+// readStatus is the bridge's state `status` reports: the configuration's
+// given (-config); else the installed service's public status, which
+// everyone on the server may read; else its own (an administrator's).
+func readStatus(path, public, service string) (status.State, error) {
+	if path != "" {
+		return status.Read(status.PathFor(path))
+	}
+	if public != "" {
+		if p, err := status.ReadPublic(public); err == nil {
+			return p.State, nil
+		}
+	}
+	return status.Read(status.PathFor(service))
 }

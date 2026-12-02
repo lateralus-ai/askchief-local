@@ -195,29 +195,25 @@ func TestLiveCheckLinkAsksTheRelay(t *testing.T) {
 		w.WriteHeader(code)
 	}))
 	defer srv.Close()
-	live := func(token string, public *status.Public) *Live {
+	live := func(token string) *Live {
 		cfg := &config.Config{RelayURL: srv.URL, BridgeToken: token}
-		return &Live{Path: filepath.Join(t.TempDir(), "config.json"), Cfg: cfg, Public: public,
+		return &Live{Path: filepath.Join(t.TempDir(), "config.json"), Cfg: cfg,
 			Session: &configure.Session{Cfg: cfg, HTTP: srv.Client()}}
 	}
-	if err := live("tok", nil).CheckLink(context.Background()); !errors.Is(err, catalog.ErrRevoked) {
+	if err := live("tok").CheckLink(context.Background()); !errors.Is(err, catalog.ErrRevoked) {
 		t.Errorf("401: %v", err)
 	}
 	code = http.StatusForbidden
-	if err := live("tok", nil).CheckLink(context.Background()); !errors.Is(err, catalog.ErrRevoked) {
+	if err := live("tok").CheckLink(context.Background()); !errors.Is(err, catalog.ErrRevoked) {
 		t.Errorf("403: %v", err)
 	}
 	code = http.StatusServiceUnavailable
-	if err := live("tok", nil).CheckLink(context.Background()); err == nil || errors.Is(err, catalog.ErrRevoked) {
+	if err := live("tok").CheckLink(context.Background()); err == nil || errors.Is(err, catalog.ErrRevoked) {
 		t.Errorf("503: %v", err)
 	}
-	// Nothing to ask with: not enrolled, or an ordinary window that can't
-	// read the service's token (its status says instead).
-	if err := live("", nil).CheckLink(context.Background()); err != nil {
+	// Nothing to ask with: not enrolled.
+	if err := live("").CheckLink(context.Background()); err != nil {
 		t.Errorf("no token: %v", err)
-	}
-	if err := live("public", &status.Public{}).CheckLink(context.Background()); err != nil {
-		t.Errorf("public: %v", err)
 	}
 }
 
@@ -337,7 +333,7 @@ func TestSQLServerFailuresReadPlainly(t *testing.T) {
 func TestRemovingADatabaseTheServerRefuses(t *testing.T) {
 	f := twoDBs()
 	f.dropErr = errors.New("mssql: Cannot drop the login 'askchief', because it does not exist or you do not have permission.")
-	m, restarts := serviceApp(f, true, false)
+	m, restarts := serviceApp(f)
 	press(t, m, "enter")
 	useButton(t, m, "Remove this database")
 	useButton(t, m, "Remove")

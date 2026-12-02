@@ -52,13 +52,6 @@ func who(d configure.Draft) string {
 // ownWindows: the draft signs in as the account running the screen.
 func ownWindows(d configure.Draft) bool { return d.Auth == "windows" && d.AdminUser == "" }
 
-// denied: the server answered but refused the sign-in or the database.
-func denied(err error) bool {
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "cannot open database") || strings.Contains(s, "login failed") ||
-		strings.Contains(s, "is not able to access the database")
-}
-
 // readable turns err, met signing in as d to database (on d's server),
 // into a sentence; raw is the driver's text ("" when the sentence is it).
 func readable(err error, d configure.Draft, database string) (text, raw string) {
@@ -83,10 +76,6 @@ func readable(err error, d configure.Draft, database string) (text, raw string) 
 		database = d.Database
 	}
 	w := who(d)
-	where := ""
-	if ownWindows(d) {
-		where = " from this window"
-	}
 	switch {
 	case integratedOnly(err):
 		text = server + " only accepts Windows sign-in, so a SQL Server login can't be used. Choose \"Windows sign-in\" (on this machine), or ask your DBA."
@@ -94,13 +83,13 @@ func readable(err error, d configure.Draft, database string) (text, raw string) 
 		text = "The server's certificate isn't trusted. For a server on this machine or your own network, go back (Esc) and tick \"Trust the server's certificate\"."
 	case strings.Contains(s, "cannot open database") || strings.Contains(s, "is not able to access the database"):
 		if ownWindows(d) {
-			text = w + " can't open " + database + where + "."
+			text = w + " can't open " + database + ": it has no access there, even as administrator. Ask your DBA, or choose another way to sign in."
 		} else {
 			text = w + " can't open " + database + ": it has no access to that database. Sign in with a login that has, or ask your DBA."
 		}
 	case strings.Contains(s, "login failed"):
 		if ownWindows(d) {
-			text = w + " can't sign in to " + server + where + "."
+			text = w + " can't sign in to " + server + ": it has no access there, even as administrator. Ask your DBA, or choose another way to sign in."
 		} else {
 			text = w + " can't sign in to " + server + ": check the name and password."
 		}
@@ -133,10 +122,6 @@ func (m *Model) fail(err error, d configure.Draft, database string) {
 		if m.signinUsable(optWindows) {
 			m.signinOpt = m.optIndex(optWindows)
 		}
-	}
-	if m.elevated {
-		// An administrator's window already: a real permission problem.
-		m.err = strings.Replace(m.err, " from this window.", ": it has no access there, even as administrator. Ask your DBA, or choose another way to sign in.", 1)
 	}
 	m.errFor = m.err
 }

@@ -1,15 +1,13 @@
 // Package install puts the bridge on this machine as a service, and takes it
 // off again. The binary installs itself (no installer scripts).
 //
-// The setup (configure) runs as the user, without administrator rights, and
-// keeps its configuration in the user's profile (UserConfigPath: on Windows
-// %LOCALAPPDATA%\AskChief\Bridge with passwords protected by DPAPI for that
-// user; on Linux ~/.config/askchief-bridge, 0600). Only installing the
-// service needs an administrator: `askchief-bridge install --from-setup
-// PATH`, which the setup launches elevated (Elevate: a UAC prompt on
-// Windows, sudo on Linux). It moves the configuration to the protected
-// folder (ConfigPath), protects its passwords for the service, deletes the
-// user's copy, registers and starts the service and waits for it to connect.
+// Everything here runs as an administrator (root on Linux): the program
+// starts itself again as one (cmd: UAC, or sudo) before the setup or any
+// command that changes the machine. The setup keeps its settings where the
+// service reads them (ConfigPath), in a folder only administrators and the
+// service's account may open (PrepareConfig, SecureData); installing then
+// places the binary, registers and starts the service and waits for it to
+// connect.
 //
 // On Windows the service is askchief-bridge running as the virtual account
 // NT SERVICE\askchief-bridge; on Linux a systemd system service running as
@@ -20,21 +18,17 @@ package install
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/status"
 )
-
-// ErrDeclined is returned by Elevate when the user declined the
-// administrator prompt.
-var ErrDeclined = errors.New("the administrator prompt was declined")
 
 // Platform is one system's way of doing each step.
 type Platform interface {
@@ -60,12 +54,13 @@ type Platform interface {
 	// RegisterService registers (or updates) the service for BinaryPath and
 	// ConfigPath, not started.
 	RegisterService(restart time.Duration) error
+	// PrepareConfig creates ConfigPath's folder, before the setup first
+	// writes its settings there, for administrators (and the service's
+	// account, once it exists) alone.
+	PrepareConfig() error
 	// SecureData creates ConfigPath's folder and gives it, and what is in it,
 	// to the service's account and administrators alone.
 	SecureData() error
-	// ProtectForService re-protects the configuration's passwords for the
-	// service (Windows: DPAPI machine scope, readable by the service).
-	ProtectForService(c *config.Config) error
 	Start() error
 	Stop() error
 	// RemoveService unregisters the service.
@@ -74,83 +69,32 @@ type Platform interface {
 	// configuration; RemoveAccount the service's account (Linux).
 	RemoveFiles(keepConfig bool) error
 	RemoveAccount() error
+	// RegisterApp lists the installed bridge among the system's apps, to be
+	// uninstalled from there (Windows' Apps: the entry and the
+	// administrators-only copy of the program it runs, refreshed to this
+	// version); nothing on Linux.
+	RegisterApp(version string) error
 }
 
-// Options are what `askchief-bridge install` was given.
+// Options are what Install takes.
 type Options struct {
-	// FromSetup is the setup's configuration (in the user's profile) to move
-	// in. Empty: keep the installed configuration (a repair or an update).
-	FromSetup string
 	// Wait is how long to wait for the service to report connected.
 	Wait time.Duration
 	// Poll is how often to look (tests make it short).
 	Poll time.Duration
+	// Version is this program's, for the Apps entry.
+	Version string
 }
 
-// Result is what Install reports back to the setup that launched it, in
-// ResultPath(FromSetup) as well as by its exit code.
-type Result struct {
-	OK      bool      `json:"ok"`
-	Error   string    `json:"error,omitempty"`
-	Message string    `json:"message,omitempty"`
-	At      time.Time `json:"at"`
-}
-
-// ResultPath is where Install leaves its Result for a setup at setupPath.
-func ResultPath(setupPath string) string {
-	return filepath.Join(filepath.Dir(setupPath), "install-result.json")
-}
-
-// ReadResult reads the Result an elevated Install left for setupPath.
-func ReadResult(setupPath string) (*Result, error) {
-	b, err := os.ReadFile(ResultPath(setupPath))
-	if err != nil {
-		return nil, err
-	}
-	var r Result
-	return &r, json.Unmarshal(b, &r)
-}
-
-// InstallElevated is the setup's "Install as a service": it runs `install
-// --from-setup setupPath` as an administrator (Elevate: a UAC prompt, or
-// sudo in this terminal) and returns its Result. ErrDeclined when the prompt
-// was declined (or sudo refused) and nothing ran: the setup's configuration
-// is untouched, so the bridge can run in the foreground or be installed
-// later.
-func InstallElevated(setupPath string) (*Result, error) {
-	os.Remove(ResultPath(setupPath)) //nolint:errcheck // a previous attempt's
-	code, err := Elevate("install", "--from-setup", setupPath)
-	if err != nil {
-		return nil, err
-	}
-	r, rerr := ReadResult(setupPath)
-	if rerr != nil {
-		if code == 0 {
-			return nil, fmt.Errorf("the installer left no result: %w", rerr)
-		}
-		return nil, ErrDeclined
-	}
-	return r, nil
-}
-
-// Install installs, repairs or updates the bridge as a service: the binary,
-// the service's account and registration, its protected folder, the
-// configuration moved in from the setup (FromSetup), then starts the service
-// and waits for it to connect. Without FromSetup it keeps the installed
-// configuration.
-func Install(ctx context.Context, p Platform, o Options, out io.Writer) (err error) {
-	if o.FromSetup != "" {
-		defer func() { writeResult(o.FromSetup, err) }()
-	}
+// Install installs, repairs or updates the bridge as a service on the
+// setup's configuration (ConfigPath): the binary, the service's account and
+// registration, its protected folder, its Apps entry, then starts the
+// service and waits for it to connect.
+func Install(ctx context.Context, p Platform, o Options, out io.Writer) error {
 	if !p.Elevated() {
 		return fmt.Errorf("installing the service needs an administrator (%s)", p.Name())
 	}
-	var setup *config.Config
-	if o.FromSetup != "" {
-		if setup, err = config.Load(o.FromSetup); err != nil {
-			return fmt.Errorf("reading the setup's configuration: %w", err)
-		}
-	} else if _, err := os.Stat(p.ConfigPath()); err != nil {
+	if _, err := os.Stat(p.ConfigPath()); err != nil {
 		return errors.New("nothing to install yet: run the setup first (askchief-bridge)")
 	}
 	if p.Installed() && p.Running() {
@@ -169,35 +113,18 @@ func Install(ctx context.Context, p Platform, o Options, out io.Writer) (err err
 	if err := p.PrepareAccount(); err != nil {
 		return fmt.Errorf("creating the service's account: %w", err)
 	}
-	// The service manager's wait before a restart: the configuration's
-	// (the setup's, or the installed one being repaired).
-	timings := setup
-	if timings == nil {
-		timings, _ = config.Load(p.ConfigPath())
-	}
+	// The service manager's wait before a restart: the configuration's.
+	timings, _ := config.Load(p.ConfigPath())
 	if err := p.RegisterService(timings.ServiceRestart()); err != nil {
 		return fmt.Errorf("registering the service: %w", err)
 	}
 	if err := p.SecureData(); err != nil {
 		return fmt.Errorf("securing %s: %w", filepath.Dir(p.ConfigPath()), err)
 	}
-	if setup != nil {
-		if err := p.ProtectForService(setup); err != nil {
-			return fmt.Errorf("protecting the passwords for the service: %w", err)
-		}
-		if err := setup.Save(p.ConfigPath()); err != nil {
-			return fmt.Errorf("writing %s: %w", p.ConfigPath(), err)
-		}
-		if err := p.SecureData(); err != nil {
-			return fmt.Errorf("securing %s: %w", p.ConfigPath(), err)
-		}
-		// The user's copy (with its credentials) goes.
-		if err := os.Remove(o.FromSetup); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing the setup's copy %s: %w", o.FromSetup, err)
-		}
-		os.Remove(status.PathFor(o.FromSetup))  //nolint:errcheck // a foreground run's status, if any
-		os.Remove(config.LockPath(o.FromSetup)) //nolint:errcheck
-		fmt.Fprintf(out, "Moved the configuration to %s\n", p.ConfigPath())
+	// Before starting it: a service that then fails to connect can still be
+	// uninstalled from Apps.
+	if err := p.RegisterApp(o.Version); err != nil {
+		fmt.Fprintf(out, "The Apps entry couldn't be written: %v\n", err)
 	}
 	if err := p.Start(); err != nil {
 		return fmt.Errorf("starting the service: %w", err)
@@ -237,17 +164,6 @@ func waitConnected(ctx context.Context, statusPath string, o Options) error {
 	}
 }
 
-func writeResult(setupPath string, err error) {
-	r := Result{OK: err == nil, At: time.Now().UTC()}
-	if err != nil {
-		r.Error = err.Error()
-	} else {
-		r.Message = "Installed and running"
-	}
-	b, _ := json.Marshal(r)
-	os.WriteFile(ResultPath(setupPath), b, 0o600) //nolint:errcheck // the exit code says it too
-}
-
 // Uninstall stops and removes the service, then its files (the
 // configuration too unless keepConfig) and its account. Dropping the
 // database logins is the caller's, before this (it needs the
@@ -280,3 +196,29 @@ func Uninstall(p Platform, keepConfig bool, out io.Writer) error {
 	}
 	return nil
 }
+
+// ErrNoSudo: a command that needs root, run by another user where sudo
+// isn't installed.
+var ErrNoSudo = errors.New("this needs root, and sudo isn't installed here: run it as root")
+
+// sudoArgs are sudo's arguments to run exe with args as root, keeping the
+// ASKCHIEF_* variables of env (the administrator's sign-in for an uninstall,
+// a selection's passwords, ...): only those set, so that sudo is asked to
+// keep nothing when there are none.
+func sudoArgs(exe string, args, env []string) []string {
+	var keep []string
+	for _, kv := range env {
+		if name, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(name, "ASKCHIEF_") {
+			keep = append(keep, name)
+		}
+	}
+	out := []string{}
+	if len(keep) > 0 {
+		out = append(out, "--preserve-env="+strings.Join(keep, ","))
+	}
+	return append(append(out, "--", exe), args...)
+}
+
+// ErrDeclined is returned by Elevate when the administrator prompt was
+// declined.
+var ErrDeclined = errors.New("the administrator prompt was declined")

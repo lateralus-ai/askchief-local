@@ -7,7 +7,6 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,16 +54,10 @@ type Backend interface {
 	// its path.
 	SaveScript(name, sql string) (string, error)
 	DBAScript(d configure.Draft, choices []configure.Choice) (string, error)
-	// Install installs the bridge as a service from this setup (the one step
-	// that asks for administrator rights: Windows' UAC, or sudo). The app
-	// hands it the terminal while it runs; its failure (a declined prompt
-	// among them) is shown, and the other choices stay open.
+	// Install installs the bridge as a service from this setup. The app
+	// hands it the terminal while it runs; its failure is shown, and the
+	// other choices stay open.
 	Install() error
-	// ContinueElevated saves r and runs the setup again as an administrator
-	// (Windows: a window of its own, after the UAC prompt; Linux: sudo in
-	// this terminal), which resumes at r. It returns once that run has ended;
-	// ErrDeclined when the prompt was declined and nothing ran.
-	ContinueElevated(r Resume) error
 	// LocalServers are the SQL Server instances found on this machine, to
 	// suggest on the server screen ("localhost", `localhost\SQLEXPRESS`).
 	LocalServers(ctx context.Context) []string
@@ -78,8 +71,7 @@ type Backend interface {
 	CheckLink(ctx context.Context) error
 
 	// Removing the bridge from this server ("Remove the bridge"):
-	// UninstallService stops and uninstalls the service (as an
-	// administrator: UAC or sudo; declined, nothing is removed).
+	// UninstallService stops and uninstalls the service.
 	UninstallService() error
 	// CheckAdmin signs in as an administrator to a database's server, and
 	// changes nothing: the sign-in checked before anything is removed.
@@ -134,25 +126,10 @@ type Live struct {
 	// is fetched with the new token).
 	Enrolled func()
 	// InstallService installs the bridge as a service from this setup's
-	// configuration (install.InstallElevated); nil: not offered here.
+	// configuration (install.Install); nil: not offered here.
 	InstallService func() error
-	// Uninstall stops and uninstalls the service as an administrator; nil:
-	// no service here.
+	// Uninstall stops and uninstalls the service; nil: no service here.
 	Uninstall func() error
-	// Relaunch starts the setup elevated with these arguments (-resume
-	// <file>) and waits for it (install.Elevate); nil: not offered here.
-	// Declined is told apart by the file: the resumed run deletes it first.
-	Relaunch func(at []string) error
-	// HandoffDir is where a resume file is written; empty: the user's own
-	// cache folder.
-	HandoffDir string
-	// Public is the service's public status, for Home in an ordinary window
-	// that can't read the service's configuration: its databases and link.
-	Public *status.Public
-	// RelaunchDetached: Relaunch returns once the elevated run has started
-	// (Windows: a window of its own), not when it ends, so nil is "started"
-	// and only ErrDeclined is a decline.
-	RelaunchDetached bool
 	// FindLocal finds this machine's SQL Server instances; nil: sqllocal.Here.
 	FindLocal func(ctx context.Context) []string
 
@@ -224,8 +201,8 @@ func (l *Live) SelfRevoke(ctx context.Context) error {
 func (l *Live) CheckLink(ctx context.Context) error {
 	var token string
 	l.with(func(cfg *config.Config) error { token = cfg.BridgeToken; return nil }) //nolint:errcheck
-	if l.Public != nil || token == "" {
-		return nil // this window can't read the token: the service's status says
+	if token == "" {
+		return nil
 	}
 	_, _, err := l.Session.Catalog(ctx)
 	return err
@@ -239,7 +216,7 @@ func (l *Live) ForgetLocal() error {
 		return nil
 	})
 	var first error
-	for _, p := range []string{l.Path, status.PathFor(l.Path), update.StatePathFor(l.Path), update.RunsPathFor(l.Path), filepath.Join(filepath.Dir(l.Path), "install-result.json"), config.LockPath(l.Path)} {
+	for _, p := range []string{l.Path, status.PathFor(l.Path), update.StatePathFor(l.Path), update.RunsPathFor(l.Path), config.LockPath(l.Path)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
 			first = err
 		}
@@ -254,9 +231,6 @@ func (l *Live) Status() Status {
 }
 
 func (l *Live) linkStatus() Status {
-	if l.Public != nil {
-		return linkOf(l.Public.State)
-	}
 	out, ok := StatusAt(l.Path)
 	if !ok {
 		return Status{Reason: "not running yet"}
@@ -265,8 +239,7 @@ func (l *Live) linkStatus() Status {
 }
 
 // StatusAt is the link to Ask Chief of the bridge whose configuration is at
-// cfgPath, from its status file; false when that can't be read (none yet,
-// or not from this window).
+// cfgPath, from its status file; false when that can't be read (none yet).
 func StatusAt(cfgPath string) (Status, bool) {
 	st, err := status.Read(status.PathFor(cfgPath))
 	if err != nil {
@@ -384,13 +357,6 @@ func (l *Live) Skipped() []config.Skipped {
 }
 
 func (l *Live) Connections() []configure.Summary {
-	if l.Public != nil {
-		out := []configure.Summary{}
-		for _, d := range l.Public.Databases {
-			out = append(out, configure.Summary{Name: d.Name, Server: d.Server, Database: d.Database, Product: d.Product, Objects: d.Tables})
-		}
-		return out
-	}
 	return l.Session.Connections()
 }
 
@@ -447,83 +413,8 @@ func (l *Live) Install() error {
 	return l.InstallService()
 }
 
-// handoffDir is where an elevated run's state waits: the user's own cache
-// folder, which the same user's administrator window (or root, under sudo)
-// can read, never beside the configuration (the service's can't be
-// written from an ordinary window).
-func (l *Live) handoffDir() (string, error) {
-	if l.HandoffDir != "" {
-		return l.HandoffDir, nil
-	}
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		dir = os.TempDir()
-	}
-	return filepath.Join(dir, "AskChief"), nil
-}
-
-// ContinueElevated starts this setup again as an administrator at r,
-// handed over in a file of the user's own (-resume): a change chosen on Home
-// and the setup's own state (a sign-in's reading) alike.
-func (l *Live) ContinueElevated(r Resume) error {
-	if l.Relaunch == nil {
-		return errors.New("not available here")
-	}
-	b, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	dir, err := l.handoffDir()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, "resume-*.json")
-	if err != nil {
-		return err
-	}
-	path := f.Name()
-	_, werr := f.Write(b)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		os.Remove(path) //nolint:errcheck
-		return werr
-	}
-	err = l.Relaunch([]string{"-resume", path})
-	if l.RelaunchDetached {
-		if err != nil {
-			os.Remove(path) //nolint:errcheck
-		}
-		return err
-	}
-	if _, serr := os.Stat(path); serr == nil {
-		// Never started: declined (or sudo refused).
-		os.Remove(path) //nolint:errcheck
-		if err == nil {
-			err = ErrDeclined
-		}
-		return err
-	}
-	return nil
-}
-
-// ReadResume reads and deletes an elevated run's state.
-func ReadResume(path string) (*Resume, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	os.Remove(path) //nolint:errcheck
-	var r Resume
-	return &r, json.Unmarshal(b, &r)
-}
-
 // execFunc runs a function while the app has handed over the terminal
-// (tea.Exec): sudo asks for its password there.
+// (tea.Exec): what it prints is shown there.
 type execFunc func() error
 
 func (f execFunc) Run() error          { return f() }

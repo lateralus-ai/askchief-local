@@ -62,8 +62,6 @@ func (m *Model) buttons() []button {
 		return []button{{label: "Look", key: "enter", ready: func(m *Model) { m.findFocus = 2; m.focusFind() }}, back}
 	case scrFound:
 		return []button{{label: "Set up", key: "enter"}, back}
-	case scrElevate:
-		return []button{cont, back}
 	case scrCheck:
 		if m.checkFocus > 0 {
 			return []button{{label: "Sign in", key: "enter", ready: func(m *Model) { m.checkFocus = 2; m.focusCheck() }}, back}

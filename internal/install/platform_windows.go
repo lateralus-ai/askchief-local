@@ -15,19 +15,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/lateralus-ai/askchief-local/internal/config"
-	"github.com/lateralus-ai/askchief-local/internal/secret"
 	"github.com/lateralus-ai/askchief-local/internal/winsvc"
 )
-
-// UserConfigPath is the setup's configuration, in the user's profile.
-func UserConfigPath() string {
-	base := os.Getenv("LOCALAPPDATA")
-	if base == "" {
-		base, _ = os.UserConfigDir()
-	}
-	return filepath.Join(base, "AskChief", "Bridge", "config.json")
-}
 
 func programData() string {
 	if p := os.Getenv("ProgramData"); p != "" {
@@ -76,6 +65,14 @@ func (w windowsPlatform) RegisterService(restart time.Duration) error {
 	return winsvc.Install(w.BinaryPath(), w.ConfigPath(), restart)
 }
 
+// PrepareConfig makes the configuration's folder SYSTEM's and
+// Administrators' alone (and the service's account's, once the service is
+// registered), before the setup writes its settings there.
+func (w windowsPlatform) PrepareConfig() error {
+	st, err := winsvc.State()
+	return secureFolder(filepath.Dir(w.ConfigPath()), err == nil && st != "")
+}
+
 // SecureData gives the folder to SYSTEM, Administrators and the service's
 // account alone (no inherited access), and resets what is in it to inherit
 // that.
@@ -111,43 +108,19 @@ func secureFolder(dir string, withService bool) error {
 	return nil
 }
 
-// ProtectForService re-protects the passwords with DPAPI machine scope: the
-// setup protected them for the user, whom the service is not.
-func (windowsPlatform) ProtectForService(c *config.Config) error {
-	secret.UseMachineScope()
-	for i := range c.Connections {
-		conn := &c.Connections[i]
-		pw, err := conn.Secret()
-		if err != nil {
-			return fmt.Errorf("connection %q: %w", conn.Name, err)
-		}
-		if err := conn.SetPassword(pw); err != nil {
-			return err
-		}
-		next, err := conn.NextSecret()
-		if err != nil {
-			return fmt.Errorf("connection %q: %w", conn.Name, err)
-		}
-		if err := conn.SetNextPassword(next); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (windowsPlatform) Start() error { return winsvc.Start() }
 
 func (windowsPlatform) Stop() error { return winsvc.Stop() }
 
 func (windowsPlatform) RemoveService() error { return winsvc.Uninstall() }
 
-// RemoveFiles deletes the configuration's folder (unless keepConfig) and the
-// program's. A program cannot delete its own file while it runs: when this
-// is the installed program, its folder is deleted by a short-lived cmd.exe
-// once this process has exited.
+// RemoveFiles deletes the configuration's folder (unless keepConfig), the
+// program's, the uninstaller's, the public status and the Apps entry. A
+// program cannot delete its own file while it runs: the folder of this one
+// (the uninstaller, from Apps; the installed program) is deleted by a
+// short-lived cmd.exe once this process has exited.
 func (w windowsPlatform) RemoveFiles(keepConfig bool) error {
-	// The Apps entry and the public status go with the program.
-	UnregisterUninstall()                       //nolint:errcheck
+	unregisterUninstall()                       //nolint:errcheck
 	removeAll(filepath.Dir(PublicStatusPath())) //nolint:errcheck
 	// The binary's folder is inside the configuration's: without keepConfig
 	// the whole folder goes.
@@ -155,13 +128,22 @@ func (w windowsPlatform) RemoveFiles(keepConfig bool) error {
 	if !keepConfig {
 		target = filepath.Dir(w.ConfigPath())
 	}
+	uninstaller := filepath.Dir(UninstallerPath())
 	self, _ := os.Executable()
-	if strings.EqualFold(filepath.Clean(self), filepath.Clean(w.BinaryPath())) {
-		cmd := exec.Command("cmd.exe", "/C", "ping -n 4 127.0.0.1 >nul & rmdir /S /Q \""+target+"\"")
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
-		return cmd.Start()
+	now, later := removalPlan(self, []string{target, uninstaller})
+	for _, d := range now {
+		if err := removeAll(d); err != nil {
+			return err
+		}
 	}
-	return removeAll(target)
+	parent := filepath.Dir(uninstaller) // Program Files\AskChief, once empty
+	if len(later) == 0 {
+		os.Remove(parent) //nolint:errcheck
+		return nil
+	}
+	cmd := exec.Command("cmd.exe", "/C", removeLaterScript(later, []string{parent}))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
+	return cmd.Start()
 }
 
 func (windowsPlatform) RemoveAccount() error { return nil }
@@ -224,40 +206,6 @@ func Elevate(args ...string) (int, error) {
 	return int(code), nil
 }
 
-// StartElevated starts `<this program> <args>` as an administrator (a UAC
-// prompt) in a window of its own and returns as soon as it has started,
-// without waiting for it; ErrDeclined when the prompt was declined.
-func StartElevated(args ...string) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	params := make([]string, len(args))
-	for i, a := range args {
-		params[i] = syscall.EscapeArg(a)
-	}
-	verb, _ := windows.UTF16PtrFromString("runas")
-	file, _ := windows.UTF16PtrFromString(exe)
-	ps, _ := windows.UTF16PtrFromString(strings.Join(params, " "))
-	dir, _ := windows.UTF16PtrFromString(filepath.Dir(exe))
-	info := shellExecuteInfo{
-		fMask:        seeMaskNoAsync,
-		lpVerb:       verb,
-		lpFile:       file,
-		lpParameters: ps,
-		lpDirectory:  dir,
-		nShow:        windows.SW_SHOWNORMAL,
-	}
-	info.cbSize = uint32(unsafe.Sizeof(info))
-	if r, _, e := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&info))); r == 0 {
-		if errors.Is(e, windows.ERROR_CANCELLED) {
-			return ErrDeclined
-		}
-		return fmt.Errorf("starting it as an administrator: %w", e)
-	}
-	return nil
-}
-
 const (
 	seeMaskNoCloseProcess = 0x00000040
 	seeMaskNoAsync        = 0x00000100
@@ -312,12 +260,5 @@ func PublicStatusPath() string {
 // PreparePublic makes the public status folder: SYSTEM and Administrators
 // own it, the service may write in it, everyone else (Users) may only read.
 func PreparePublic() error {
-	dir := filepath.Dir(PublicStatusPath())
-	if err := secureFolder(dir, true); err != nil {
-		return err
-	}
-	if out, err := exec.Command("icacls", dir, "/grant", "*S-1-5-32-545:(OI)(CI)RX").CombinedOutput(); err != nil {
-		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return secureReadable(filepath.Dir(PublicStatusPath()), true)
 }

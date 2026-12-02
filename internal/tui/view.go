@@ -262,12 +262,8 @@ func (m *Model) body() string {
 		return m.viewFindLogin()
 	case scrFound:
 		return m.viewFound()
-	case scrElevate:
-		return m.viewElevate()
 	case scrCheck:
 		return m.viewCheck()
-	case scrContinued:
-		return m.viewContinued()
 	case scrServer:
 		return m.viewServer()
 	case scrSignin:
@@ -316,14 +312,7 @@ func (m *Model) viewRemove() string {
 	b.WriteString(" " + sTitle.Render("Remove the bridge from this server") + "\n\n")
 	b.WriteString("  This will:\n")
 	if m.serviceInstalled {
-		line := "    • stop and uninstall the service"
-		switch m.service {
-		case "Windows service":
-			line += "  " + sDim.Render("(Windows asks for administrator permission)")
-		case "systemd service":
-			line += "  " + sDim.Render("(it asks for your password: sudo)")
-		}
-		b.WriteString(line + "\n")
+		b.WriteString("    • stop and uninstall the service\n")
 	}
 	for _, c := range m.bridgeLogins() {
 		what := "it created"
@@ -399,15 +388,11 @@ func (m *Model) help() string {
 		return "Enter next · Esc back · q quit"
 	case scrFindLogin:
 		return "Tab next field · Enter look · Esc set it up by hand"
-	case scrElevate:
-		return "↑↓ choose · Enter continue · Esc back"
 	case scrCheck:
 		if m.checkFocus > 0 {
 			return "Tab next field · Enter sign in · Esc back to the choices"
 		}
 		return "↑↓ choose · Enter choose · Esc back"
-	case scrContinued:
-		return ""
 	case scrFound:
 		if m.knownCount() > 1 {
 			return "Space tick · Enter set up the ticked ones · ↑↓ choose · Esc back"
@@ -498,14 +483,6 @@ func (m *Model) viewHome() string {
 			state = sOK.Render("✓ running")
 		}
 		b.WriteString(field("Service", state, false) + "\n")
-	}
-	if m.locked {
-		// The service's files can't be read from this window.
-		b.WriteString("\n" + indent(sDim.Render(wrap("The details need an administrator: choose what to do, and Windows asks for permission for it.", m.textWidth()-4)), 2) + "\n")
-		b.WriteString("\n  " + sTitle.Render("Databases this bridge reads") + "\n")
-		b.WriteString(m.item(m.homeCursor == 0, "See and change the databases") + "\n")
-		b.WriteString(m.item(m.homeCursor == 1, "+ Add a database"))
-		return b.String()
 	}
 	st := m.be.Status()
 	if m.revoked.Load() {
@@ -698,9 +675,6 @@ func (m *Model) viewSigninOpen() string {
 		desc = "Creates the login NT SERVICE\\askchief-bridge (no password) and a user for it in " + m.dbLabel() + ", then grants it read access to the tables you choose. Your own Windows account must be a SQL Server administrator."
 		if m.service != "" && !m.serviceInstalled {
 			desc += " That account exists once the bridge is installed as a service, so its login is set up right after installing."
-		}
-		if m.canElevate && !m.elevated {
-			desc += " If this window can't read the database, you'll be offered to continue as administrator."
 		}
 	case optCreate:
 		desc = "Creates a new login \"askchief\" and a user for it in " + m.dbLabel() + ", then grants it read access to the tables you choose. Needs an administrator's login once; its password is never saved."
@@ -1174,7 +1148,7 @@ func (m *Model) viewRun() string {
 	}
 	opts := []struct{ title, desc string }{
 		{"Install it as a " + m.service + "  " + sDim.Render("(recommended)"),
-			"Starts with the server and runs with minimal rights.\n" + m.elevation},
+			"Starts with the server and runs with minimal rights."},
 		{"Just run it in this window for now",
 			"Stops when you close this window. You can install it later with\naskchief-bridge install."},
 	}

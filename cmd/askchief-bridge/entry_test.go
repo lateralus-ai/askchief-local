@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,7 +12,6 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/install"
 	"github.com/lateralus-ai/askchief-local/internal/status"
-	"github.com/lateralus-ai/askchief-local/internal/tui"
 )
 
 // The command line's administrator sign-in: the environment's when set
@@ -65,58 +66,16 @@ func TestUninstallDatabaseReportsEachLogin(t *testing.T) {
 	}
 }
 
-// An ordinary window that reads only the service's public status: Home has
-// the bridge's names from it, as its own input; the configuration gets no
-// token in its place, so nothing reaches Ask Chief on its behalf.
-func TestThePublicStatusIsHomesOwnInput(t *testing.T) {
-	cfg := &config.Config{RelayURL: config.DefaultRelayURL}
-	pub := &status.Public{Bridge: "GCP Test", Organization: "Lateralus"}
-	enrolled, name, org := homeIdentity(cfg, pub, false)
-	if !enrolled || name != "GCP Test" || org != "Lateralus" || cfg.BridgeToken != "" || cfg.BridgeName != "" {
-		t.Fatalf("%v %q %q, cfg %+v", enrolled, name, org, cfg)
-	}
-	if enrolled, _, _ := homeIdentity(cfg, nil, true); !enrolled {
-		t.Fatal("locked: Home, not the setup code")
-	}
-	if enrolled, _, _ := homeIdentity(cfg, nil, false); enrolled {
-		t.Fatal("no token: the setup code")
-	}
-	cfg.BridgeToken, cfg.BridgeName = "tok", "Office"
-	if enrolled, name, _ := homeIdentity(cfg, nil, false); !enrolled || name != "Office" {
-		t.Fatalf("%v %q", enrolled, name)
-	}
-}
-
-// Continuing as administrator: the same configuration, catalog and relay,
-// and the resume file; a declined prompt is the setup's decline.
-func TestRelaunchCarriesTheSetupsArguments(t *testing.T) {
-	var got []string
-	a := setupArgs{path: "/home/me/config.json", catalogFile: "c.json", relayURL: "http://localhost:8080"}
-	if err := relaunch(a, []string{"-resume", "/tmp/r.json"}, func(args ...string) error { got = args; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(got, " ") != "configure -config /home/me/config.json -resume /tmp/r.json -catalog c.json -relay http://localhost:8080" {
-		t.Fatalf("args %v", got)
-	}
-	if err := relaunch(a, nil, func(...string) error { return install.ErrDeclined }); !errors.Is(err, tui.ErrDeclined) {
-		t.Fatalf("err %v", err)
-	}
-}
-
-// A Home change resumed with sudo works on the service's own files, which
-// are never handed to the user who started it.
-func TestTheServicesFilesAreNeverGivenBack(t *testing.T) {
-	if p := serviceConfigPath(); p != "" && setupFiles(p) != nil {
-		t.Fatalf("would give back %v", setupFiles(p))
-	}
-}
-
-// The Apps entry's command line, as every install since v0.5.6 wrote it
-// (and as install still writes it), opens the uninstall screen.
+// The Apps entry's command line opens the uninstall screen, in the
+// uninstaller under Program Files, which an administrator may run (never the
+// service's own copy, which never runs as one).
 func TestTheAppsEntryOpensTheUninstallScreen(t *testing.T) {
-	exe := `C:\ProgramData\AskChief\Bridge\bin\askchief-bridge.exe`
+	exe := `C:\Program Files\AskChief\Bridge\askchief-bridge.exe`
+	if serviceCopyElevated(true, `C:\ProgramData\AskChief\Bridge\bin\askchief-bridge.exe`) {
+		t.Fatal("this test's program taken for the service's copy")
+	}
 	var cmd string
-	for _, v := range install.UninstallValues(exe, "v0.6.2", 1) {
+	for _, v := range install.UninstallValues(exe, "v0.6.4", 1) {
 		if v.Name == "UninstallString" {
 			cmd = v.Str
 		}
@@ -128,11 +87,99 @@ func TestTheAppsEntryOpensTheUninstallScreen(t *testing.T) {
 	if args[0] != "uninstall" {
 		t.Fatalf("command %q", args[0])
 	}
-	keep, dropDB, resume := uninstallArgs(args[1:])
-	if keep || dropDB || resume == nil || resume.Step != "uninstall" {
-		t.Fatalf("keep %v database %v resume %+v", keep, dropDB, resume)
+	keep, dropDB, interactive := uninstallArgs(args[1:])
+	if keep || dropDB || !interactive {
+		t.Fatalf("keep %v database %v interactive %v", keep, dropDB, interactive)
 	}
-	if keep, dropDB, resume := uninstallArgs([]string{"--keep-config", "--database"}); !keep || !dropDB || resume != nil {
-		t.Fatalf("keep %v database %v resume %+v", keep, dropDB, resume)
+	if keep, dropDB, interactive := uninstallArgs([]string{"--keep-config", "--database"}); !keep || !dropDB || interactive {
+		t.Fatalf("keep %v database %v interactive %v", keep, dropDB, interactive)
+	}
+}
+
+// Every administrator's setup, configure or restart of an installed bridge
+// refreshes the Apps entry and its uninstaller; nothing else does (install
+// itself, uninstall removes them, the service never).
+func TestAnAdministratorsRunRefreshesTheAppsEntry(t *testing.T) {
+	for _, cmd := range []string{"", "configure", "restart"} {
+		if !refreshesApp(cmd, true, true) {
+			t.Errorf("%q: not refreshed", cmd)
+		}
+		if refreshesApp(cmd, false, true) || refreshesApp(cmd, true, false) {
+			t.Errorf("%q: refreshed without an administrator, or with nothing installed", cmd)
+		}
+	}
+	for _, cmd := range []string{"install", "uninstall", "run", "status", "version"} {
+		if refreshesApp(cmd, true, true) {
+			t.Errorf("%q refreshed it", cmd)
+		}
+	}
+}
+
+// The setup and the commands that change the machine run as an
+// administrator on Windows and Linux; status, run and the rest never ask,
+// and nothing does in a container.
+func TestWhichCommandsRunAsAnAdministrator(t *testing.T) {
+	for _, goos := range []string{"windows", "linux"} {
+		for _, cmd := range []string{"", "configure", "install", "uninstall", "restart"} {
+			if !adminCommand(cmd, goos, false) {
+				t.Errorf("%s %q: not as an administrator", goos, cmd)
+			}
+			if adminCommand(cmd, goos, true) {
+				t.Errorf("%s %q in a container: as an administrator", goos, cmd)
+			}
+		}
+		for _, cmd := range []string{"status", "run", "version", "help"} {
+			if adminCommand(cmd, goos, false) {
+				t.Errorf("%s %q: as an administrator", goos, cmd)
+			}
+		}
+	}
+	if adminCommand("", "darwin", false) {
+		t.Error("no service on macOS: nothing to elevate for")
+	}
+}
+
+// Started otherwise, the program runs again as an administrator with the
+// same arguments and ends with its exit code; a declined prompt or no sudo
+// changes nothing and says so.
+func TestStartingAgainAsAnAdministrator(t *testing.T) {
+	var got []string
+	var out strings.Builder
+	code := asAdministrator([]string{"uninstall", "--interactive"}, func(args ...string) (int, error) { got = args; return 3, nil }, &out)
+	if code != 3 || strings.Join(got, " ") != "uninstall --interactive" {
+		t.Fatalf("code %d args %v", code, got)
+	}
+	out.Reset()
+	if code := asAdministrator(nil, func(...string) (int, error) { return 0, install.ErrDeclined }, &out); code != 1 || !strings.Contains(out.String(), "declined") {
+		t.Fatalf("declined: %d %q", code, out.String())
+	}
+	out.Reset()
+	if code := asAdministrator(nil, func(...string) (int, error) { return 0, install.ErrNoSudo }, &out); code != 1 || !strings.Contains(out.String(), "run it as root") {
+		t.Fatalf("no sudo: %d %q", code, out.String())
+	}
+}
+
+// status reads the installed service's public status, which everyone may
+// read; the service's own with -config, or when there is no public one.
+func TestStatusReadsThePublicStatus(t *testing.T) {
+	dir := t.TempDir()
+	public := filepath.Join(dir, "public", "status.json")
+	service := filepath.Join(dir, "etc", "config.json")
+	os.MkdirAll(filepath.Dir(public), 0o755)  //nolint:errcheck
+	os.MkdirAll(filepath.Dir(service), 0o700) //nolint:errcheck
+	if err := status.WritePublic(public, status.Public{State: status.State{Connected: true, Version: "v1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := status.Write(status.PathFor(service), status.State{Version: "v2"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := readStatus("", public, service); err != nil || st.Version != "v1" {
+		t.Fatalf("public: %+v %v", st, err)
+	}
+	if st, err := readStatus(service, public, service); err != nil || st.Version != "v2" {
+		t.Fatalf("-config: %+v %v", st, err)
+	}
+	if st, err := readStatus("", filepath.Join(dir, "none.json"), service); err != nil || st.Version != "v2" {
+		t.Fatalf("no public status: %+v %v", st, err)
 	}
 }
