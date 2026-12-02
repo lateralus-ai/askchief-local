@@ -28,6 +28,9 @@ var fuzzSeeds = []string{
 	"SELECT 1;;",
 	"WITH x AS (DELETE FROM t OUTPUT deleted.*) SELECT * FROM x",
 	"SELECT * FROM t WITH (UPDLOCK)",
+	"SELECT ID FROM t OPTION (RECOMPILE, MAXDOP 8) -- x",
+	"SELECT ID FROM t FOR JSON PATH;",
+	"SELECT a FROM t UNION SELECT b FROM u OPTION (HASH UNION)",
 }
 
 // Tails that start a second statement or a write. Appended after a newline,
@@ -44,9 +47,11 @@ var hostileTails = []string{
 
 // FuzzCheck: Check never panics; it refuses only with ErrRefused; and a query
 // it accepts stays accepted on its own but is refused as soon as a second
-// statement follows it. With ASKCHIEF_FUZZ_SQL set, every accepted query is
-// also run against a real SQL Server as a sysadmin, which must see nothing
-// change (see oracle_test.go).
+// statement follows it. OneCore either refuses it or rewrites it into a query
+// Check still accepts and OneCore leaves as it is. With ASKCHIEF_FUZZ_SQL
+// set, every accepted query is also run, as the bridge runs it (rewritten),
+// against a real SQL Server as a sysadmin, which must see nothing change (see
+// oracle_test.go).
 func FuzzCheck(f *testing.F) {
 	for _, s := range fuzzSeeds {
 		f.Add(s)
@@ -67,6 +72,20 @@ func FuzzCheck(f *testing.F) {
 				t.Fatalf("accepted %q followed by %q", s, tail)
 			}
 		}
-		oracle(t, s)
+		run, err := OneCore(s)
+		if err != nil {
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("OneCore(%q) = %v: not wrapped in ErrRefused", s, err)
+			}
+			run = s
+		} else {
+			if err := Check(run); err != nil {
+				t.Fatalf("OneCore(%q) = %q, which Check refuses: %v", s, run, err)
+			}
+			if again, err := OneCore(run); err != nil || again != run {
+				t.Fatalf("OneCore not idempotent on %q: %q (%v)", run, again, err)
+			}
+		}
+		oracle(t, run)
 	})
 }

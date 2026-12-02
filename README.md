@@ -56,6 +56,15 @@ heartbeat above. **The database password never leaves your server.**
 
 - 30-second timeout, and a 10-second lock timeout (so it never waits long
   behind your users' work).
+- Read uncommitted (`READ UNCOMMITTED`): a query takes no shared locks on the
+  rows it reads, so it never blocks your users' writes and never waits for
+  them. It may see a change a user has not saved yet. Schema changes still
+  lock it out, for at most the lock timeout. Attached files are read the same
+  way.
+- One CPU core: every query runs with `OPTION (MAXDOP 1)` added (an `OPTION`
+  clause of its own keeps its other hints, and a `MAXDOP` in it becomes 1),
+  so a heavy query can't take the server's other cores from your users. A
+  query whose `OPTION` clause isn't at its very end is refused.
 - At most 5,000 rows and about 8 MB; larger results are cut and marked.
 - Exclusive locking hints are refused.
 

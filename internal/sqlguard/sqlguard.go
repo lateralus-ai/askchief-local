@@ -120,9 +120,10 @@ const (
 )
 
 type token struct {
-	kind  kind
-	text  string // the word, the name inside its quotes, or the punctuation
-	upper string // text in upper case (words and names)
+	kind       kind
+	text       string // the word, the name inside its quotes, or the punctuation
+	upper      string // text in upper case (words and names)
+	start, end int    // where it is in the query, in runes: r[start:end]
 }
 
 // tokenize splits T-SQL into tokens, dropping comments (which T-SQL allows to
@@ -134,7 +135,7 @@ func tokenize(s string) ([]token, error) {
 	r := []rune(s)
 	n := len(r)
 	for i := 0; i < n; {
-		c := r[i]
+		c, start, before := r[i], i, len(out)
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
 			i++
@@ -221,6 +222,9 @@ func tokenize(s string) ([]token, error) {
 		default:
 			out = append(out, token{kind: tOther, text: string(c)})
 			i++
+		}
+		if len(out) > before {
+			out[len(out)-1].start, out[len(out)-1].end = start, i
 		}
 	}
 	return out, nil

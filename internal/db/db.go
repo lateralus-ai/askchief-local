@@ -1,8 +1,10 @@
 // Package db runs the bridge's read-only tools against a local database.
 //
-// Every query is checked by sqlguard, runs inside a transaction that is
-// always rolled back, under a timeout, and returns at most MaxRows rows and
-// about MaxResultBytes of data. The database login's own grants are the final
+// Every query is checked by sqlguard, runs on one CPU core (OPTION (MAXDOP
+// 1)), inside a READ UNCOMMITTED transaction that is always rolled back (so
+// it neither blocks the ERP's writes nor waits on them), under a timeout and
+// a lock timeout, and returns at most MaxRows rows and about MaxResultBytes
+// of data. The database login's own grants are the final
 // limit: the bridge can never see more than the customer granted.
 package db
 
@@ -74,11 +76,15 @@ type Result struct {
 	Note string `json:"note,omitempty"`
 }
 
-// runQuery is the engine shared by every SQL Server source: guard, a
-// connection with a lock timeout, a transaction always rolled back, capped
+// runQuery is the engine shared by every SQL Server source: guard, the
+// query capped to one core, a reading transaction (see readTx), capped
 // reading. It takes the *sql.DB so tests can hand it a fake driver.
 func runQuery(ctx context.Context, db *sql.DB, sqlText string, params map[string]any) (*Result, error) {
 	if err := sqlguard.Check(sqlText); err != nil {
+		return nil, err
+	}
+	sqlText, err := sqlguard.OneCore(sqlText)
+	if err != nil {
 		return nil, err
 	}
 	args, err := namedArgs(params)
@@ -87,26 +93,47 @@ func runQuery(ctx context.Context, db *sql.DB, sqlText string, params map[string
 	}
 	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
 	defer cancel()
-	conn, err := db.Conn(ctx)
+	tx, done, err := readTx(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET LOCK_TIMEOUT %d", LockTimeoutMS)); err != nil {
-		return nil, err
-	}
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	// Always rolled back: nothing a query does is ever kept.
-	defer tx.Rollback() //nolint:errcheck
+	defer done()
 	rows, err := tx.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	return readRows(rows)
+}
+
+// readTxOptions: READ UNCOMMITTED takes no shared locks on the rows it
+// reads, so a query never blocks the ERP's writes and never waits on them
+// (it may see a row a writer has not committed yet). The driver sends the
+// level with the transaction's begin request.
+var readTxOptions = &sql.TxOptions{Isolation: sql.LevelReadUncommitted}
+
+// readTx starts the transaction every read of the customer's tables runs in:
+// on a connection of its own with a lock timeout (schema locks still apply,
+// and a query waits at most LockTimeoutMS for one), READ UNCOMMITTED, and
+// always rolled back by done, so nothing a query does is ever kept.
+func readTx(ctx context.Context, db *sql.DB) (*sql.Tx, func(), error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET LOCK_TIMEOUT %d", LockTimeoutMS)); err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	tx, err := conn.BeginTx(ctx, readTxOptions)
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return tx, func() {
+		tx.Rollback() //nolint:errcheck
+		conn.Close()
+	}, nil
 }
 
 func readRows(rows *sql.Rows) (*Result, error) {

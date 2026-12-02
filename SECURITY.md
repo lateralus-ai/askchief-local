@@ -22,7 +22,9 @@ vulnerability"). Please don't open a public issue for a vulnerability.
    everyone through the `public` role are readable by the bridge's login too;
    the screen lists them.
 2. **The transaction.** Every query runs inside a transaction that is always
-   rolled back.
+   rolled back, at `READ UNCOMMITTED` (it takes no shared locks, so it never
+   blocks the ERP's writes), with a lock timeout and `OPTION (MAXDOP 1)` (one
+   CPU core).
 3. **The query check.** Only a single `SELECT` / `WITH … SELECT` is accepted;
    writes, schema changes, procedure calls (`EXEC`, `xp_`, `sp_`), external
    data (`OPENROWSET`, `OPENQUERY`, `OPENDATASOURCE`), session and transaction

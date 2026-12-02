@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The tests that need a real SQL Server (TESTING.md), against one in Docker.
 #   test/sqlserver.sh            # SQL Server 2022: the guard oracle fuzz,
-#                                # grants round trip, files end to end
+#                                # grants round trip, the read limits (one
+#                                # core, READ UNCOMMITTED), files end to end
 #   test/sqlserver.sh matrix     # 2017, 2019, 2022 x collation x encryption
 # FUZZTIME (default 60s) is how long the oracle fuzzes.
 set -euo pipefail
@@ -47,6 +48,7 @@ export ASKCHIEF_FUZZ_SQL="$sqlurl"
 go test -count=1 -run=FuzzCheck ./internal/sqlguard
 go test -run='^$' -fuzz='^FuzzCheck$' -fuzztime="${FUZZTIME:-60s}" -parallel=1 ./internal/sqlguard
 go test -count=1 -run=TestGrantsRoundTripOnSQLServer ./internal/db
+go test -count=1 -run=TestReadLimitsOnSQLServer ./internal/db
 ASKCHIEF_FUZZ_COLLATION=Greek_CI_AS go test -count=1 -run=TestGrantsRoundTripOnSQLServer ./internal/db
 ASKCHIEF_FILES_IT=1 ASKCHIEF_IT_SERVER=localhost:$port ASKCHIEF_IT_SA_PASSWORD="$pw" \
   go test -count=1 -timeout 5m -run TestFilesInAnotherDatabaseIT ./internal/configure

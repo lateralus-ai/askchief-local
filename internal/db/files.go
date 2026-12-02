@@ -10,7 +10,9 @@ import (
 // The contents of files attached to a product's records (Benefit keeps them
 // in BSTORAGE.dbo.ATCH_FILE), read one chunk at a time by fixed,
 // parameterised statements on the table the configuration screen granted:
-// no SQL from the relay runs here.
+// no SQL from the relay runs here. They read as a query does (readTx: READ
+// UNCOMMITTED, a lock timeout, rolled back) on one core (MAXDOP 1), so a
+// file being written never holds them up, nor they the writer.
 
 // ErrNoFileStore: the connection's selection has no file table granted.
 var ErrNoFileStore = errors.New("no file store was granted on this connection: tick the attachments module on the configuration screen")
@@ -57,8 +59,13 @@ func (m *MSSQL) FileSize(ctx context.Context, key string) (int64, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
 	defer cancel()
+	tx, done, err := readTx(ctx, m.pool())
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 	var n sql.NullInt64
-	err = m.pool().QueryRowContext(ctx, fmt.Sprintf("SELECT DATALENGTH(%s) FROM %s WHERE %s = @k", data, table, k),
+	err = tx.QueryRowContext(ctx, fmt.Sprintf("SELECT DATALENGTH(%s) FROM %s WHERE %s = @k OPTION (MAXDOP 1)", data, table, k),
 		sql.Named("k", key)).Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrFileNotFound
@@ -83,8 +90,13 @@ func (m *MSSQL) FileChunk(ctx context.Context, key string, offset int64, n int) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, QueryTimeout)
 	defer cancel()
+	tx, done, err := readTx(ctx, m.pool())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	var b []byte
-	err = m.pool().QueryRowContext(ctx, fmt.Sprintf("SELECT SUBSTRING(%s, @o, @n) FROM %s WHERE %s = @k", data, table, k),
+	err = tx.QueryRowContext(ctx, fmt.Sprintf("SELECT SUBSTRING(%s, @o, @n) FROM %s WHERE %s = @k OPTION (MAXDOP 1)", data, table, k),
 		sql.Named("o", offset+1), sql.Named("n", n), sql.Named("k", key)).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrFileNotFound
