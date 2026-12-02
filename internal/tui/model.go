@@ -98,10 +98,13 @@ const (
 
 // Model is the app's state.
 type Model struct {
-	be                Backend
-	ctx               context.Context
-	windows           bool
-	scr               screen
+	be      Backend
+	ctx     context.Context
+	windows bool
+	scr     screen
+	// onBtn is the chosen button at the bottom of the screen, from 1; 0
+	// while the screen itself has the cursor.
+	onBtn             int
 	width, height     int
 	busy, err, notice string
 	// errRaw is the driver's own text of err (errFor), for the details line.
@@ -330,7 +333,30 @@ func (m *Model) enroll() tea.Cmd {
 }
 
 // Update handles a key or an async result.
+// Update handles a message. Whenever the screen changes, the terminal is
+// cleared and the new screen drawn whole: the inline renderer only redraws
+// the lines it counted, and a Windows console that wrapped or scrolled a
+// taller screen kept its stale lines above the new one.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	before, btns := m.scr, buttonLabels(m.buttons())
+	next, cmd := m.update(msg)
+	if m.scr != before || buttonLabels(m.buttons()) != btns {
+		// Other buttons: the cursor goes back to the screen.
+		m.onBtn = 0
+	}
+	if m.scr != before {
+		return next, tea.Batch(tea.ClearScreen, cmd)
+	}
+	return next, cmd
+}
+
+// inputs are every typing field of the app.
+func (m *Model) inputs() []*textinput.Model {
+	return []*textinput.Model{&m.code, &m.server, &m.database, &m.adminUser, &m.adminPass,
+		&m.yes, &m.dbaLogin, &m.dbaPass, &m.rmName, &m.rmAdminUser, &m.rmAdminPass}
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -492,7 +518,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy != "" {
 			return m, nil
 		}
-		return m.key(msg)
+		return m.buttonKey(msg)
 	}
 	return m, nil
 }
@@ -1685,7 +1711,7 @@ func (m *Model) moduleState(module string) (string, int, string) {
 	note := ""
 	switch {
 	case read == 0 && sensitive != "":
-		note = "⚠ " + sensitive
+		note = sensitive
 	case partial && len(reasons) > 0:
 		var rs []string
 		for r := range reasons {

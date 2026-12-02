@@ -3,7 +3,6 @@ package tui
 import (
 	"errors"
 	"fmt"
-	tea "github.com/charmbracelet/bubbletea"
 	"os"
 	"path/filepath"
 	"testing"
@@ -108,7 +107,7 @@ func TestAStartedAdministratorWindowEndsThisOne(t *testing.T) {
 	if !m.Continued() || cmd == nil {
 		t.Fatal("didn't end")
 	}
-	if _, ok := cmd().(tea.QuitMsg); !ok {
+	if !quits(cmd) {
 		t.Fatal("not a quit")
 	}
 }

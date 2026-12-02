@@ -1,12 +1,13 @@
 package tui
 
 import (
-	"github.com/lateralus-ai/askchief-local/internal/configure"
-
 	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/lateralus-ai/askchief-local/internal/configure"
 )
 
 var (
@@ -28,6 +29,9 @@ func (m *Model) View() string {
 	b.WriteString(m.header())
 	b.WriteString("\n\n")
 	b.WriteString(m.body())
+	if bs := m.viewButtons(); bs != "" {
+		b.WriteString("\n\n" + bs)
+	}
 	if m.busy != "" {
 		b.WriteString("\n\n  " + sDim.Render(m.busy))
 	}
@@ -43,7 +47,37 @@ func (m *Model) View() string {
 	if h := m.help(); h != "" {
 		b.WriteString("\n\n" + sKeyHelp.Render(" "+h))
 	}
-	return b.String() + "\n"
+	return m.fit(b.String()) + "\n"
+}
+
+// fit keeps a frame inside the terminal: no line wider than it (a console
+// wraps a wider one onto lines the renderer never counted, and leaves them
+// behind on the next screen; such a line is wrapped here) and no more lines than it is tall (the lines
+// scrolled off the top could not be redrawn). Text is wrapped where it is
+// written; this is the last guard.
+func (m *Model) fit(frame string) string {
+	if m.width > 0 {
+		var out []string
+		for _, l := range strings.Split(frame, "\n") {
+			if ansi.StringWidth(l) > m.width-1 {
+				// Wrapped here, so each piece is a line the renderer counts.
+				l = ansi.Wrap(l, m.width-1, "")
+			}
+			out = append(out, l)
+		}
+		frame = strings.Join(out, "\n")
+	}
+	lines := strings.Split(frame, "\n")
+	// The footer (the keys) stays; the body loses its last lines.
+	if m.height > 0 && len(lines) > m.height-1 {
+		keep := max(2, m.height-1)
+		tail := 0
+		if m.help() != "" {
+			tail = 1
+		}
+		lines = append(lines[:keep-tail], lines[len(lines)-tail:]...)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m *Model) textWidth() int {
@@ -374,7 +408,8 @@ func (m *Model) runningLine(st Status) string {
 }
 
 func (m *Model) item(selected bool, text string) string {
-	if selected {
+	// While a button is chosen, the screen shows no cursor of its own.
+	if selected && m.onBtn == 0 {
 		return "  " + sCursor.Render("▸ "+text)
 	}
 	return "    " + text
@@ -618,14 +653,9 @@ func (m *Model) viewModules() string {
 			count = countOf(n, "report and log table") + "  " + sDim.Render("(Enter to browse)")
 		}
 		line := fmt.Sprintf("[%s] %-*s  %-10s", box, nameW, label, count)
-		if note != "" {
-			if strings.HasPrefix(note, "⚠") {
-				line += " " + sWarn.Render(note)
-			} else {
-				line += " " + sDim.Render(note)
-			}
-		}
-		b.WriteString(m.item(i == m.modCursor, line) + "\n")
+		// A module's note (its description, why it is unticked, what a
+		// partial one leaves out) is plain dim text, wrapped under itself.
+		b.WriteString(m.itemNote(i == m.modCursor, line, note) + "\n")
 	}
 	tables, writable := m.totals()
 	access := "read only"
@@ -650,7 +680,10 @@ func (m *Model) viewTables() string {
 	var b strings.Builder
 	b.WriteString(" " + sTitle.Render(m.moduleName(m.curModule)) + "\n\n")
 	idx := m.rowsIn(m.curModule)
-	start, end := window(m.tabCursor, len(idx), m.listHeight())
+	descW := m.tableDescWidth()
+	start, end := windowLines(m.tabCursor, len(idx), m.listHeight(), func(p int) int {
+		return strings.Count(wrap(m.tableDesc(m.rows[idx[p]]), descW), "\n") + 1
+	})
 	for p := start; p < end; p++ {
 		r := m.rows[idx[p]]
 		box := " "
@@ -667,34 +700,111 @@ func (m *Model) viewTables() string {
 		if r.Kind != "table" {
 			write = sDim.Render("function")
 		}
-		desc, warn := r.Purpose, false
-		if r.Partial && r.Read {
-			n := 0
-			for _, c := range r.Columns {
-				if c.Ticked {
-					n++
-				}
+		desc, dim := m.tableDesc(r), !r.Read && r.Sensitive != ""
+		// The description wraps within its column; Write stays on the
+		// first line. Padded first, styled after: a style's codes would
+		// count as width.
+		parts := strings.Split(wrap(desc, descW), "\n")
+		cell := func(t string) string {
+			t = fmt.Sprintf("%-*s", descW, t)
+			if dim {
+				return sDim.Render(t)
 			}
-			desc = fmt.Sprintf("%d of %d columns", n, len(r.Columns))
+			return t
 		}
-		if !r.Read && r.Sensitive != "" {
-			desc, warn = "⚠ "+r.Sensitive, true
-		}
-		if r.New {
-			desc = "new · " + desc
-		}
-		// Padded first, styled after: a style's codes would count as width.
-		cell := fmt.Sprintf("%-38s", trunc(desc, 38))
-		if warn {
-			cell = sWarn.Render(cell)
-		}
-		line := fmt.Sprintf("[%s] %-22s %s %s", box, trunc(r.Name, 22), cell, write)
+		line := fmt.Sprintf("[%s] %-22s %s %s", box, trunc(r.Name, 22), cell(parts[0]), write)
 		b.WriteString(m.item(p == m.tabCursor, line) + "\n")
+		for _, more := range parts[1:] {
+			b.WriteString(strings.Repeat(" ", 4+4+23) + strings.TrimRight(cell(more), " ") + "\n")
+		}
 	}
 	if len(idx) > end-start {
 		b.WriteString("  " + sDim.Render(fmt.Sprintf("%d–%d of %d", start+1, end, len(idx))))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// tableDesc is a table's description on the tables screen: what it holds,
+// how many of its columns are shared, or why it is left unticked.
+func (m *Model) tableDesc(r configure.Row) string {
+	desc := r.Purpose
+	if r.Partial && r.Read {
+		n := 0
+		for _, c := range r.Columns {
+			if c.Ticked {
+				n++
+			}
+		}
+		desc = fmt.Sprintf("%d of %d columns", n, len(r.Columns))
+	}
+	if !r.Read && r.Sensitive != "" {
+		desc = r.Sensitive
+	}
+	if r.New {
+		desc = "new · " + desc
+	}
+	return desc
+}
+
+// windowLines picks the visible items of a list whose items take several
+// lines each: the cursor's item always shown, at most h lines in all.
+func windowLines(cursor, n, h int, size func(int) int) (int, int) {
+	start, end := window(cursor, n, h)
+	lines := func(a, b int) int {
+		t := 0
+		for p := a; p < b; p++ {
+			t += size(p)
+		}
+		return t
+	}
+	for start < cursor && lines(start, cursor+1) > h {
+		start++
+	}
+	end = max(end, cursor+1)
+	for end > cursor+1 && lines(start, end) > h {
+		end--
+	}
+	for end < n && lines(start, end+1) <= h {
+		end++
+	}
+	return start, end
+}
+
+// tableDescWidth is the description column's width on the tables screen:
+// what the terminal leaves after the box, the name and the Write column.
+func (m *Model) tableDescWidth() int {
+	return max(20, m.textWidth()-4-4-23-1-10)
+}
+
+// itemNote is a list item followed by its note in plain dim text, the note
+// wrapped to the terminal's width with a hanging indent under its first
+// line, so a long one is never cut at the right edge.
+func (m *Model) itemNote(selected bool, line, note string) string {
+	first := m.item(selected, line)
+	if note == "" {
+		return first
+	}
+	at := 4 + lipgloss.Width(line) + 1
+	room := m.textWidth() - at
+	if room < 24 {
+		// Too narrow beside the line: the note goes under it.
+		at, room = 8, m.textWidth()-8
+	}
+	parts := strings.Split(wrap(note, room), "\n")
+	pad := strings.Repeat(" ", at)
+	var b strings.Builder
+	if at == 8 {
+		b.WriteString(first)
+		for _, p := range parts {
+			b.WriteString("\n" + pad + sDim.Render(p))
+		}
+		return b.String()
+	}
+	b.WriteString(first + " " + sDim.Render(parts[0]))
+	for _, p := range parts[1:] {
+		b.WriteString("\n" + pad + sDim.Render(p))
+	}
+	return b.String()
 }
 
 func (m *Model) listHeight() int {
@@ -726,10 +836,7 @@ func (m *Model) viewColumns() string {
 			box = "x"
 		}
 		line := fmt.Sprintf("[%s] %-28s", box, c.Name)
-		if c.Excluded != "" {
-			line += " " + sWarn.Render("⚠ "+c.Excluded)
-		}
-		b.WriteString(m.item(p == m.colCursor, line) + "\n")
+		b.WriteString(m.itemNote(p == m.colCursor, line, c.Excluded) + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

@@ -242,11 +242,31 @@ func drain(m *Model, cmd tea.Cmd) {
 func see(t *testing.T, m *Model, want ...string) {
 	t.Helper()
 	v := m.View()
+	// Words, not lines: a long line is wrapped to the terminal's width.
+	flat := strings.Join(strings.Fields(v), " ")
 	for _, w := range want {
-		if !strings.Contains(v, w) {
+		if !strings.Contains(v, w) && !strings.Contains(flat, strings.Join(strings.Fields(w), " ")) {
 			t.Fatalf("screen lacks %q:\n%s", w, v)
 		}
 	}
+}
+
+// quits says whether a command (or one in its batch) ends the program.
+func quits(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	switch msg := cmd().(type) {
+	case tea.QuitMsg:
+		return true
+	case tea.BatchMsg:
+		for _, c := range msg {
+			if quits(c) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestAFreshInstallOpensOnTheSetupCode(t *testing.T) {
@@ -307,7 +327,7 @@ func TestTheFirstRun(t *testing.T) {
 	see(t, m, "Step 4 of 6", "This looks like Benefit ERP (7 of 7")
 	press(t, m, "enter")
 	see(t, m, "Step 5 of 6 · What Ask Chief may read", "[x] Planned maintenance", "[~] Crew", "partial: no identity document",
-		"[ ] Payroll", "⚠ salaries and bank accounts", "Everything else", "1 table Ask Chief doesn't use", "(Enter to browse)",
+		"[ ] Payroll", "salaries and bank accounts", "Everything else", "1 table Ask Chief doesn't use", "(Enter to browse)",
 		"3 of 5 tables shared · read only")
 	if flat := strings.Join(strings.Fields(m.View()), " "); !strings.Contains(flat,
 		"BDELIA has 5 tables. Ask Chief knows what 4 of them hold and suggests the ones it needs; nothing else is shared unless you tick it.") {
@@ -366,7 +386,7 @@ func TestAModuleIsTickedAndOpenedDownToItsColumns(t *testing.T) {
 	press(t, m, "w")
 	see(t, m, "[x] Write")
 	press(t, m, "enter")
-	see(t, m, "CWCREW · columns", "PSPRT_NO", "⚠ identity document")
+	see(t, m, "CWCREW · columns", "PSPRT_NO", "identity document")
 	press(t, m, "down", "down", "space")
 	press(t, m, "esc")
 	see(t, m, "[x] CWCREW")
