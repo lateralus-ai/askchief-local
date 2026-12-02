@@ -43,5 +43,4 @@ container without privileges the CI runner doesn't give).
 
 ## In CI
 
-`.github/workflows/chaos.yml` (never on pull requests, too slow): every
-scenario once nightly, a 4-hour soak on Sundays; either on demand (`soak` input, e.g. `4h`).
+Not in CI (too slow): `make chaos` and `make soak` (TESTING.md).
