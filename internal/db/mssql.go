@@ -95,6 +95,12 @@ func dsn(c config.Connection, user, password string) string {
 		enc = "true"
 	}
 	q.Set("encrypt", enc)
+	// SQL Server 2016 and older on a Windows that was never updated speak
+	// only TLS 1.0, which Go refuses unless asked (its default minimum is
+	// 1.2), so the login itself fails, even with encrypt=false, which still
+	// encrypts the login. Microsoft's own drivers accept 1.0; a server that
+	// speaks 1.2 still gets 1.2 (the handshake protects the version chosen).
+	q.Set("tlsmin", "1.0")
 	if c.TrustServerCertificate {
 		q.Set("TrustServerCertificate", "true")
 	}

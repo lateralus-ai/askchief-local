@@ -141,3 +141,16 @@ func TestDSNNamedInstance(t *testing.T) {
 		t.Fatalf("host %q path %q from %s", u.Host, u.Path, d)
 	}
 }
+
+// An old server speaking only TLS 1.0 must still be reachable (found on SQL
+// Server 2012-2016 with Windows' TLS 1.1 and 1.2 off: scripts/compat-gcp.sh).
+func TestDSNAcceptsTLS10(t *testing.T) {
+	d := dsn(config.Connection{Server: "db", Database: "ERP"}, "u", "p")
+	u, err := url.Parse(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.Query().Get("tlsmin"); got != "1.0" {
+		t.Fatalf("tlsmin %q in %s", got, d)
+	}
+}
