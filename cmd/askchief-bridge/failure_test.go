@@ -138,3 +138,27 @@ func TestTheServiceNeverOverwritesTheSetupsChanges(t *testing.T) {
 }
 
 func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// The lock file an elevated setup made is given back with the settings.
+func TestGiveBackCoversTheLockFile(t *testing.T) {
+	path := filepath.Join("home", "config.json")
+	if got := setupFiles(path); len(got) != 3 || got[1] != config.LockPath(path) {
+		t.Fatalf("%v", got)
+	}
+}
+
+// A connection of a type or sign-in this version doesn't know (a newer
+// bridge's, after a rollback) never stops the bridge: it is set aside, the
+// others load.
+func TestAConnectionFromANewerBridgeDoesNotStopTheBridge(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"relay_url":"https://relay.example","bridge_token":"tok","connections":[
+	  {"name":"A","type":"mssql","server":"s","database":"A","auth":"windows"},
+	  {"name":"O","type":"oracle","server":"o","database":"ORCL","user":"u"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := loadConfig(path, "")
+	if err != nil || len(cfg.Connections) != 1 || len(cfg.Skipped) != 1 {
+		t.Fatalf("%v %v", cfg, err)
+	}
+}

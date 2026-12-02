@@ -531,6 +531,10 @@ func (m *Model) viewHome() string {
 		line := fmt.Sprintf("%-10s %s", c.Database, strings.Join(parts, " · "))
 		b.WriteString(m.item(i == m.homeCursor, line) + "\n")
 	}
+	for _, sk := range m.be.Skipped() {
+		line := fmt.Sprintf("%-10s %s · %s", sk.Database, sk.Server, sk.Why)
+		b.WriteString("    " + sErr.Render("✗ "+line) + "\n")
+	}
 	rem := m.remaining()
 	for k, f := range rem {
 		line := fmt.Sprintf("+ %s found in %s: add it", f.Product, f.Database)

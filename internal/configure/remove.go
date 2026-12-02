@@ -125,16 +125,18 @@ func (s *Session) Forget(name string) error {
 func (s *Session) RotateSoon(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.Cfg.Connections {
-		c := &s.Cfg.Connections[i]
-		if !strings.EqualFold(c.Name, name) {
-			continue
+	// From the file as it is now: the password state is one unit, and the
+	// running bridge may have rotated it since this screen read it.
+	return s.Cfg.Update(s.Path, func(cfg *config.Config) error {
+		k := cfg.Index(name)
+		if k < 0 {
+			return fmt.Errorf("no database %q", name)
 		}
+		c := &cfg.Connections[k]
 		if !c.CreatedLogin || c.Auth == "windows" {
 			return fmt.Errorf("%s's login isn't one the setup created: its password is its owner's", c.Name)
 		}
 		c.PasswordRotatedAt = time.Time{}
-		return s.Cfg.Save(s.Path)
-	}
-	return fmt.Errorf("no database %q", name)
+		return nil
+	})
 }

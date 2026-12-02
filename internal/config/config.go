@@ -42,6 +42,9 @@ type Config struct {
 	// Timings change the bridge's waits (unset: the defaults below). Only
 	// tests set them, to run in seconds what takes minutes.
 	Timings *Timings `json:"timings,omitempty"`
+	// Skipped are the file's connections this version can't run (set aside
+	// by Load, kept in the file).
+	Skipped []Skipped `json:"-"`
 
 	// read is the file as Load read it (from); base is its fields this
 	// version knows, as it would write them. Save changes in the file only
@@ -152,9 +155,35 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	c, err := decode(b, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.Validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return c, nil
+}
+
+// decode reads a configuration file's bytes leniently: unknown fields are
+// ignored, and a connection of a type or sign-in this version doesn't know
+// is set aside (Skipped), never refused: the others still run. What was set
+// aside stays in the file (Save keeps it).
+func decode(b []byte, path string) (*Config, error) {
 	var c Config
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, &UnreadableError{Path: path, Err: err}
+	}
+	kept := c.Connections[:0:0]
+	for _, conn := range c.Connections {
+		if why := unsupported(conn); why != "" {
+			c.Skipped = append(c.Skipped, Skipped{Name: conn.Name, Database: conn.Database, Server: conn.Server, Why: why})
+			continue
+		}
+		kept = append(kept, conn)
+	}
+	if c.Connections != nil {
+		c.Connections = kept
 	}
 	base, err := json.Marshal(&c)
 	if err != nil {
@@ -164,10 +193,27 @@ func Load(path string) (*Config, error) {
 	if c.RelayURL == "" {
 		c.RelayURL = DefaultRelayURL
 	}
-	if err := c.Validate(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
 	return &c, nil
+}
+
+// Skipped is a connection this version can't run: its type or its way of
+// signing in came with a newer bridge (kept in the file, after a rollback).
+type Skipped struct {
+	Name, Database, Server string
+	// Why says what this version doesn't know, and that a newer one does.
+	Why string
+}
+
+// unsupported says why this version can't run a connection ("" when it can).
+func unsupported(c Connection) string {
+	if c.Type != "mssql" {
+		return fmt.Sprintf("its type %q needs a newer version of the bridge", c.Type)
+	}
+	switch c.Auth {
+	case "", "sql", "windows":
+		return ""
+	}
+	return fmt.Sprintf("its sign-in %q needs a newer version of the bridge", c.Auth)
 }
 
 // UnreadableError is a configuration file that isn't readable JSON
@@ -245,12 +291,41 @@ func validName(s string) bool {
 // read from (the setup's, moved to the service's) is written whole, with
 // the unknown fields it was read with.
 func (c *Config) Save(path string) error {
-	dir := filepath.Dir(path)
 	unlock, err := lockFile(path)
 	if err != nil {
 		return fmt.Errorf("locking %s: %w", path, err)
 	}
 	defer unlock()
+	return c.save(path)
+}
+
+// Update reads the file at path afresh into c and saves change's change to
+// it, under the lock: for a change that must start from what the file holds
+// now (making a password due for rotation: never with a stale password
+// beside it).
+func (c *Config) Update(path string, change func(*Config) error) error {
+	unlock, err := lockFile(path)
+	if err != nil {
+		return fmt.Errorf("locking %s: %w", path, err)
+	}
+	defer unlock()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	fresh, err := decode(b, path)
+	if err != nil {
+		return err
+	}
+	*c = *fresh
+	if err := change(c); err != nil {
+		return err
+	}
+	return c.save(path)
+}
+
+func (c *Config) save(path string) error {
+	dir := filepath.Dir(path)
 	mine, err := json.Marshal(c)
 	if err != nil {
 		return err
@@ -299,7 +374,14 @@ func (c *Config) Save(path string) error {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return err
 	}
-	c.read, c.base, c.from = out, mine, path
+	// What is in the file now becomes this copy: another writer's changes
+	// (a rotated token, a database added or removed) are seen at once, and
+	// the next save starts from them.
+	fresh, err := decode(out, path)
+	if err != nil {
+		return err
+	}
+	*c = *fresh
 	return nil
 }
 
@@ -355,6 +437,25 @@ func (g Grant) Key() string {
 		return g.Database + "." + g.Schema + "." + g.Name
 	}
 	return g.Schema + "." + g.Name
+}
+
+// TakeSecrets gives c the login's password state of from: its password,
+// a password being rotated in, and when it was last rotated (one unit: a
+// rotation changes them together).
+func (c *Connection) TakeSecrets(from Connection) {
+	c.Password, c.PasswordDPAPI = from.Password, from.PasswordDPAPI
+	c.PasswordNext, c.PasswordNextDPAPI = from.PasswordNext, from.PasswordNextDPAPI
+	c.PasswordRotatedAt = from.PasswordRotatedAt
+}
+
+// Index is the position of the connection named name, or -1.
+func (cfg *Config) Index(name string) int {
+	for i := range cfg.Connections {
+		if strings.EqualFold(cfg.Connections[i].Name, name) {
+			return i
+		}
+	}
+	return -1
 }
 
 // SetPassword stores the login's password, protected where the platform can.

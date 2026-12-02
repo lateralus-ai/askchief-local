@@ -33,6 +33,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -675,6 +676,13 @@ func serviceChoice(ctx context.Context, path string, elevated bool) (string, str
 
 // giveBack returns a setup's files that root wrote (continued with sudo) to
 // the user who started it.
+// setupFiles are what an elevated setup may have made in the user's own
+// folder, given back to the user (giveBack): the settings, their lock file,
+// and the folder.
+func setupFiles(path string) []string {
+	return []string{path, config.LockPath(path), filepath.Dir(path)}
+}
+
 func giveBack(path string) {
 	uid, gid := os.Getenv("SUDO_UID"), os.Getenv("SUDO_GID")
 	if runtime.GOOS != "linux" || uid == "" {
@@ -685,7 +693,7 @@ func giveBack(path string) {
 	if err1 != nil || err2 != nil {
 		return
 	}
-	for _, p := range []string{path, filepath.Dir(path)} {
+	for _, p := range setupFiles(path) {
 		if _, err := os.Stat(p); err == nil {
 			os.Chown(p, u, g) //nolint:errcheck
 		}
@@ -807,8 +815,11 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 	if err != nil {
 		return err
 	}
+	for _, sk := range cfg.Skipped {
+		log.Warn("a database this version can't read is left out; update the bridge", "connection", sk.Name, "database", sk.Database, "why", sk.Why)
+	}
 	// A password rotation interrupted last time is finished first.
-	for i := range cfg.Connections {
+	for i := 0; i < len(cfg.Connections); i++ {
 		changed, err := db.Recover(ctx, &cfg.Connections[i])
 		if err != nil {
 			return fmt.Errorf("connection %q: %w", cfg.Connections[i].Name, err)
@@ -937,7 +948,7 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 		case <-tick.C:
 		}
 		failed := false
-		for i, m := range conns {
+		for _, m := range conns {
 			r := m.SelfCheck(ctx)
 			switch {
 			case r.Error != "":
@@ -947,14 +958,25 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 				log.Warn("the login's permissions differ from its selection", "connection", m.Name(),
 					"missing", len(r.Missing), "extra", len(r.Extra), "roles", r.Roles, "sysadmin", r.Sysadmin, "database_wide", r.DatabaseWide)
 			}
+			// The connection as the settings have it now (the setup may have
+			// changed them since the start; a database it removed is left).
 			creds.mu.Lock()
-			c := &cfg.Connections[i]
-			due := db.RotationDue(*c, time.Now())
+			var conn config.Connection
+			due := false
+			if k := cfg.Index(m.Name()); k >= 0 {
+				conn = cfg.Connections[k]
+				due = db.RotationDue(conn, time.Now())
+			}
 			creds.mu.Unlock()
 			if due {
-				err := m.Rotate(ctx, c, func() error {
+				err := m.Rotate(ctx, &conn, func() error {
 					creds.mu.Lock()
 					defer creds.mu.Unlock()
+					k := cfg.Index(conn.Name)
+					if k < 0 {
+						return errors.New("the database was removed from the bridge meanwhile")
+					}
+					cfg.Connections[k].TakeSecrets(conn)
 					return cfg.Save(creds.path)
 				})
 				if err != nil && !errors.Is(err, context.Canceled) {
@@ -964,18 +986,26 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 					// Other databases on the server sharing the login: the
 					// same new password.
 					creds.mu.Lock()
-					shared, serr := cfg.ShareRotation(i)
-					if serr == nil && len(shared) > 0 {
-						serr = cfg.Save(creds.path)
+					var shared []string
+					var serr error
+					if k := cfg.Index(conn.Name); k >= 0 {
+						var idx []int
+						idx, serr = cfg.ShareRotation(k)
+						for _, j := range idx {
+							shared = append(shared, cfg.Connections[j].Name)
+						}
+						if serr == nil && len(idx) > 0 {
+							serr = cfg.Save(creds.path)
+						}
 					}
-					pw, _ := cfg.Connections[i].Secret()
+					pw, _ := conn.Secret()
 					creds.mu.Unlock()
 					if serr != nil {
 						log.Warn("giving the rotated password to the connections sharing the login failed", "connection", m.Name(), "err", serr)
 					}
-					for _, j := range shared {
-						if j < len(conns) {
-							conns[j].UsePassword(pw) //nolint:errcheck
+					for _, other := range conns {
+						if slices.ContainsFunc(shared, func(n string) bool { return strings.EqualFold(n, other.Name()) }) {
+							other.UsePassword(pw) //nolint:errcheck
 						}
 					}
 				}

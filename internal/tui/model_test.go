@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/db"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
@@ -64,6 +65,8 @@ type fake struct {
 	linkChecks                     int
 	// kept: the credentials KeepEnrollment saved.
 	kept []string
+	// skipped: the saved databases this version can't read.
+	skipped []config.Skipped
 }
 
 func (f *fake) UninstallService() error {
@@ -154,6 +157,7 @@ func (f *fake) KeepEnrollment(e *relay.Enrollment) error {
 	return nil
 }
 func (f *fake) Connections() []configure.Summary { return f.conns }
+func (f *fake) Skipped() []config.Skipped        { return f.skipped }
 func (f *fake) Reachable(context.Context, string, int) error {
 	return f.unreach
 }

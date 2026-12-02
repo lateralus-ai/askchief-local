@@ -408,3 +408,12 @@ func TestLiveReenrollKeepsTheDatabases(t *testing.T) {
 		t.Fatalf("still revoked: %+v", st)
 	}
 }
+
+// A saved database this version can't read (a newer bridge's type, after a
+// rollback) is shown on Home as needing a newer version; the others stay.
+func TestHomeShowsADatabaseThatNeedsANewerBridge(t *testing.T) {
+	f := &fake{conns: bdelia(), skipped: []config.Skipped{{Name: "ORCL", Database: "ORCL", Server: "ora-01", Why: `its type "oracle" needs a newer version of the bridge`}}}
+	m := newApp(f, Options{Enrolled: true})
+	drain(m, m.Init())
+	see(t, m, "BDELIA", "✗ ORCL", `ora-01 · its type "oracle" needs a newer version of the bridge`)
+}

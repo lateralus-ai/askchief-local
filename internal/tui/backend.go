@@ -38,6 +38,9 @@ type Backend interface {
 	Reenroll(ctx context.Context, code string) (*relay.Enrollment, error)
 	KeepEnrollment(e *relay.Enrollment) error
 	Connections() []configure.Summary
+	// Skipped are the saved databases this version can't read (a newer
+	// bridge's type or sign-in, after a rollback): shown, left alone.
+	Skipped() []config.Skipped
 	// Reachable checks that the database server answers on the network.
 	Reachable(ctx context.Context, server string, port int) error
 	// Databases lists the server's databases for the pick-list, signing in
@@ -342,6 +345,13 @@ func (l *Live) KeepEnrollment(e *relay.Enrollment) error {
 		l.Enrolled()
 	}
 	return nil
+}
+
+func (l *Live) Skipped() []config.Skipped {
+	if l.Cfg == nil {
+		return nil
+	}
+	return l.Cfg.Skipped
 }
 
 func (l *Live) Connections() []configure.Summary {

@@ -64,7 +64,6 @@ func TestInvalid(t *testing.T) {
 	for name, body := range map[string]string{
 		"http relay":     strings.Replace(valid, "https://relay.example.com", "http://relay.example.com", 1),
 		"no credential":  strings.Replace(valid, `"enrollment_token": "enr",`, "", 1),
-		"bad type":       strings.Replace(valid, `"mssql"`, `"oracle"`, 1),
 		"bad name":       strings.Replace(valid, `"erp"`, `"e r p"`, 1),
 		"no server":      strings.Replace(valid, `"server": "db",`, "", 1),
 		"duplicate name": strings.Replace(valid, `}]`, `}, {"name": "erp", "type": "mssql", "server": "d", "database": "D", "user": "u"}]`, 1),
