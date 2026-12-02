@@ -152,11 +152,16 @@ by hand:
    database-wide permissions. The setup signs in as the login and checks it
    can read exactly that.
 
-Once the bridge is installed as a service, running the program again (an
-ordinary window is fine) opens on the installed bridge: its service and its
-link to Ask Chief, with **Change what Ask Chief may read**, **Restart the
-service** and **Uninstall**, each asking for an administrator then. It never
-asks for a setup code again.
+Once the bridge is installed as a service, running the program again opens
+on its **Home**, the same from an ordinary window or an administrator's: the
+service's state, then the databases it reads (Enter on one to change what
+Ask Chief may read there, or add one), **Restart the service** and **Remove
+the bridge**. From an ordinary window each change asks for an administrator
+and the administrator window opens right at it; after the service's
+settings change, the service restarts to take them. It never asks for a
+setup code again, and never runs a second bridge in a window beside the
+service (`askchief-bridge run` refuses while the service runs on the same
+configuration).
 
 Run it again any time: it opens on **Home**: the bridge, its organization,
 whether it is registered with Ask Chief, whether it is running (online as a
