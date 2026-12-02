@@ -38,12 +38,11 @@ const (
 )
 
 // Credentials is where the bridge keeps its credential (the config file).
+// The bridge gets its token by enrolling with a setup code (Enroll, which
+// the setup runs) before it ever runs.
 type Credentials interface {
-	// Current returns the enrollment token (before enrollment) and the bridge
-	// token (after).
-	Current() (enrollment, token string)
-	// Enrolled saves the bridge's id and token and forgets the enrollment token.
-	Enrolled(bridgeID, token string) error
+	// Token is the bridge's token.
+	Token() string
 	// Rotated saves a new bridge token sent by the relay.
 	Rotated(token string) error
 }
@@ -108,8 +107,8 @@ func (c *Client) state(connected bool, err error) {
 	}
 }
 
-// ErrRejected means the relay refused the bridge's credential: revoked, or an
-// enrollment token already used.
+// ErrRejected means the relay refused the bridge's credential (revoked), or
+// a setup code (mistyped, already used or expired).
 var ErrRejected = errors.New("the relay rejected this bridge's credential")
 
 // ErrReplaced means another copy of this bridge (the same credential: a
@@ -243,22 +242,11 @@ func (c *Client) backoff(attempt int, longest bool) time.Duration {
 	return d/2 + rand.N(d/2+1)
 }
 
-// once enrolls if needed, connects, and serves until the connection drops.
+// once connects and serves until the connection drops.
 func (c *Client) once(ctx context.Context) error {
-	enrollment, token := c.Credentials.Current()
+	token := c.Credentials.Token()
 	if token == "" {
-		if enrollment == "" {
-			return fmt.Errorf("%w: no credential configured", ErrRejected)
-		}
-		id, tok, err := c.enroll(ctx, enrollment)
-		if err != nil {
-			return err
-		}
-		if err := c.Credentials.Enrolled(id, tok); err != nil {
-			return fmt.Errorf("saving the bridge token: %w", err)
-		}
-		c.Log.Info("enrolled with the relay", "bridge_id", id)
-		token = tok
+		return fmt.Errorf("%w: no credential configured: set the bridge up with its setup code (askchief-bridge configure -code CODE)", ErrRejected)
 	}
 	return c.serve(ctx, token)
 }
@@ -273,16 +261,9 @@ type Enrollment struct {
 	OrgName  string `json:"org_name"`
 }
 
-func (c *Client) enroll(ctx context.Context, enrollment string) (string, string, error) {
-	e, err := c.enrollFull(ctx, enrollment)
-	if err != nil {
-		return "", "", err
-	}
-	return e.BridgeID, e.Token, nil
-}
-
-func (c *Client) enrollFull(ctx context.Context, enrollment string) (*Enrollment, error) {
-	body, _ := json.Marshal(map[string]string{"enrollment_token": enrollment, "machine": c.Machine})
+func (c *Client) enrollFull(ctx context.Context, code string) (*Enrollment, error) {
+	// The relay's API names the setup code enrollment_token.
+	body, _ := json.Marshal(map[string]string{"enrollment_token": code, "machine": c.Machine})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.RelayURL, "/")+"/bridges/enroll", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -530,13 +511,12 @@ func (c *Client) heartbeat(ctx context.Context, send func([]byte) error, cache *
 	c.state(true, nil)
 }
 
-// Enroll exchanges a one-time enrollment token for the bridge's id and
-// permanent token, as the service does on its first connection. The
-// configuration screen uses it so that, on a fresh install, it can fetch the
-// signed detection catalog (which needs the bridge token) before the service
-// has ever run.
-func Enroll(ctx context.Context, relayURL, version, enrollment string) (*Enrollment, error) {
+// Enroll exchanges a one-time setup code (typed into the setup, or
+// `configure -code`) for the bridge's id and permanent token. It is the
+// only way a bridge gets its token: the setup saves it before the bridge
+// ever runs.
+func Enroll(ctx context.Context, relayURL, version, code string) (*Enrollment, error) {
 	c := &Client{RelayURL: relayURL, Version: version, Server: mcp.NewServer(version, nil)}
 	c.defaults()
-	return c.enrollFull(ctx, strings.TrimSpace(enrollment))
+	return c.enrollFull(ctx, strings.TrimSpace(code))
 }

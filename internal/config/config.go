@@ -26,11 +26,9 @@ const DefaultRelayURL = "https://relay.askchief.ai"
 type Config struct {
 	// RelayURL is the relay's base URL (https://…).
 	RelayURL string `json:"relay_url"`
-	// EnrollmentToken is the one-time token from the download. It is removed
-	// once exchanged for BridgeToken.
-	EnrollmentToken string `json:"enrollment_token,omitempty"`
-	// BridgeID and BridgeToken identify this bridge to the relay after
-	// enrollment. The token can be rotated or revoked from the Connectors page.
+	// BridgeID and BridgeToken identify this bridge to the relay: the setup
+	// gets them by enrolling with the bridge's setup code. The token can be
+	// rotated or revoked from the Connectors page.
 	BridgeID    string `json:"bridge_id,omitempty"`
 	BridgeToken string `json:"bridge_token,omitempty"`
 	// BridgeName and OrgName are how Ask Chief names this bridge and its
@@ -244,8 +242,8 @@ func (c *Config) validate(againstSkipped bool) error {
 		!strings.HasPrefix(c.RelayURL, "http://127.0.0.1") {
 		return errors.New("relay_url must be https")
 	}
-	if c.EnrollmentToken == "" && c.BridgeToken == "" {
-		return errors.New("no credential: neither enrollment_token nor bridge_token is set")
+	if c.BridgeToken == "" {
+		return errors.New("no credential: bridge_token is not set (set the bridge up with its setup code: askchief-bridge configure -code CODE)")
 	}
 	seen := map[string]bool{}
 	for i, conn := range c.Connections {

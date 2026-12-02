@@ -1,0 +1,21 @@
+{
+  "relay_url": "http://localhost:18080",
+  "bridge_id": "chaos",
+  "bridge_token": "chaos-seed",
+  "bridge_name": "Chaos bridge",
+  "org_name": "Chaos org",
+  "connections": [
+    {
+      "name": "erp",
+      "type": "mssql",
+      "server": "localhost",
+      "port": 11433,
+      "database": "chaosdb",
+      "user": "askchief_chaos",
+      "password": "Chaos-Login-1!Aa",
+      "created_login": true,
+      "encrypt": "true",
+      "trust_server_certificate": true
+    }
+  ]
+}

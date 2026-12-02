@@ -57,7 +57,7 @@ func TestThroughAnHTTPSProxy(t *testing.T) {
 	roots := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 	tlsConf := &tls.Config{RootCAs: roots}
 
-	creds := &memCreds{enrollment: "enr-1", enrolled: make(chan struct{}), rotated: make(chan struct{})}
+	creds := &memCreds{rotated: make(chan struct{})}
 	c := &Client{
 		RelayURL: srv.URL, Version: "test", Credentials: creds,
 		Server: mcp.NewServer("test", []db.Source{src{}}),
@@ -67,12 +67,13 @@ func TestThroughAnHTTPSProxy(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	go func() { _ = c.Run(ctx) }()
-	select {
-	case <-creds.enrolled:
-	case <-ctx.Done():
-		t.Fatal("did not enroll through the proxy")
+	c.defaults()
+	e, err := c.enrollFull(ctx, "enr-1")
+	if err != nil {
+		t.Fatalf("did not enroll through the proxy: %v", err)
 	}
+	creds.token = e.Token
+	go func() { _ = c.Run(ctx) }()
 	for {
 		select {
 		case m := <-relay.got:

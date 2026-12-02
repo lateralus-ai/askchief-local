@@ -1097,7 +1097,7 @@ type fileCredentials struct {
 func (f *fileCredentials) secrets() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := []string{f.cfg.BridgeToken, f.cfg.EnrollmentToken}
+	out := []string{f.cfg.BridgeToken}
 	for i := range f.cfg.Connections {
 		if pw, err := f.cfg.Connections[i].Secret(); err == nil {
 			out = append(out, pw)
@@ -1109,17 +1109,10 @@ func (f *fileCredentials) secrets() []string {
 	return out
 }
 
-func (f *fileCredentials) Current() (string, string) {
+func (f *fileCredentials) Token() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.cfg.EnrollmentToken, f.cfg.BridgeToken
-}
-
-func (f *fileCredentials) Enrolled(id, token string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.cfg.BridgeID, f.cfg.BridgeToken, f.cfg.EnrollmentToken = id, token, ""
-	return f.cfg.Save(f.path)
+	return f.cfg.BridgeToken
 }
 
 // Named keeps the bridge's name and its organization's as Ask Chief has them

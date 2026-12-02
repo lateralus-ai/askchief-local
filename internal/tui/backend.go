@@ -242,7 +242,7 @@ func (l *Live) CheckLink(ctx context.Context) error {
 
 func (l *Live) ForgetLocal() error {
 	l.with(func(cfg *config.Config) error { //nolint:errcheck
-		cfg.BridgeID, cfg.BridgeToken, cfg.EnrollmentToken = "", "", ""
+		cfg.BridgeID, cfg.BridgeToken = "", ""
 		cfg.BridgeName, cfg.OrgName = "", ""
 		cfg.Connections = nil
 		return nil
@@ -361,7 +361,6 @@ func (l *Live) KeepEnrollment(e *relay.Enrollment) error {
 	revoked := false
 	err := l.with(func(cfg *config.Config) error {
 		revoked = cfg.BridgeToken != "" && cfg.BridgeToken != e.Token
-		cfg.EnrollmentToken = ""
 		cfg.BridgeID, cfg.BridgeToken = e.BridgeID, e.Token
 		cfg.BridgeName, cfg.OrgName = e.Name, e.OrgName
 		if err := os.MkdirAll(filepath.Dir(l.Path), 0o700); err != nil {
