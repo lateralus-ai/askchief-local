@@ -27,8 +27,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// The end-to-end test of automatic updates, as an installed service on the CI
-// machine (ASKCHIEF_UPDATE_IT=1; it changes the machine as the install test
+// The end-to-end test of automatic updates, as an installed service, run by
+// hand (docs/integration-tests.md; ASKCHIEF_UPDATE_IT=1; it changes the machine as the install test
 // does): with a release key made here, three bridge versions are built and
 // two published on a local release server. v1 is installed; offered v2 it
 // downloads, verifies, swaps itself and comes back healthy; Ask Chief's

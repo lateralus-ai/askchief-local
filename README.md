@@ -320,6 +320,12 @@ The Windows program is not Authenticode-signed yet, so SmartScreen may say
 "Windows protected your PC" the first time: after checking it as above,
 choose **More info → Run anyway**.
 
+## Testing
+
+`go test ./...` runs the unit tests (what CI runs). The service end to end,
+installation and automatic updates included, is run by hand on a throwaway
+machine: [docs/integration-tests.md](docs/integration-tests.md).
+
 ## Security
 
 See [SECURITY.md](SECURITY.md).
