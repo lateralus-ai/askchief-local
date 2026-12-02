@@ -117,6 +117,10 @@ func connectOnce(t *testing.T, refuse, closeCode int, down bool) error {
 		defer conn.Close()
 		if closeCode != 0 {
 			conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(closeCode, "bye"), time.Now().Add(time.Second)) //nolint:errcheck
+			// Until the bridge has read it (and closed its side): closing
+			// at once can reset the connection before the frame is read
+			// (seen on Windows).
+			conn.ReadMessage() //nolint:errcheck
 		}
 	}))
 	if down {
