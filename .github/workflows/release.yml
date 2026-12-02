@@ -68,6 +68,10 @@ jobs:
           version="$REF_NAME"
           [[ "$version" == v* ]] || version="dev-${GITHUB_SHA::12}"
           mkdir -p dist
+          # The Windows program's icon and version resource, at this version.
+          winver=0.0.0
+          [[ "$version" == v* ]] && winver="${version#v}"
+          sh scripts/winres.sh "$winver"
           for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
             export GOOS=${target%/*} GOARCH=${target#*/}
             ext=""

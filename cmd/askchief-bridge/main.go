@@ -114,7 +114,7 @@ func main() {
 	case "install":
 		err = installCmd(args)
 	case "uninstall":
-		err = uninstallCmd(args)
+		err = uninstallCmd(args, log)
 	case "restart":
 		err = restartCmd()
 	case "status":
@@ -273,6 +273,10 @@ func installCmd(args []string) error {
 		if perr := install.PreparePublic(); perr != nil && install.PublicStatusPath() != "" {
 			fmt.Println("The public status folder couldn't be made:", perr)
 		}
+		// Windows: the bridge in Apps (Programs and Features), to uninstall.
+		if rerr := install.RegisterUninstall(version); rerr != nil {
+			fmt.Println("The Apps entry couldn't be written:", rerr)
+		}
 	}
 	pauseIfOwnWindow()
 	return err
@@ -280,12 +284,16 @@ func installCmd(args []string) error {
 
 // uninstallCmd removes the service, its files and its account; with
 // --database first the SQL Server logins the setup created.
-func uninstallCmd(args []string) error {
+func uninstallCmd(args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
 	keep := fs.Bool("keep-config", false, "keep the configuration")
 	dropDB := fs.Bool("database", false, "also drop the SQL Server login and user the setup created")
+	interactive := fs.Bool("interactive", false, "the uninstall screen (what Windows' Apps runs)")
 	fs.Parse(args) //nolint:errcheck
 	p := install.System()
+	if *interactive {
+		return configureCmd([]string{"-config", p.ConfigPath(), "-uninstall"}, log)
+	}
 	if !p.Elevated() {
 		return errors.New("uninstalling needs an administrator: run it from an administrator's terminal (Windows) or with sudo (Linux)")
 	}
@@ -366,6 +374,7 @@ func configureCmd(args []string, log *slog.Logger) error {
 	code := fs.String("code", "", "the bridge's one-time setup code, from Ask Chief's Connectors page (asked for when there is no configuration yet)")
 	relayURL := fs.String("relay", "", "the relay's address (default "+config.DefaultRelayURL+")")
 	resumeFile := fs.String("resume", "", "continue a setup started in an ordinary window (the setup passes it when it continues as administrator)")
+	uninstalling := fs.Bool("uninstall", false, "open on the uninstall screen (uninstall --interactive)")
 	open := fs.String("open", "", "open the setup at a change chosen on Home in an ordinary window: home, database:<name>, add, restart or remove")
 	fs.Parse(args) //nolint:errcheck
 	var resume *tui.Resume
@@ -416,6 +425,10 @@ func configureCmd(args []string, log *slog.Logger) error {
 		// An administrator here: the public status folder made (an older
 		// install has none) and written at once from these settings.
 		writePublic(log, cfg, status.PathFor(*path))
+		// An older install has no Apps entry yet: written here.
+		if err := install.RegisterUninstall(version); err != nil {
+			log.Warn("writing the Apps entry failed", "err", err)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -452,9 +465,10 @@ func configureCmd(args []string, log *slog.Logger) error {
 		Enrolled:   cfg.BridgeToken != "" || locked,
 		Locked:     locked,
 		BridgeName: cfg.BridgeName, OrgName: cfg.OrgName,
-		Code:    strings.TrimSpace(*code),
-		Windows: runtime.GOOS == "windows",
-		Resume:  resume,
+		Code:      strings.TrimSpace(*code),
+		Uninstall: *uninstalling,
+		Windows:   runtime.GOOS == "windows",
+		Resume:    resume,
 	}
 	opts.Elevated = p.Elevated()
 	opts.Service, opts.Elevation, live.InstallService = serviceChoice(ctx, *path, opts.Elevated)
@@ -639,6 +653,12 @@ func runAs(ctx context.Context, path string, log *slog.Logger, kind string) erro
 		if f, err := winsvc.OpenLog(logFile(path)); err == nil {
 			defer f.Close()
 			log = slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, f), nil))
+		}
+	}
+	if kind == update.RuntimeWindowsService {
+		// After a self-update: the Apps entry shows this version.
+		if err := install.RefreshUninstallVersion(version); err != nil {
+			log.Info("the Apps entry's version can't be updated", "err", err)
 		}
 	}
 	// A crash loop: report it, and wait longer before each next try.

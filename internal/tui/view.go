@@ -26,7 +26,11 @@ var (
 // View renders the current screen.
 func (m *Model) View() string {
 	var b strings.Builder
-	b.WriteString(m.header())
+	if m.showLogo() {
+		b.WriteString(m.logoHeader())
+	} else {
+		b.WriteString(m.header())
+	}
 	b.WriteString("\n\n")
 	b.WriteString(m.body())
 	if bs := m.viewButtons(); bs != "" {
@@ -269,6 +273,10 @@ func (m *Model) body() string {
 		return m.viewDetected()
 	case scrModules:
 		return m.viewModules()
+	case scrDB:
+		return m.viewDB()
+	case scrRemoveDB:
+		return m.viewRemoveDB()
 	case scrTables:
 		return m.viewTables()
 	case scrColumns:
@@ -292,6 +300,9 @@ func (m *Model) body() string {
 }
 
 func (m *Model) viewRemove() string {
+	if m.uninstalling {
+		return m.viewUninstall()
+	}
 	var b strings.Builder
 	name := m.bridgeName
 	if name == "" {
@@ -409,6 +420,10 @@ func (m *Model) help() string {
 		return "Enter next · Esc back"
 	case scrModules:
 		return "↑↓ move · Space tick · Enter see tables · c continue · Esc back"
+	case scrDB:
+		return "Enter change what Ask Chief may read · x remove this database · Esc back"
+	case scrRemoveDB:
+		return "Tab next field · Enter remove · g give me the SQL instead · Esc cancel"
 	case scrTables:
 		return "↑↓ move · Space read · w write · Enter columns · Esc back"
 	case scrColumns:

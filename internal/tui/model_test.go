@@ -45,12 +45,14 @@ type fake struct {
 	// sqlErr: what a SQL login's sign-in meets (e.g. a Windows-only server)
 	sqlErr error
 	// removal
-	noUninstall     bool
-	uninstalled     bool
-	dropped         []string
-	dropErr         error
-	revokeErr       error
-	revoked, forgot bool
+	sharedLogin           bool
+	removedDBs, forgotDBs []string
+	noUninstall           bool
+	uninstalled           bool
+	dropped               []string
+	dropErr               error
+	revokeErr             error
+	revoked, forgot       bool
 }
 
 func (f *fake) UninstallService() error {
@@ -65,6 +67,38 @@ func (f *fake) DropLogin(_ context.Context, name, user, pass string) error {
 		return f.dropErr
 	}
 	f.dropped = append(f.dropped, name+":"+user+":"+pass)
+	return nil
+}
+func (f *fake) Removal(name string) (*configure.Removal, error) {
+	for _, c := range f.conns {
+		if c.Name == name {
+			r := &configure.Removal{Name: c.Name, Server: c.Server, Database: c.Database, Login: c.Login, User: c.Login,
+				Granted: c.Objects, DropUser: c.CreatedLogin || c.Auth == "windows"}
+			if f.sharedLogin {
+				r.Shared = true
+			}
+			r.DropLogin = r.DropUser && !r.Shared
+			r.Statements = []string{"USE [" + c.Database + "];", "REVOKE SELECT ON OBJECT::[dbo].[PLWO] FROM [" + c.Login + "];"}
+			return r, nil
+		}
+	}
+	return nil, errors.New("no such database")
+}
+func (f *fake) RemoveDatabase(_ context.Context, name, user, pass string) error {
+	if f.dropErr != nil {
+		return f.dropErr
+	}
+	f.removedDBs = append(f.removedDBs, name+":"+user+":"+pass)
+	return f.ForgetDatabase(name)
+}
+func (f *fake) ForgetDatabase(name string) error {
+	var kept []configure.Summary
+	for _, c := range f.conns {
+		if c.Name != name {
+			kept = append(kept, c)
+		}
+	}
+	f.conns, f.forgotDBs = kept, append(f.forgotDBs, name)
 	return nil
 }
 func (f *fake) SelfRevoke(context.Context) error {
@@ -243,7 +277,8 @@ func see(t *testing.T, m *Model, want ...string) {
 	t.Helper()
 	v := m.View()
 	// Words, not lines: a long line is wrapped to the terminal's width.
-	flat := strings.Join(strings.Fields(v), " ")
+	// and a box's sides are not words either.
+	flat := strings.Join(strings.Fields(strings.ReplaceAll(v, "│", " ")), " ")
 	for _, w := range want {
 		if !strings.Contains(v, w) && !strings.Contains(flat, strings.Join(strings.Fields(w), " ")) {
 			t.Fatalf("screen lacks %q:\n%s", w, v)
@@ -438,6 +473,8 @@ func TestALaterRunOpensOnHome(t *testing.T) {
 	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server", OrgName: "Delia Shipping"})
 	see(t, m, "Bridge", "Office server", "Organization", "Delia Shipping", "Registered", "Running", "not yet: start the bridge to connect it", "Databases this bridge reads",
 		"BDELIA", "DELIA-01 · Benefit ERP · 51 tables", "+ Add a database")
+	press(t, m, "enter") // the database's screen
+	see(t, m, "BDELIA", "DELIA-01", "Benefit ERP", "51 tables", "▸ Change what Ask Chief may read", "[ Remove this database ]", "[ Back ]")
 	press(t, m, "enter")
 	see(t, m, "Sign in as an administrator to change what's shared")
 	signinSQL(t, m, "sa", "pw")

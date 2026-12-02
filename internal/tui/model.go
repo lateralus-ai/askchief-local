@@ -41,6 +41,10 @@ const (
 	scrElevate
 	scrCheck
 	scrContinued
+	// scrDB is one database's screen (Enter on it on Home); scrRemoveDB
+	// removing it.
+	scrDB
+	scrRemoveDB
 )
 
 // Sign-in choices on the "How the bridge reads the database" screen.
@@ -100,6 +104,9 @@ type Options struct {
 	ServiceConfig bool
 	ServiceState  func() string
 	Locked        bool
+	// Uninstall opens on the uninstall screen (Windows' Apps runs
+	// uninstall --interactive); Cancel ends the app.
+	Uninstall bool
 }
 
 // Run choices on the "Run the bridge" screen.
@@ -200,27 +207,36 @@ type Model struct {
 	sqlScroll            int
 	savedPath            string
 	// confirming: the review's "Apply these changes?" box is open.
-	confirming         bool
-	scriptPath         string
-	dbaLogin, dbaPass  textinput.Model
-	dbaFocus           int
-	result             *configure.Result
-	verifyOnly         bool
-	finish             string
-	restartService     func() error
-	serviceConfig      bool
-	serviceState       func() string
-	locked             bool
-	service, elevation string
-	runOpt             int
+	confirming        bool
+	scriptPath        string
+	dbaLogin, dbaPass textinput.Model
+	dbaFocus          int
+	result            *configure.Result
+	verifyOnly        bool
+	finish            string
+	restartService    func() error
+	serviceConfig     bool
+	// uninstalling: the uninstall screen; dropLogins its choice to remove
+	// the SQL Server logins and permissions too.
+	uninstalling, dropLogins bool
+	serviceState             func() string
+	locked                   bool
+	service, elevation       string
+	runOpt                   int
 	// installed / runHere: what the "Run the bridge" screen did.
 	installed, runHere bool
 	serviceInstalled   bool
 	// Removing the bridge: the name typed to confirm, the SQL admin login
 	// for the logins the setup created, and what each step did.
 	rmName, rmAdminUser, rmAdminPass textinput.Model
-	rmFocus                          int
-	rmDone                           []string
+	// The database screen: which one; removing it, its plan, and the
+	// administrator's sign-in (field 1 login, 2 password).
+	dbConn           configure.Summary
+	removal          *configure.Removal
+	rdbUser, rdbPass textinput.Model
+	rdbFocus         int
+	rmFocus          int
+	rmDone           []string
 	// loginRes / loginErr: the Windows sign-in made after the install.
 	loginRes *configure.Result
 	loginErr string
@@ -247,6 +263,8 @@ func New(ctx context.Context, o Options) *Model {
 	m.rmName = input("", false)
 	m.rmAdminUser = input("sa", false)
 	m.rmAdminPass = input("", true)
+	m.rdbUser = input("", false)
+	m.rdbPass = input("", true)
 	m.signinOpts = []string{optCreate, optWindows, optDBA}
 	if o.Enrolled {
 		m.scr = scrHome
@@ -254,6 +272,11 @@ func New(ctx context.Context, o Options) *Model {
 	} else {
 		m.scr = scrCode
 		m.code.Focus()
+	}
+	if o.Uninstall {
+		m.uninstalling, m.dropLogins = true, true
+		m.scr, m.rmFocus = scrRemove, 0
+		m.focusRemove()
 	}
 	return m
 }
@@ -399,7 +422,7 @@ func (m *Model) Summary() string {
 // inputs are every typing field of the app.
 func (m *Model) inputs() []*textinput.Model {
 	return []*textinput.Model{&m.code, &m.server, &m.database, &m.adminUser, &m.adminPass,
-		&m.dbaLogin, &m.dbaPass, &m.rmName, &m.rmAdminUser, &m.rmAdminPass}
+		&m.dbaLogin, &m.dbaPass, &m.rmName, &m.rmAdminUser, &m.rmAdminPass, &m.rdbUser, &m.rdbPass}
 }
 
 func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -434,12 +457,34 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case batchAppliedMsg:
 		return m, m.batchApplied(msg)
+	case removedDBMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			return m, nil
+		}
+		m.scr, m.homeCursor, m.removal = scrHome, 0, nil
+		m.notice = "Ask Chief no longer reads " + msg.name + "."
+		if msg.sqlPath != "" {
+			m.notice += " The SQL for your DBA: " + msg.sqlPath
+		}
+		if m.restartService != nil {
+			// The service takes the settings without it.
+			restart := m.restartService
+			m.busy = "Restarting the service…"
+			notice := m.notice
+			return m, func() tea.Msg {
+				err := restart()
+				return homeRestartedMsg{err: err, notice: notice}
+			}
+		}
+		return m, nil
 	case homeRestartedMsg:
 		m.busy = ""
 		if msg.err != nil {
 			m.err = "The service couldn't be restarted: " + msg.err.Error()
 		} else {
-			m.notice = "The service was restarted."
+			m.notice = strings.TrimSpace(msg.notice + " The service was restarted.")
 		}
 		return m, nil
 	case restartedMsg:
@@ -692,6 +737,10 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case scrRemove:
 		return m.removeKey(k)
+	case scrDB:
+		return m.dbKey(s)
+	case scrRemoveDB:
+		return m.removeDBKey(k)
 	}
 	return m, nil
 }
@@ -716,7 +765,14 @@ func (m *Model) afterApplied() tea.Cmd {
 
 type (
 	restartedMsg     struct{ err error }
-	homeRestartedMsg struct{ err error }
+	homeRestartedMsg struct {
+		err    error
+		notice string
+	}
+	removedDBMsg struct {
+		name, sqlPath string
+		err           error
+	}
 )
 
 // needsAdmin says whether a change on Home must start this setup again as
@@ -741,7 +797,7 @@ func (m *Model) restart() tea.Cmd {
 	}
 	m.busy, m.err, m.notice = "Restarting the service…", "", ""
 	restart := m.restartService
-	return func() tea.Msg { return homeRestartedMsg{restart()} }
+	return func() tea.Msg { return homeRestartedMsg{err: restart()} }
 }
 
 // createdLogins are the databases whose SQL login the setup created (the
@@ -773,6 +829,10 @@ func (m *Model) toRemove() {
 }
 
 func (m *Model) focusRemove() {
+	if m.uninstalling {
+		m.focusUninstall()
+		return
+	}
 	fields := m.removeFields()
 	for i, f := range fields {
 		if i == m.rmFocus {
@@ -784,6 +844,9 @@ func (m *Model) focusRemove() {
 }
 
 func (m *Model) removeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.uninstalling {
+		return m.uninstallKey(k)
+	}
 	fields := m.removeFields()
 	switch k.String() {
 	case "esc":
@@ -836,6 +899,12 @@ func (m *Model) removeRest(done []string) tea.Cmd {
 	user, pass := strings.TrimSpace(m.rmAdminUser.Value()), m.rmAdminPass.Value()
 	logins := m.createdLogins()
 	conns := m.be.Connections()
+	if m.uninstalling {
+		logins = nil
+		if m.dropLogins {
+			logins = m.bridgeLogins()
+		}
+	}
 	m.busy = "Removing the bridge from this server…"
 	return func() tea.Msg {
 		for _, c := range logins {
@@ -846,9 +915,15 @@ func (m *Model) removeRest(done []string) tea.Cmd {
 			}
 		}
 		for _, c := range conns {
-			if !(c.CreatedLogin && c.Auth == "sql") {
+			switch {
+			case m.uninstalling && !m.dropLogins:
+			case m.uninstalling && c.Auth == "windows":
+			case !(c.CreatedLogin && c.Auth == "sql"):
 				done = append(done, fmt.Sprintf("· left the login %q on %s alone (not created by the setup)", c.Login, c.Server))
 			}
+		}
+		if m.uninstalling && !m.dropLogins && len(conns) > 0 {
+			done = append(done, "· left the SQL Server logins and permissions as they are")
 		}
 		if err := m.be.SelfRevoke(m.ctx); err != nil {
 			done = append(done, "! couldn't reach Ask Chief ("+err.Error()+"): revoke it in Ask Chief, Connectors → Organization → Bridges")
@@ -891,26 +966,14 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 			case m.locked, m.homeCursor >= len(conns)+len(rem):
 				return m, m.asAdmin(Resume{Step: "add"})
 			case m.homeCursor < len(conns):
-				return m, m.asAdmin(Resume{Step: "db", Conn: conns[m.homeCursor].Name})
+				// Its screen first, here; what is done there asks.
+				m.toDBScreen(conns[m.homeCursor])
+				return m, nil
 			}
 			return m, m.asAdmin(Resume{Step: "home"})
 		}
 		if m.homeCursor < len(conns) {
-			c := conns[m.homeCursor]
-			m.fast, m.batch, m.keepAdmin = false, nil, false
-			m.changing = true
-			m.server.SetValue(c.Server)
-			m.database.SetValue(c.Database)
-			m.trustCert = c.TrustServerCertificate
-			m.draft = configure.Draft{Name: c.Name, Server: c.Server, Port: c.Port, Database: c.Database,
-				Encrypt: c.Encrypt, TrustServerCertificate: c.TrustServerCertificate, Auth: c.Auth, Login: c.Login}
-			m.arrangeSignin()
-			if c.Auth == "windows" {
-				m.signinOpt = m.optIndex(optWindows)
-			} else {
-				m.signinOpt = m.optIndex(optCreate)
-			}
-			m.toSigninKeep()
+			m.toDBScreen(conns[m.homeCursor])
 			return m, nil
 		}
 		if k := m.homeCursor - len(conns); k < len(rem) {

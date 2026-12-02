@@ -162,6 +162,9 @@ func (windowsPlatform) RemoveService() error { return winsvc.Uninstall() }
 // once this process has exited.
 func (w windowsPlatform) RemoveFiles(keepConfig bool) error {
 	removeAll(legacyBinaryDir()) //nolint:errcheck
+	// The Apps entry and the public status go with the program.
+	UnregisterUninstall()                       //nolint:errcheck
+	removeAll(filepath.Dir(PublicStatusPath())) //nolint:errcheck
 	// The binary's folder is inside the configuration's: without keepConfig
 	// the whole folder goes.
 	target := filepath.Dir(w.BinaryPath())
