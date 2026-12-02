@@ -417,3 +417,35 @@ func TestHomeShowsADatabaseThatNeedsANewerBridge(t *testing.T) {
 	drain(m, m.Init())
 	see(t, m, "BDELIA", "✗ ORCL", `ora-01 · its type "oracle" needs a newer version of the bridge`)
 }
+
+// The app reads the configuration (the token, the relay, what is set aside)
+// from other goroutines while a save reads what it wrote back into it:
+// always under the lock (go test -race).
+func TestLiveReadsTheConfigurationUnderItsLock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := (&config.Config{RelayURL: srv.URL, BridgeToken: "tok", Connections: []config.Connection{}}).Save(path); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &Live{Path: path, Cfg: cfg, Session: &configure.Session{Cfg: cfg, Path: path}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 20 {
+			_ = l.relayURL()
+			_ = l.Skipped()
+			_ = l.SelfRevoke(context.Background()) // the token read; a loopback relay answers
+		}
+	}()
+	for i := range 20 {
+		if err := l.KeepEnrollment(&relay.Enrollment{BridgeID: "b", Token: fmt.Sprint("tok", i), Name: "N"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
+}

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -153,6 +154,8 @@ type Live struct {
 	RelaunchDetached bool
 	// FindLocal finds this machine's SQL Server instances; nil: sqllocal.Here.
 	FindLocal func(ctx context.Context) []string
+
+	mu sync.Mutex // l.Cfg's lock when there is no Session (with)
 }
 
 func (l *Live) UninstallService() error {
@@ -165,7 +168,9 @@ func (l *Live) UninstallService() error {
 // openAdmin signs in as an administrator to the server of the database
 // name (adminUser empty: the Windows account running this).
 func (l *Live) openAdmin(ctx context.Context, name, adminUser, adminPass string) (*db.Admin, config.Connection, error) {
-	for _, c := range l.Cfg.Connections {
+	var conns []config.Connection
+	l.with(func(cfg *config.Config) error { conns = append(conns, cfg.Connections...); return nil }) //nolint:errcheck
+	for _, c := range conns {
 		if c.Name != name {
 			continue
 		}
@@ -217,14 +222,18 @@ func (l *Live) ForgetDatabase(name string) error { return l.Session.Forget(name)
 func (l *Live) RotateSoon(name string) error { return l.Session.RotateSoon(name) }
 
 func (l *Live) SelfRevoke(ctx context.Context) error {
-	if l.Cfg.BridgeToken == "" {
+	var relayURL, token string
+	l.with(func(cfg *config.Config) error { relayURL, token = cfg.RelayURL, cfg.BridgeToken; return nil }) //nolint:errcheck
+	if token == "" {
 		return nil
 	}
-	return relay.SelfRevoke(ctx, l.Cfg.RelayURL, l.Version, l.Cfg.BridgeToken)
+	return relay.SelfRevoke(ctx, relayURL, l.Version, token)
 }
 
 func (l *Live) CheckLink(ctx context.Context) error {
-	if l.Public != nil || l.Cfg.BridgeToken == "" {
+	var token string
+	l.with(func(cfg *config.Config) error { token = cfg.BridgeToken; return nil }) //nolint:errcheck
+	if l.Public != nil || token == "" {
 		return nil // this window can't read the token: the service's status says
 	}
 	_, _, err := l.Session.Catalog(ctx)
@@ -232,9 +241,12 @@ func (l *Live) CheckLink(ctx context.Context) error {
 }
 
 func (l *Live) ForgetLocal() error {
-	l.Cfg.BridgeID, l.Cfg.BridgeToken, l.Cfg.EnrollmentToken = "", "", ""
-	l.Cfg.BridgeName, l.Cfg.OrgName = "", ""
-	l.Cfg.Connections = nil
+	l.with(func(cfg *config.Config) error { //nolint:errcheck
+		cfg.BridgeID, cfg.BridgeToken, cfg.EnrollmentToken = "", "", ""
+		cfg.BridgeName, cfg.OrgName = "", ""
+		cfg.Connections = nil
+		return nil
+	})
 	var first error
 	for _, p := range []string{l.Path, status.PathFor(l.Path), update.StatePathFor(l.Path), update.RunsPathFor(l.Path), filepath.Join(filepath.Dir(l.Path), "install-result.json"), config.LockPath(l.Path)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
@@ -306,7 +318,7 @@ func (l *Live) Enroll(ctx context.Context, code string) (*relay.Enrollment, erro
 	if code == "" {
 		return nil, fmt.Errorf("enter the setup code")
 	}
-	e, err := relay.Enroll(ctx, l.Cfg.RelayURL, l.Version, code)
+	e, err := relay.Enroll(ctx, l.relayURL(), l.Version, code)
 	if err != nil {
 		return nil, err
 	}
@@ -321,22 +333,47 @@ func (l *Live) Reenroll(ctx context.Context, code string) (*relay.Enrollment, er
 	if code == "" {
 		return nil, fmt.Errorf("enter the setup code")
 	}
-	return relay.Enroll(ctx, l.Cfg.RelayURL, l.Version, code)
+	return relay.Enroll(ctx, l.relayURL(), l.Version, code)
+}
+
+func (l *Live) relayURL() string {
+	var u string
+	l.with(func(cfg *config.Config) error { u = cfg.RelayURL; return nil }) //nolint:errcheck
+	return u
+}
+
+// with runs fn on the configuration under the lock its saves take (the
+// session's): a save reads what it wrote back into it, which a read from
+// another of the app's goroutines must never see half way.
+func (l *Live) with(fn func(cfg *config.Config) error) error {
+	if l.Session != nil {
+		return l.Session.With(fn)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return fn(l.Cfg)
 }
 
 // KeepEnrollment saves e as this bridge's credential. The status the
 // running bridge last wrote (revoked, for a bridge set up again) is
 // cleared: it is no longer this bridge's.
 func (l *Live) KeepEnrollment(e *relay.Enrollment) error {
-	revoked := l.Cfg.BridgeToken != "" && l.Cfg.BridgeToken != e.Token
-	l.Cfg.EnrollmentToken = ""
-	l.Cfg.BridgeID, l.Cfg.BridgeToken = e.BridgeID, e.Token
-	l.Cfg.BridgeName, l.Cfg.OrgName = e.Name, e.OrgName
-	if err := os.MkdirAll(filepath.Dir(l.Path), 0o700); err != nil {
+	revoked := false
+	err := l.with(func(cfg *config.Config) error {
+		revoked = cfg.BridgeToken != "" && cfg.BridgeToken != e.Token
+		cfg.EnrollmentToken = ""
+		cfg.BridgeID, cfg.BridgeToken = e.BridgeID, e.Token
+		cfg.BridgeName, cfg.OrgName = e.Name, e.OrgName
+		if err := os.MkdirAll(filepath.Dir(l.Path), 0o700); err != nil {
+			return err
+		}
+		if err := cfg.Save(l.Path); err != nil {
+			return fmt.Errorf("saving the bridge's credential: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
 		return err
-	}
-	if err := l.Cfg.Save(l.Path); err != nil {
-		return fmt.Errorf("saving the bridge's credential: %w", err)
 	}
 	if revoked {
 		os.Remove(status.PathFor(l.Path)) //nolint:errcheck // the running bridge writes it again
@@ -351,7 +388,9 @@ func (l *Live) Skipped() []config.Skipped {
 	if l.Cfg == nil {
 		return nil
 	}
-	return l.Cfg.Skipped
+	var out []config.Skipped
+	l.with(func(cfg *config.Config) error { out = append(out, cfg.Skipped...); return nil }) //nolint:errcheck
+	return out
 }
 
 func (l *Live) Connections() []configure.Summary {

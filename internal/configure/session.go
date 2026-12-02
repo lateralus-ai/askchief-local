@@ -151,6 +151,15 @@ type inspection struct {
 	others map[string]*otherDB
 }
 
+// With runs fn on the session's configuration under its lock: the lock its
+// own saves take, so fn never sees one half way (a save reads what it wrote
+// back into the configuration).
+func (s *Session) With(fn func(cfg *config.Config) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fn(s.Cfg)
+}
+
 // Catalog loads the detection catalog once per session. An error (the relay
 // out of reach, ErrRevoked, ...) is never kept: the next call asks the relay
 // again.

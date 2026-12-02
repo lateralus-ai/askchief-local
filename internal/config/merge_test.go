@@ -269,3 +269,48 @@ func TestAConnectionFromANewerBridgeIsSetAside(t *testing.T) {
 		t.Fatalf("after saving: %+v %+v", c.Connections, c.Skipped)
 	}
 }
+
+// A database may not take the name (or the server and database) of one set
+// aside: the bridge, once updated to read both, would refuse the file. A
+// file that has it already still loads.
+func TestASetAsideNameIsNotTaken(t *testing.T) {
+	body := `{"relay_url":"https://relay.example.com","bridge_token":"T","connections":[
+	  {"name":"B","type":"postgres","server":"s","database":"b","user":"u"}]}`
+	c, err := Load(write(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Connections = append(c.Connections, Connection{Name: "B", Type: "mssql", Server: "s2", Database: "b2", User: "u"})
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), `the name "B" is already used by a database this version of the bridge can't read`) {
+		t.Fatalf("%v", err)
+	}
+	c.Connections[0].Name, c.Connections[0].Server, c.Connections[0].Database = "C", "s", "b"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "already set up with a newer version of the bridge") {
+		t.Fatalf("%v", err)
+	}
+	c.Connections[0].Database = "b2"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	clash := strings.Replace(body, `]}`, `,{"name":"B","type":"mssql","server":"s","database":"x","auth":"windows"}]}`, 1)
+	if c, err := Load(write(t, clash)); err != nil || len(c.Connections) != 1 {
+		t.Fatalf("an existing clash stops the bridge: %v", err)
+	}
+}
+
+// An Update whose change fails leaves the copy (and the file) as they were.
+func TestAFailedUpdateChangesNothing(t *testing.T) {
+	p := write(t, twoShared)
+	c, _ := Load(p)
+	c.BridgeName = "unsaved"
+	err := c.Update(p, func(cfg *Config) error {
+		cfg.BridgeToken = "half"
+		return errors.New("no")
+	})
+	if err == nil || c.BridgeName != "unsaved" || c.BridgeToken != "T1" {
+		t.Fatalf("%v %+v", err, c)
+	}
+	if got, _ := Load(p); got.BridgeToken != "T1" {
+		t.Fatalf("file changed: %q", got.BridgeToken)
+	}
+}

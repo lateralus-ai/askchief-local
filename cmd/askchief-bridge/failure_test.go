@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
 )
@@ -160,5 +161,65 @@ func TestAConnectionFromANewerBridgeDoesNotStopTheBridge(t *testing.T) {
 	cfg, _, err := loadConfig(path, "")
 	if err != nil || len(cfg.Connections) != 1 || len(cfg.Skipped) != 1 {
 		t.Fatalf("%v %v", cfg, err)
+	}
+}
+
+// A rotation of a login two databases share, with the setup removing the
+// rotated one between the server's change and the last save: the other
+// already held the next password, and still gets the new one, so it always
+// has the password the login has.
+func TestASharedLoginRotationSurvivesARemoval(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := &config.Config{RelayURL: "https://relay.example", BridgeToken: "tok", Connections: []config.Connection{
+		{Name: "A", Type: "mssql", Server: "s", Database: "A", User: "askchief", CreatedLogin: true},
+		{Name: "B", Type: "mssql", Server: "s", Database: "B", User: "askchief", CreatedLogin: true}}}
+	for i := range cfg.Connections {
+		cfg.Connections[i].SetPassword("old") //nolint:errcheck
+	}
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	service, _ := config.Load(path)
+	conn := service.Connections[0]
+	// Before the server's change: the next password, to both.
+	conn.SetNextPassword("new") //nolint:errcheck
+	if shared, err := saveRotation(service, path, conn); err != nil || len(shared) != 1 || shared[0] != "B" {
+		t.Fatalf("%v %v", shared, err)
+	}
+	disk, _ := config.Load(path)
+	if next, _ := disk.Connections[1].NextSecret(); next != "new" {
+		t.Fatalf("B's next %q", next)
+	}
+	// The setup removes A while the server changes the password.
+	setup, _ := config.Load(path)
+	setup.Connections = setup.Connections[1:]
+	if err := setup.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	// After it: the new password, to B though A is gone.
+	conn.SetPassword("new")  //nolint:errcheck
+	conn.SetNextPassword("") //nolint:errcheck
+	conn.PasswordRotatedAt = time.Now().UTC()
+	if shared, err := saveRotation(service, path, conn); err != nil || len(shared) != 1 {
+		t.Fatalf("%v %v", shared, err)
+	}
+	disk, _ = config.Load(path)
+	if len(disk.Connections) != 1 || disk.Connections[0].Name != "B" {
+		t.Fatalf("%+v", disk.Connections)
+	}
+	pw, _ := disk.Connections[0].Secret()
+	next, _ := disk.Connections[0].NextSecret()
+	if pw != "new" || next != "" || disk.Connections[0].PasswordRotatedAt.IsZero() {
+		t.Fatalf("B: %q next %q", pw, next)
+	}
+	// With none of them left, nothing is saved (and, before the server's
+	// change, the login isn't rotated).
+	setup, _ = config.Load(path)
+	setup.Connections = nil
+	if err := setup.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveRotation(service, path, conn); err == nil {
+		t.Fatal("saved a rotation nothing uses")
 	}
 }

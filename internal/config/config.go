@@ -159,7 +159,9 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.Validate(); err != nil {
+	// A file as it is runs: a name it shares with a database set aside
+	// (only an older bridge's save could do that) is no reason to stop.
+	if err := c.validate(false); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return c, nil
@@ -231,7 +233,13 @@ func (e *UnreadableError) Error() string {
 func (e *UnreadableError) Unwrap() error { return e.Err }
 
 // Validate checks the configuration is complete and consistent.
-func (c *Config) Validate() error {
+//
+// A connection may not take the name, or the database, of one set aside
+// (Skipped): once the bridge is updated to a version that reads it, the
+// file would have two of one.
+func (c *Config) Validate() error { return c.validate(true) }
+
+func (c *Config) validate(againstSkipped bool) error {
 	if !strings.HasPrefix(c.RelayURL, "https://") && !strings.HasPrefix(c.RelayURL, "http://localhost") &&
 		!strings.HasPrefix(c.RelayURL, "http://127.0.0.1") {
 		return errors.New("relay_url must be https")
@@ -246,6 +254,17 @@ func (c *Config) Validate() error {
 		}
 		if seen[conn.Name] {
 			return fmt.Errorf("connections[%d]: duplicate name %q", i, conn.Name)
+		}
+		for _, sk := range c.Skipped {
+			if !againstSkipped {
+				break
+			}
+			if strings.EqualFold(sk.Name, conn.Name) {
+				return fmt.Errorf("the name %q is already used by a database this version of the bridge can't read (%s on %s): choose another name", conn.Name, sk.Database, sk.Server)
+			}
+			if strings.EqualFold(sk.Database, conn.Database) && strings.EqualFold(sk.Server, conn.Server) {
+				return fmt.Errorf("%s on %s is already set up with a newer version of the bridge (as %q): update the bridge to change it", conn.Database, conn.Server, sk.Name)
+			}
 		}
 		seen[conn.Name] = true
 		if conn.Type != "mssql" {
@@ -317,11 +336,14 @@ func (c *Config) Update(path string, change func(*Config) error) error {
 	if err != nil {
 		return err
 	}
-	*c = *fresh
-	if err := change(c); err != nil {
+	if err := change(fresh); err != nil {
+		return err // c as it was
+	}
+	if err := fresh.save(path); err != nil {
 		return err
 	}
-	return c.save(path)
+	*c = *fresh
+	return nil
 }
 
 func (c *Config) save(path string) error {

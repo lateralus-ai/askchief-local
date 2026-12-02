@@ -969,40 +969,19 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 			}
 			creds.mu.Unlock()
 			if due {
+				var shared []string
 				err := m.Rotate(ctx, &conn, func() error {
 					creds.mu.Lock()
 					defer creds.mu.Unlock()
-					k := cfg.Index(conn.Name)
-					if k < 0 {
-						return errors.New("the database was removed from the bridge meanwhile")
-					}
-					cfg.Connections[k].TakeSecrets(conn)
-					return cfg.Save(creds.path)
+					var err error
+					shared, err = saveRotation(cfg, creds.path, conn)
+					return err
 				})
 				if err != nil && !errors.Is(err, context.Canceled) {
 					log.Warn("rotating the login's password failed; the current one is kept", "connection", m.Name(), "err", err)
 				} else if err == nil {
-					log.Info("rotated the login's password", "connection", m.Name())
-					// Other databases on the server sharing the login: the
-					// same new password.
-					creds.mu.Lock()
-					var shared []string
-					var serr error
-					if k := cfg.Index(conn.Name); k >= 0 {
-						var idx []int
-						idx, serr = cfg.ShareRotation(k)
-						for _, j := range idx {
-							shared = append(shared, cfg.Connections[j].Name)
-						}
-						if serr == nil && len(idx) > 0 {
-							serr = cfg.Save(creds.path)
-						}
-					}
+					log.Info("rotated the login's password", "connection", m.Name(), "sharing_it", len(shared))
 					pw, _ := conn.Secret()
-					creds.mu.Unlock()
-					if serr != nil {
-						log.Warn("giving the rotated password to the connections sharing the login failed", "connection", m.Name(), "err", serr)
-					}
 					for _, other := range conns {
 						if slices.ContainsFunc(shared, func(n string) bool { return strings.EqualFold(n, other.Name()) }) {
 							other.UsePassword(pw) //nolint:errcheck
@@ -1019,6 +998,38 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 			tick.Reset(24 * time.Hour)
 		}
 	}
+}
+
+// saveRotation saves a step of conn's password rotation (the next password
+// before the server's change, the new one after it) to conn and to every
+// connection sharing its login, in one save: whichever of them the setup
+// removes meanwhile, the others always hold the password the login has. It
+// returns the others' names. It starts from the file as it is now; with none
+// of them left there, it refuses (before the server's change, so the login
+// isn't rotated for nothing).
+func saveRotation(cfg *config.Config, path string, conn config.Connection) ([]string, error) {
+	var shared []string
+	err := cfg.Update(path, func(now *config.Config) error {
+		shared = nil
+		wrote := false
+		for i := range now.Connections {
+			c := &now.Connections[i]
+			self := strings.EqualFold(c.Name, conn.Name)
+			if !self && !conn.SharesLogin(*c) {
+				continue
+			}
+			c.TakeSecrets(conn)
+			wrote = true
+			if !self {
+				shared = append(shared, c.Name)
+			}
+		}
+		if !wrote {
+			return errors.New("the database was removed from the bridge meanwhile, and no other database uses its login")
+		}
+		return nil
+	})
+	return shared, err
 }
 
 // fileCredentials keeps the bridge's credential in its configuration file.
