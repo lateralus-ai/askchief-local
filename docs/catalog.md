@@ -26,13 +26,13 @@ offers a new setup code (keeping the databases) or removing it. Any other
 answer that isn't a valid catalog (`404`, `5xx`, a body that doesn't read or
 verify) is shown as an error. When the relay can't be reached at all (no
 network, DNS, TLS, a proxy, a timeout), the setup says it can't reach Ask
-Chief, with what to check, and tries again on Enter. An enrolled bridge never
-uses the copy built into the binary (`internal/catalog/bundled/mssql.json`, a
-generic example only): it is used only before enrollment, when there is no
-token to ask the relay with (the setup enrolls first, so in practice only a
-`configure -selection` run on a configuration that has only an enrollment
-token meets it). For offline installs a signed file can be
-given: `askchief-bridge configure --catalog signed.json`.
+Chief, with what to check, and tries again on Enter. The binary carries no
+catalog of its own: a bridge that isn't enrolled has no token to ask the
+relay with, so it has no catalog, and the setup says it must be enrolled
+with its setup code first (the setup always enrolls first, and so does
+`configure -selection … -code CODE`). The generic example below is a test
+fixture (`internal/catalog/catalogtest`), never shipped. For offline installs
+a signed file can be given: `askchief-bridge configure --catalog signed.json`.
 
 Catalogs are forward compatible: a bridge ignores fields it doesn't know (a
 field added after it was built), so a newer catalog never breaks an older

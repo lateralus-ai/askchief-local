@@ -9,9 +9,8 @@ The rules every row follows:
 - Errors read as what happened and what to do (`internal/tui/errors.go`); the
   driver's or relay's own words go on the details line.
 - Nothing degrades silently. A relay answer that isn't what was asked for, or
-  no answer at all, is shown as an error; an enrolled bridge never uses the
-  built-in example catalog (only a bridge not enrolled yet, with no token to
-  ask with, does).
+  no answer at all, is shown as an error; the binary carries no catalog to
+  fall back on.
 - A revoked bridge says so plainly, wherever it is found out (Home, a
   catalog fetch, the tunnel), and offers a new setup code (`n`, keeping its
   databases, logins and choices) or removing it (`r`).
@@ -29,13 +28,13 @@ were decided and fixed (see the end).
 
 ## Setup code: `POST /bridges/enroll`
 
-Called by the setup app's first screen (and `configure -code`, unattended),
-and by the service on its first connection when only an enrollment token is
-saved.
+Called by the setup app's first screen (and `configure -code`, unattended):
+the only way a bridge gets its token. The service never enrolls: with no
+token it asks the relay nothing (`relay.TestNoTokenNeverReachesTheRelay`).
 
 | Failure | App | Log | Status | Expected | Test | Status |
 |---|---|---|---|---|---|---|
-| Success | Home with the bridge's and organization's names | "enrolled with the relay" | — | Token saved, enrollment token forgotten | `relay.TestEnrollConnectServe`, `TestEnrollStandalone`, `TestEnrollFailures/success` | covered |
+| Success | Home with the bridge's and organization's names | — | — | Token saved | `relay.TestEnrollStandalone`, `TestEnrollFailures/success` | covered |
 | Body with newer fields | as success | as success | — | Ignored | `relay.TestEnrollFailures/newer_fields` | added |
 | Body without a token, or malformed | "enrolling: the relay's answer had no bridge token" | same | not connected | Nothing saved | `relay.TestEnrollFailures/no_token_in_the_answer`, `/malformed` | added |
 | 400 (empty code) | the screen refuses an empty code before asking | — | — | — | `relay.TestEnrollFailures/400_empty_code` | added |
@@ -52,7 +51,7 @@ saved.
 Fetched by the setup (listing databases, reading one, applying) and, new, by
 Home when it opens (`Backend.CheckLink`), so a revoked bridge is said even
 when its service isn't running. The session keeps only a catalog the relay
-sent: the built-in fallback and errors are asked again next time.
+sent: errors are asked again next time.
 
 | Failure | App | Log | Status | Expected | Test | Status |
 |---|---|---|---|---|---|---|
@@ -69,7 +68,7 @@ sent: the built-in fallback and errors are asked again next time.
 | Catalog for another bridge type | "the relay sent a catalog for "oracle"…" | — | — | Error | `catalog.TestCatalogFetchFailures/another_bridge_type` | added |
 | Network, DNS, TLS, timeout | stays on the sign-in: "Can't reach Ask Chief from this server for its list of known systems: check its internet access (HTTPS to relay.askchief.ai), and its proxy (HTTPS_PROXY) if it uses one, then try again (Enter)."; the dialer's words on the details line | — | — | An error, never the built-in example; Enter tries again | `catalog.TestCatalogFetchFailures/DNS`, `/connection_refused`, `/timeout`, `TestATLSFailureIsUnreachable`, `tui.TestAskChiefOutOfReachIsSaidAndTriedAgain`, `configure.TestTheSessionAsksAgainAfterAskChiefWasOutOfReach` | fixed (was the example, said; before that silent) |
 | Unreachable or 5xx when Home opens | Home unchanged (its status line says the link) | — | — | Quiet | `tui.TestHomeIsQuietWhenAskChiefCantBeAsked` | added |
-| No token yet | the built-in example | — | — | Only before enrolling (nothing to ask the relay with) | `catalog.TestNoTokenYetIsTheBuiltInExample` | added |
+| No token yet | "the bridge isn't enrolled yet: enroll it with its setup code … first" | — | — | No catalog: the binary has none (the example is a test fixture); the relay isn't asked | `catalog.TestNoTokenYetIsNoCatalog` | fixed (was the built-in example) |
 | A signed file given (`--catalog`) | as success | — | — | Verified the same way | `catalog.TestSignAndOpen` | covered |
 
 ## Tunnel: `GET /bridges/connect` (websocket)
@@ -79,7 +78,7 @@ app reads what happened from the status file.
 
 | Failure | App (Home) | Log | Status | Expected | Test | Status |
 |---|---|---|---|---|---|---|
-| Success | "● online …" | "connected to the relay" | connected, refreshed with each heartbeat | Handshake, heartbeats | `relay.TestEnrollConnectServe`, `TestHeartbeatCarriesExtraAndNotifyReachesTheRelay`, `tui.TestHomeSaysWhetherTheBridgeRuns` | covered |
+| Success | "● online …" | "connected to the relay" | connected, refreshed with each heartbeat | Handshake, heartbeats | `relay.TestConnectServe`, `TestHeartbeatCarriesExtraAndNotifyReachesTheRelay`, `tui.TestHomeSaysWhetherTheBridgeRuns` | covered |
 | 401 / 403 at the handshake (an unaccepted websocket is HTTP 403) | "✗ revoked in Ask Chief", "enter a new setup code (n), or remove it (r)" | "…rejected this bridge's credential (403): revoked…" | rejected | Longest backoff, no hammering | `relay.TestConnectFailures/401…`, `/403…`, `TestBackoff`, `tui.TestHomeReadsEachRelayFailureFromTheStatusFile`, `TestLiveStatusReadsTheBridgesStatusFile` | covered |
 | 404, 502, 503 at the handshake | "● offline: connecting: the relay answered 503 …" | same | that error | Retry with backoff | `relay.TestConnectFailures/404…`, `/502…`, `/503…` | fixed (was "bad handshake") |
 | Network, DNS, TLS, proxy, timeout | "● offline: connecting: can't reach Ask Chief: …" | same | that error | Retry with backoff | `relay.TestConnectFailures/unreachable`, `TestThroughAnHTTPSProxy` | fixed (said plainly) |
@@ -99,7 +98,7 @@ app reads what happened from the status file.
 | Any request | unknown method | — | `-32601`; the tunnel stays | `mcp.TestTunnelMessagesFromANewerOrBrokenRelay`, `TestProtocolErrors` | covered |
 | Any message | not JSON | — | `-32700`; the tunnel stays | `mcp.TestProtocolErrors` | covered |
 | `bridge/identity` | newer fields / empty name / malformed | "the bridge's name in Ask Chief" | Newer fields ignored; empty or malformed dropped | `mcp.TestTheBridgesNameFromAskChief`, `TestTunnelMessagesFromANewerOrBrokenRelay`, `TestTheNameFromAskChiefIsKept` | covered |
-| `bridge/rotate_token` | newer fields / empty or non-string token | "bridge token rotated" / "saving the rotated token failed" | Saved for the next connection; malformed dropped | `mcp.TestRotateToken`, `TestTunnelMessagesFromANewerOrBrokenRelay`, `relay.TestEnrollConnectServe` | covered |
+| `bridge/rotate_token` | newer fields / empty or non-string token | "bridge token rotated" / "saving the rotated token failed" | Saved for the next connection; malformed dropped | `mcp.TestRotateToken`, `TestTunnelMessagesFromANewerOrBrokenRelay`, `relay.TestConnectServe` | covered |
 | `bridge/set_writes` | newer fields | — | Read; writes stay refused | `mcp.TestWritesStayRefusedEvenWhenEnabled` | covered |
 | `bridge/desired_version` | newer fields / malformed | "an unreadable desired version" | Newer fields ignored | `main.TestADesiredVersionWithNewerFieldsIsRead`, `mcp.TestCareNotificationsReachTheirHooks` | added |
 | `bridge/restart` | not an installed service | "ignored: not running as an installed service" | Ignored | `main.TestOnlyTheInstalledServiceUpdatesItself` (the runtime it decides by) | covered |
@@ -109,7 +108,9 @@ app reads what happened from the status file.
 
 ## Removing the bridge: `POST /bridges/self/revoke`
 
-From Home's remove (`r`), and `askchief-bridge uninstall`.
+From Home's remove (`r`), Windows' uninstall screen, and `askchief-bridge
+uninstall`. An ordinary window that reads only the service's public status
+has no token, and asks nothing (`tui.TestThePublicStatusNeverReachesAskChief`).
 
 | Failure | App (Removed screen) | `uninstall` | Expected | Test | Status |
 |---|---|---|---|---|---|
@@ -148,14 +149,15 @@ Home's Version line and the heartbeat show.
 | Apply grants | permission denied | "… isn't allowed to do this on BDELIA. Sign in with an administrator login…" | Nothing changed (one transaction) | `tui.TestSQLServerFailuresReadPlainly`, `db.TestGrantsRoundTripOnSQLServer` (integration) | added |
 | Remove a database | the server refuses | the error, on the remove screen; nothing forgotten, no restart | — | `tui.TestRemovingADatabaseTheServerRefuses` | added |
 | Remove a database / the bridge | admin sign-in fails | "… can't sign in …" "Nothing was removed." | Nothing removed | `tui.TestRemoveTheBridgeWithAWrongAdminPasswordRemovesNothing`, `TestUninstallWithAWrongAdminPasswordRemovesNothing` | covered |
-| Drop the login | already gone or no permission | "✗ couldn't drop the login "askchief" on … (drop it yourself)"; the rest goes on | — | `tui.TestRemovingTheBridgeWhenALoginCantBeDropped` | added |
+| Remove the bridge's logins (Home's remove, Windows' uninstall screen, `uninstall --database`: one path, `configure.Session.RemoveLogins`) | — | each database as "Remove this database": the setup's logins and the Windows sign-in's service account dropped; a shared login only with the last database using it; a DBA's left alone | — | `configure.TestRemoveLoginsDropsTheBridgesOwnOnce`, `TestRemoveLoginsKeepsALoginAnotherDatabaseUses`, `tui.TestRemoveTheBridgeDropsTheWindowsSignInsLoginToo`, `TestUninstallFromApps`, `main.TestUninstallDatabaseReportsEachLogin` | fixed (`uninstall --database` dropped the setup's login even for Windows sign-in, leaving the service account's, and dropped shared logins at the first database) |
+| Drop the login | already gone or no permission | "✗ couldn't drop the login "askchief" on … (drop it yourself)"; the rest go on (a login shared with it stays); `uninstall --database` stops before uninstalling | — | `tui.TestRemovingTheBridgeWhenALoginCantBeDropped`, `configure.TestRemoveLoginsKeepsALoginStillInUse`, `db.TestRevokedAlready` (a user already gone is no failure) | added |
 
 ## Local state
 
 | State | App | Service | Expected | Test | Status |
 |---|---|---|---|---|---|
 | Configuration missing | the setup code screen (fresh) | won't start: "no such file" | — | `main.TestAFreshInstallStartsAnUnsavedConfiguration`, `TestConfigurationStates` | covered |
-| Configuration unreadable (the service's, from an ordinary window) | Home from the public status; each change asks for an administrator | — | — | `tui.TestALockedHomeSaysWhatItCan`, `TestHomeReadsThePublicStatus` | covered |
+| Configuration unreadable (the service's, from an ordinary window) | Home from the public status (its own input, never a stand-in token); each change asks for an administrator, handed over in one resume file | — | — | `tui.TestALockedHomeSaysWhatItCan`, `TestHomeReadsThePublicStatus`, `TestAChangeOnHomeIsHandedOverInAResumeFile`, `TestEveryHomeStepResumesAtItsChange`, `main.TestThePublicStatusIsHomesOwnInput` | covered |
 | Configuration unreadable (other) | ends with the error | won't start | Never taken as fresh | `main.TestConfigurationStates` | added |
 | Configuration corrupt | ends with "The bridge's settings at <path> can't be read: restore them, or remove the bridge and set it up again." and "Details: <the decoder's words>" (the window waits for Enter when started from Explorer) | won't start, logging the same (crash-loop backoff) | Plain sentence and a way on | `main.TestConfigurationStates`, `TestACorruptConfigurationSaysWhatToDo`, `config.TestACorruptFileIsUnreadable` | fixed (was the decoder's words) |
 | Configuration with fields from a newer bridge (after a rollback) | read | read | Read, and the fields kept when this version saves (at any level: a connection's, a selection's) | `main.TestAConfigurationFromANewerBridgeIsRead`, `config.TestFieldsFromANewerBridgeAreReadAndKept` | fixed (was refused: the bridge couldn't start) |
@@ -198,6 +200,6 @@ The gaps this matrix first found (skipped tests), as decided and fixed:
 5. **A revoked bridge takes a new setup code** on Home, keeping its
    databases, logins and table choices, after the admin reviews what it will
    share. Removing it stays on offer.
-6. **No built-in example catalog for an enrolled bridge**: Ask Chief out of
-   reach is an error ("Can't reach Ask Chief …"), and Enter tries again.
-   Before enrollment (no token) the example is still what there is.
+6. **No catalog in the binary**: Ask Chief out of reach is an error ("Can't
+   reach Ask Chief …"), and Enter tries again. Before enrollment (no token)
+   there is no catalog: the bridge must be enrolled first.
