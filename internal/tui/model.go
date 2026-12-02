@@ -2004,7 +2004,7 @@ func (m *Model) dbaKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) moduleState(module string) (string, int, string) {
 	idx := m.rowsIn(module)
 	read, partial := 0, false
-	reasons := map[string]bool{}
+	reasons, unticked := map[string]bool{}, map[string]bool{}
 	var sensitive string
 	for _, i := range idx {
 		r := m.rows[i]
@@ -2018,8 +2018,11 @@ func (m *Model) moduleState(module string) (string, int, string) {
 					}
 				}
 			}
-		} else if r.Sensitive != "" && sensitive == "" {
-			sensitive = r.Sensitive
+		} else if r.Sensitive != "" {
+			if sensitive == "" {
+				sensitive = r.Sensitive
+			}
+			unticked[r.Sensitive] = true
 		}
 	}
 	box := " "
@@ -2043,6 +2046,19 @@ func (m *Model) moduleState(module string) (string, int, string) {
 		note = "partial: no " + strings.Join(rs, ", ")
 	case partial:
 		note = "partial: only the columns Ask Chief needs"
+	case len(unticked) > 0:
+		// Some shared, some left unticked for a reason (a catalog's
+		// sensitive object, or a table its exclude patterns match).
+		var rs []string
+		for r := range unticked {
+			rs = append(rs, r)
+		}
+		sort.Strings(rs)
+		more := ""
+		if len(rs) > 3 {
+			rs, more = rs[:3], ", …"
+		}
+		note = "left unticked: " + strings.Join(rs, ", ") + more
 	}
 	if note == "" {
 		for _, mod := range m.insp.Modules {

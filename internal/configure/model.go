@@ -57,8 +57,10 @@ const otherModule = "other"
 
 // BuildRows merges the database's objects with the catalog's proposal and
 // the saved selection. The first time (no saved selection) the product's
-// pre-tick set is ticked; afterwards the saved choices are shown, and catalog
-// objects the saved selection didn't know are marked new, never ticked.
+// pre-tick set is ticked (with pretick_rest, also every other table holding
+// rows that is neither technical nor excluded); afterwards the saved choices
+// are shown, and catalog objects the saved selection didn't know are marked
+// new, never ticked.
 func BuildRows(inv []db.Object, cat *catalog.Catalog, prod *catalog.Product, saved *config.Selection) ([]Row, []Module) {
 	proposals := map[string]catalog.Object{}
 	moduleNames := map[string]string{}
@@ -72,8 +74,16 @@ func BuildRows(inv []db.Object, cat *catalog.Catalog, prod *catalog.Product, sav
 			proposals[strings.ToLower(o.Key())] = o
 		}
 	}
-	modules = append(modules, Module{ID: otherModule, Name: "Other (not used by Ask Chief)"})
-	moduleNames[otherModule] = "Other (not used by Ask Chief)"
+	otherName := "Other (not used by Ask Chief)"
+	if prod != nil && prod.PretickRest {
+		otherName = "Other tables"
+	}
+	modules = append(modules, Module{ID: otherModule, Name: otherName})
+	moduleNames[otherModule] = otherName
+	var classify *catalog.Classifier
+	if cat != nil {
+		classify = cat.Classifier(prod)
+	}
 
 	savedGrants := map[string]config.Grant{}
 	known := map[string]bool{}
@@ -102,8 +112,11 @@ func BuildRows(inv []db.Object, cat *catalog.Catalog, prod *catalog.Product, sav
 			}
 		}
 		r.ModuleName = moduleNames[r.Module]
-		if !inCat && cat != nil && o.Kind == "table" {
-			r.Technical = cat.IsTechnical(prod, o.Name)
+		if !inCat && classify != nil && o.Kind == "table" {
+			r.Technical = classify.Technical(o.Name)
+			// An excluded table is shown as a sensitive object is: unticked,
+			// with the reason.
+			r.Sensitive = classify.Excluded(o.Name)
 		}
 		excluded := map[string]string{}
 		var only map[string]bool
@@ -121,6 +134,11 @@ func BuildRows(inv []db.Object, cat *catalog.Catalog, prod *catalog.Product, sav
 		if saved == nil {
 			// First run: the catalog's proposal.
 			r.Read = inCat && p.Pretick && p.Sensitive == ""
+			if !inCat && prod != nil && prod.PretickRest {
+				// The rest: whole tables holding rows, neither technical
+				// nor excluded.
+				r.Read = o.Kind == "table" && !r.Technical && r.Sensitive == "" && o.Rows != nil && *o.Rows > 0
+			}
 			r.Partial = inCat && (len(p.Columns) > 0 || len(p.ExcludeColumns) > 0)
 			for _, c := range o.Columns {
 				lc := strings.ToLower(c)

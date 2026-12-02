@@ -321,3 +321,19 @@ func TestTheAppRunsOnTheAlternateScreen(t *testing.T) {
 		t.Fatalf("summary %q", sum)
 	}
 }
+
+// With the catalog's pretick_rest, the other tables are shared too: the
+// modules screen no longer says Ask Chief doesn't use them, and names why
+// the excluded ones are left unticked.
+func TestOtherTablesPreticked(t *testing.T) {
+	in := benefit()
+	in.Rows = append(in.Rows,
+		configure.Row{Key: "dbo.STOCK", Name: "STOCK", Kind: "table", Module: "other", Read: true},
+		configure.Row{Key: "dbo.USRLIST", Name: "USRLIST", Kind: "table", Module: "other", Sensitive: "user accounts"},
+	)
+	m := onModules(t, in)
+	see(t, m, "[~] Everything else", "3 other tables", "left unticked: user accounts", "4 of 7 tables shared")
+	if strings.Contains(m.View(), "Ask Chief doesn't use") {
+		t.Fatalf("still says unused:\n%s", m.View())
+	}
+}

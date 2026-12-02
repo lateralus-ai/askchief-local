@@ -802,7 +802,12 @@ func (m *Model) viewModules() string {
 		count := countOf(n, "table")
 		switch mod.ID {
 		case otherModule:
-			count = countOf(n, "table") + " Ask Chief doesn't use  " + sDim.Render("(Enter to browse)")
+			// With the catalog's pretick_rest, some of them are shared.
+			if box == " " {
+				count = countOf(n, "table") + " Ask Chief doesn't use  " + sDim.Render("(Enter to browse)")
+			} else {
+				count = countOf(n, "other table") + "  " + sDim.Render("(Enter to browse)")
+			}
 		case techModule:
 			count = countOf(n, "report and log table") + "  " + sDim.Render("(Enter to browse)")
 		}
