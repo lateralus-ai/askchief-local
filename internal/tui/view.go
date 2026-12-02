@@ -50,34 +50,149 @@ func (m *Model) View() string {
 	return m.fit(b.String()) + "\n"
 }
 
-// fit keeps a frame inside the terminal: no line wider than it (a console
-// wraps a wider one onto lines the renderer never counted, and leaves them
-// behind on the next screen; such a line is wrapped here) and no more lines than it is tall (the lines
-// scrolled off the top could not be redrawn). Text is wrapped where it is
-// written; this is the last guard.
+// A line of a list carries one of these invisible marks at its start, until
+// fit takes them off: list lines are the only ones fit may leave out, and
+// the cursor's lines always stay. The buttons' line is marked too, to keep
+// it and what follows when nothing else can go.
+const (
+	markRow    = "\x1e"
+	markCursor = "\x1d"
+	markPinned = "\x1f"
+)
+
+func rowMark(selected bool) string {
+	if selected {
+		return markCursor
+	}
+	return markRow
+}
+
+// fit keeps a frame inside the terminal and takes the marks off. No line is
+// wider than it: a console wraps a wider one onto lines the renderer never
+// counted, and leaves them behind on the next screen, so such a line is
+// wrapped here. No more lines than it is tall: a long list scrolls within
+// the space left, the cursor's row always in view, "↑ more" and "↓ more"
+// where rows are left out; the header, a summary, the buttons and the keys
+// are never left out.
 func (m *Model) fit(frame string) string {
-	if m.width > 0 {
-		var out []string
-		for _, l := range strings.Split(frame, "\n") {
-			if ansi.StringWidth(l) > m.width-1 {
-				// Wrapped here, so each piece is a line the renderer counts.
-				l = ansi.Wrap(l, m.width-1, "")
+	type line struct {
+		text string
+		mark string
+	}
+	var lines []line
+	for _, l := range strings.Split(frame, "\n") {
+		mark := ""
+		if l != "" && strings.Contains(markRow+markCursor+markPinned, l[:1]) {
+			mark, l = l[:1], l[1:]
+		}
+		if m.width > 0 && ansi.StringWidth(l) > m.width-1 {
+			// Wrapped here, so each piece is a line the renderer counts.
+			l = ansi.Wrap(l, m.width-1, "")
+		}
+		for _, piece := range strings.Split(l, "\n") {
+			lines = append(lines, line{piece, mark})
+		}
+	}
+	out := func(ls []line) string {
+		texts := make([]string, len(ls))
+		for i, l := range ls {
+			texts[i] = l.text
+		}
+		return strings.Join(texts, "\n")
+	}
+	room := m.height - 1
+	if m.height <= 0 || len(lines) <= room {
+		return out(lines)
+	}
+	var rows []int
+	cFirst, cLast := -1, -1
+	for i, l := range lines {
+		if l.mark == markRow || l.mark == markCursor {
+			if l.mark == markCursor {
+				if cFirst < 0 {
+					cFirst = len(rows)
+				}
+				cLast = len(rows)
 			}
-			out = append(out, l)
+			rows = append(rows, i)
 		}
-		frame = strings.Join(out, "\n")
 	}
-	lines := strings.Split(frame, "\n")
-	// The footer (the keys) stays; the body loses its last lines.
-	if m.height > 0 && len(lines) > m.height-1 {
-		keep := max(2, m.height-1)
-		tail := 0
-		if m.help() != "" {
-			tail = 1
+	if len(rows) > 0 {
+		if cFirst < 0 {
+			cFirst, cLast = 0, 0
 		}
-		lines = append(lines[:keep-tail], lines[len(lines)-tail:]...)
+		n, excess := len(rows), len(lines)-room
+		start, end, top, bot := 0, n, 0, 0
+		for range 3 {
+			w := max(1, n-excess-top-bot, cLast-cFirst+1)
+			w = min(w, n)
+			start = max(0, min(cFirst-(w-(cLast-cFirst+1))/2, n-w))
+			end = start + w
+			top, bot = 0, 0
+			if start > 0 {
+				top = 1
+			}
+			if end < n {
+				bot = 1
+			}
+		}
+		more := func(t string) line { return line{"    " + sDim.Render(t), ""} }
+		var kept []line
+		r := 0
+		for i, l := range lines {
+			if r < n && rows[r] == i {
+				switch {
+				case r < start:
+					if r == 0 {
+						kept = append(kept, more("↑ more"))
+					}
+				case r >= end:
+					if r == end {
+						kept = append(kept, more("↓ more"))
+					}
+				default:
+					kept = append(kept, l)
+				}
+				r++
+				continue
+			}
+			kept = append(kept, l)
+		}
+		lines = kept
 	}
-	return strings.Join(lines, "\n")
+	if len(lines) > room {
+		// Still too tall (a tiny terminal): the body's own text goes, from
+		// its top down, then the other rows; the header, the cursor's row,
+		// the buttons and what follows them stay.
+		tail := len(lines)
+		for i, l := range lines {
+			if l.mark == markPinned {
+				tail = i
+				break
+			}
+		}
+		if tail == len(lines) && m.help() != "" {
+			tail = len(lines) - 1
+		}
+		cut := len(lines) - room
+		drop := map[int]bool{}
+		for _, kind := range []string{"", markRow} {
+			for i := 2; i < tail && cut > 0; i++ {
+				if lines[i].mark == kind && !drop[i] {
+					drop[i] = true
+					cut--
+				}
+			}
+		}
+		var kept []line
+		for i, l := range lines {
+			if !drop[i] {
+				kept = append(kept, l)
+			}
+		}
+		lines = kept
+	}
+	return out(lines)
 }
 
 func (m *Model) textWidth() int {
@@ -410,9 +525,9 @@ func (m *Model) runningLine(st Status) string {
 func (m *Model) item(selected bool, text string) string {
 	// While a button is chosen, the screen shows no cursor of its own.
 	if selected && m.onBtn == 0 {
-		return "  " + sCursor.Render("▸ "+text)
+		return markCursor + "  " + sCursor.Render("▸ "+text)
 	}
-	return "    " + text
+	return rowMark(selected) + "    " + text
 }
 
 func (m *Model) viewType() string {
@@ -681,9 +796,10 @@ func (m *Model) viewTables() string {
 	b.WriteString(" " + sTitle.Render(m.moduleName(m.curModule)) + "\n\n")
 	idx := m.rowsIn(m.curModule)
 	descW := m.tableDescWidth()
-	start, end := windowLines(m.tabCursor, len(idx), m.listHeight(), func(p int) int {
-		return strings.Count(wrap(m.tableDesc(m.rows[idx[p]]), descW), "\n") + 1
-	})
+	// The rows around the cursor: the frame scrolls them to the
+	// terminal's height.
+	start, end := m.near(m.tabCursor, len(idx))
+	b.WriteString(m.beyond(start > 0))
 	for p := start; p < end; p++ {
 		r := m.rows[idx[p]]
 		box := " "
@@ -715,12 +831,10 @@ func (m *Model) viewTables() string {
 		line := fmt.Sprintf("[%s] %-22s %s %s", box, trunc(r.Name, 22), cell(parts[0]), write)
 		b.WriteString(m.item(p == m.tabCursor, line) + "\n")
 		for _, more := range parts[1:] {
-			b.WriteString(strings.Repeat(" ", 4+4+23) + strings.TrimRight(cell(more), " ") + "\n")
+			b.WriteString(rowMark(p == m.tabCursor) + strings.Repeat(" ", 4+4+23) + strings.TrimRight(cell(more), " ") + "\n")
 		}
 	}
-	if len(idx) > end-start {
-		b.WriteString("  " + sDim.Render(fmt.Sprintf("%d–%d of %d", start+1, end, len(idx))))
-	}
+	b.WriteString(m.beyond(end < len(idx)))
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -746,30 +860,6 @@ func (m *Model) tableDesc(r configure.Row) string {
 	return desc
 }
 
-// windowLines picks the visible items of a list whose items take several
-// lines each: the cursor's item always shown, at most h lines in all.
-func windowLines(cursor, n, h int, size func(int) int) (int, int) {
-	start, end := window(cursor, n, h)
-	lines := func(a, b int) int {
-		t := 0
-		for p := a; p < b; p++ {
-			t += size(p)
-		}
-		return t
-	}
-	for start < cursor && lines(start, cursor+1) > h {
-		start++
-	}
-	end = max(end, cursor+1)
-	for end > cursor+1 && lines(start, end) > h {
-		end--
-	}
-	for end < n && lines(start, end+1) <= h {
-		end++
-	}
-	return start, end
-}
-
 // tableDescWidth is the description column's width on the tables screen:
 // what the terminal leaves after the box, the name and the Write column.
 func (m *Model) tableDescWidth() int {
@@ -791,7 +881,7 @@ func (m *Model) itemNote(selected bool, line, note string) string {
 		at, room = 8, m.textWidth()-8
 	}
 	parts := strings.Split(wrap(note, room), "\n")
-	pad := strings.Repeat(" ", at)
+	pad := rowMark(selected) + strings.Repeat(" ", at)
 	var b strings.Builder
 	if at == 8 {
 		b.WriteString(first)
@@ -814,6 +904,24 @@ func (m *Model) listHeight() int {
 	return max(5, m.height-10)
 }
 
+// near is the part of a long list worth drawing: more than a screen's
+// rows on each side of the cursor (the frame shows at most a screen).
+func (m *Model) near(cursor, n int) (int, int) {
+	if m.height <= 0 {
+		return 0, n
+	}
+	return window(cursor, n, 2*m.height+4)
+}
+
+// beyond is a row standing for the rows not drawn at that end, so the
+// frame says "↑ more" or "↓ more" there.
+func (m *Model) beyond(more bool) string {
+	if !more {
+		return ""
+	}
+	return markRow + "\n"
+}
+
 // window picks the visible slice of a list around the cursor.
 func window(cursor, n, h int) (int, int) {
 	if n <= h {
@@ -828,7 +936,8 @@ func (m *Model) viewColumns() string {
 	r := m.rows[m.curRow]
 	var b strings.Builder
 	b.WriteString(" " + sTitle.Render(r.Name+" · columns") + "\n\n")
-	start, end := window(m.colCursor, len(r.Columns), m.listHeight())
+	start, end := m.near(m.colCursor, len(r.Columns))
+	b.WriteString(m.beyond(start > 0))
 	for p := start; p < end; p++ {
 		c := r.Columns[p]
 		box := " "
@@ -838,6 +947,7 @@ func (m *Model) viewColumns() string {
 		line := fmt.Sprintf("[%s] %-28s", box, c.Name)
 		b.WriteString(m.itemNote(p == m.colCursor, line, c.Excluded) + "\n")
 	}
+	b.WriteString(m.beyond(end < len(r.Columns)))
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -893,7 +1003,7 @@ func (m *Model) sqlView(statements []string) string {
 	end := min(len(statements), start+h)
 	var b strings.Builder
 	for _, s := range statements[start:end] {
-		b.WriteString("    " + sDim.Render(trunc(s, m.textWidth()-6)) + "\n")
+		b.WriteString(markRow + "    " + sDim.Render(trunc(s, m.textWidth()-6)) + "\n")
 	}
 	if len(statements) > h {
 		b.WriteString("    " + sDim.Render(fmt.Sprintf("lines %d–%d of %d · PgUp/PgDn", start+1, end, len(statements))))

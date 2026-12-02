@@ -250,5 +250,5 @@ func (m *Model) viewButtons() string {
 		}
 		parts = append(parts, t)
 	}
-	return "  " + strings.Join(parts, "  ")
+	return markPinned + "  " + strings.Join(parts, "  ")
 }
