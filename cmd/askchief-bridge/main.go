@@ -962,13 +962,38 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 			// changed them since the start; a database it removed is left).
 			creds.mu.Lock()
 			var conn config.Connection
-			due := false
+			found := false
 			if k := cfg.Index(m.Name()); k >= 0 {
-				conn = cfg.Connections[k]
-				due = db.RotationDue(conn, time.Now())
+				conn, found = cfg.Connections[k], true
 			}
 			creds.mu.Unlock()
-			if due {
+			// A rotation left unsettled (its next password kept) is
+			// settled first, and no new one starts until it is.
+			pending, pw, shared, serr := settleRotation(&conn,
+				func(c *config.Connection) (bool, error) { return db.Recover(ctx, c) },
+				func(c config.Connection) ([]string, error) {
+					creds.mu.Lock()
+					defer creds.mu.Unlock()
+					return saveRotation(cfg, creds.path, c)
+				})
+			if found && pending {
+				if serr != nil {
+					failed = true // tried again in a minute
+					log.Warn("a password rotation left unfinished isn't settled yet", "connection", m.Name(), "err", serr)
+				} else {
+					log.Info("settled a password rotation left unfinished", "connection", m.Name(), "new_password", pw != "")
+					if pw != "" {
+						m.UsePassword(pw) //nolint:errcheck
+						for _, other := range conns {
+							if slices.ContainsFunc(shared, func(n string) bool { return strings.EqualFold(n, other.Name()) }) {
+								other.UsePassword(pw) //nolint:errcheck
+							}
+						}
+					}
+				}
+				continue
+			}
+			if found && db.RotationDue(conn, time.Now()) {
 				var shared []string
 				err := m.Rotate(ctx, &conn, func() error {
 					creds.mu.Lock()
@@ -978,6 +1003,7 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 					return err
 				})
 				if err != nil && !errors.Is(err, context.Canceled) {
+					failed = true // settled in a minute: the server may have changed it
 					log.Warn("rotating the login's password failed; the current one is kept", "connection", m.Name(), "err", err)
 				} else if err == nil {
 					log.Info("rotated the login's password", "connection", m.Name(), "sharing_it", len(shared))
@@ -1030,6 +1056,33 @@ func saveRotation(cfg *config.Config, path string, conn config.Connection) ([]st
 		return nil
 	})
 	return shared, err
+}
+
+// settleRotation settles conn's rotation left unsettled (a next password
+// saved: the server's change failed, or its answer was lost) with recover
+// (db.Recover: whichever password signs in), and saves the outcome to it
+// and the connections sharing its login with save. pending: there was one;
+// pw: the password the login has now, when it changed; shared: the others
+// given it. An error leaves it pending, to try again.
+func settleRotation(conn *config.Connection, recover func(*config.Connection) (bool, error), save func(config.Connection) ([]string, error)) (pending bool, pw string, shared []string, err error) {
+	if next, _ := conn.NextSecret(); next == "" {
+		return false, "", nil, nil
+	}
+	before, _ := conn.Secret()
+	changed, err := recover(conn)
+	if err == nil && !changed {
+		err = errors.New("neither the saved password nor the next one signs in yet")
+	}
+	if err != nil {
+		return true, "", nil, err
+	}
+	if shared, err = save(*conn); err != nil {
+		return true, "", nil, err
+	}
+	if now, _ := conn.Secret(); now != before {
+		pw = now
+	}
+	return true, pw, shared, nil
 }
 
 // fileCredentials keeps the bridge's credential in its configuration file.

@@ -318,9 +318,10 @@ func (m *MSSQL) Rotate(ctx context.Context, c *config.Connection, save func() er
 	defer cancel()
 	stmt := fmt.Sprintf("ALTER LOGIN %s WITH PASSWORD = %s OLD_PASSWORD = %s", grants.Quote(c.User), literal(next), literal(old))
 	if _, err := m.pool().ExecContext(ctx, stmt); err != nil {
-		c.SetNextPassword("") //nolint:errcheck
-		save()                //nolint:errcheck
-		return fmt.Errorf("changing the password: %w", err)
+		// The server may have changed it all the same (a timeout, a
+		// dropped connection, a cancel after it was sent): the next
+		// password stays saved, and Recover settles which one works.
+		return fmt.Errorf("changing the password (the new one is kept until it is known which the server has): %w", err)
 	}
 	if err := c.SetPassword(next); err != nil {
 		return err
@@ -333,11 +334,17 @@ func (m *MSSQL) Rotate(ctx context.Context, c *config.Connection, save func() er
 	return m.usePassword(next)
 }
 
-// Recover finishes a rotation that was interrupted after the password was
-// changed but before the new one was promoted: when the saved password no
-// longer works and a "next" one does, the next one becomes the password.
+// Recover settles a rotation left unsettled (a "next" password saved): the
+// server's change failed, was interrupted, or its answer was lost. When the
+// saved password still signs in, the server kept it and the next one is
+// dropped; when only the next one does, it becomes the password. When
+// neither does (the server out of reach), nothing changes, to try again.
 // It reports whether it changed the connection.
 func Recover(ctx context.Context, c *config.Connection) (bool, error) {
+	return settle(c, func(pw string) bool { return works(ctx, *c, pw) })
+}
+
+func settle(c *config.Connection, works func(pw string) bool) (bool, error) {
 	next, err := c.NextSecret()
 	if err != nil || next == "" {
 		return false, err
@@ -346,11 +353,11 @@ func Recover(ctx context.Context, c *config.Connection) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if works(ctx, *c, cur) {
+	if works(cur) {
 		c.SetNextPassword("") //nolint:errcheck
 		return true, nil
 	}
-	if !works(ctx, *c, next) {
+	if !works(next) {
 		return false, nil
 	}
 	if err := c.SetPassword(next); err != nil {

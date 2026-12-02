@@ -165,19 +165,27 @@ func (s *Session) With(fn func(cfg *config.Config) error) error {
 // again.
 func (s *Session) Catalog(ctx context.Context) (*catalog.Catalog, string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.cat != nil {
+		defer s.mu.Unlock()
 		return s.cat, s.catalogSource, nil
 	}
 	client := s.HTTP
+	relayURL, token := s.Cfg.RelayURL, s.Cfg.BridgeToken
+	s.mu.Unlock()
+	// Fetched without the lock (it can take up to its timeout): the screen
+	// reading the settings meanwhile never waits on it.
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
 	}
-	c, src, err := catalog.Load(ctx, client, s.Cfg.RelayURL, s.Cfg.BridgeToken, "mssql")
+	c, src, err := catalog.Load(ctx, client, relayURL, token, "mssql")
 	if err != nil {
 		return nil, "", err
 	}
-	s.cat, s.catalogSource = c, src
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Cfg.BridgeToken == token {
+		s.cat, s.catalogSource = c, src
+	}
 	return c, src, nil
 }
 

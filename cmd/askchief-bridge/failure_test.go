@@ -223,3 +223,64 @@ func TestASharedLoginRotationSurvivesARemoval(t *testing.T) {
 		t.Fatal("saved a rotation nothing uses")
 	}
 }
+
+// A rotation left unsettled (the server's answer lost) is settled by the
+// daily check, for every database sharing the login: the new password when
+// the server has it, the old one kept when it doesn't; neither signing in
+// leaves it pending.
+func TestAnUnsettledRotationIsSettledForEveryDatabaseSharingTheLogin(t *testing.T) {
+	for _, applied := range []bool{true, false} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		cfg := &config.Config{RelayURL: "https://relay.example", BridgeToken: "tok", Connections: []config.Connection{
+			{Name: "A", Type: "mssql", Server: "s", Database: "A", User: "askchief", CreatedLogin: true},
+			{Name: "B", Type: "mssql", Server: "s", Database: "B", User: "askchief", CreatedLogin: true}}}
+		for i := range cfg.Connections {
+			cfg.Connections[i].SetPassword("old")     //nolint:errcheck
+			cfg.Connections[i].SetNextPassword("new") //nolint:errcheck
+		}
+		if err := cfg.Save(path); err != nil {
+			t.Fatal(err)
+		}
+		service, _ := config.Load(path)
+		conn := service.Connections[0]
+		save := func(c config.Connection) ([]string, error) { return saveRotation(service, path, c) }
+		// The server out of reach: still pending, nothing saved.
+		pending, pw, _, err := settleRotation(&conn, func(*config.Connection) (bool, error) { return false, nil }, save)
+		if !pending || err == nil || pw != "" {
+			t.Fatalf("out of reach: %v %q %v", pending, pw, err)
+		}
+		// Then: whichever the server has.
+		pending, pw, shared, err := settleRotation(&conn, func(c *config.Connection) (bool, error) {
+			if applied {
+				c.SetPassword("new") //nolint:errcheck
+				c.PasswordRotatedAt = time.Now().UTC()
+			}
+			c.SetNextPassword("") //nolint:errcheck
+			return true, nil
+		}, save)
+		if !pending || err != nil || len(shared) != 1 || shared[0] != "B" {
+			t.Fatalf("applied %v: %v %v %v", applied, pending, shared, err)
+		}
+		want := "old"
+		if applied {
+			want = "new"
+			if pw != "new" {
+				t.Fatalf("the pools aren't told: %q", pw)
+			}
+		} else if pw != "" {
+			t.Fatalf("no change, yet %q", pw)
+		}
+		disk, _ := config.Load(path)
+		for _, c := range disk.Connections {
+			got, _ := c.Secret()
+			next, _ := c.NextSecret()
+			if got != want || next != "" {
+				t.Fatalf("applied %v: %s has %q next %q", applied, c.Name, got, next)
+			}
+		}
+		// Settled: nothing pending any more.
+		if pending, _, _, _ := settleRotation(&disk.Connections[1], nil, nil); pending {
+			t.Fatal("still pending")
+		}
+	}
+}

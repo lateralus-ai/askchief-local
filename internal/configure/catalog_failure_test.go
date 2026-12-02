@@ -46,3 +46,36 @@ func TestTheSessionAsksAgainAfterAskChiefWasOutOfReach(t *testing.T) {
 		t.Fatalf("an error is never kept as the catalog: %v", err)
 	}
 }
+
+// held blocks each round trip until release is closed.
+type held struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (h *held) RoundTrip(r *http.Request) (*http.Response, error) {
+	close(h.started)
+	<-h.release
+	return nil, errors.New("dial tcp: i/o timeout")
+}
+
+// The catalog's fetch (up to its timeout) never holds the session's lock:
+// the screen reading the databases meanwhile doesn't wait on it.
+func TestTheScreenNeverWaitsOnTheCatalogsFetch(t *testing.T) {
+	h := &held{started: make(chan struct{}), release: make(chan struct{})}
+	s := &Session{Cfg: &config.Config{RelayURL: "https://relay.example", BridgeToken: "tok", Connections: []config.Connection{{Name: "A", Type: "mssql", Server: "s", Database: "A", Auth: "windows"}}},
+		HTTP: &http.Client{Transport: h}}
+	done := make(chan error)
+	go func() {
+		_, _, err := s.Catalog(context.Background())
+		done <- err
+	}()
+	<-h.started
+	if got := s.Connections(); len(got) != 1 { // would block until release
+		t.Fatalf("%+v", got)
+	}
+	close(h.release)
+	if err := <-done; !errors.Is(err, catalog.ErrUnreachable) {
+		t.Fatalf("%v", err)
+	}
+}
