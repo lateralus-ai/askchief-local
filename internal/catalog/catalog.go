@@ -49,6 +49,20 @@ type Product struct {
 	// Files, when set, is where the product keeps the contents of files
 	// attached to its records: the bridge's fetch_file reads one by its key.
 	Files *Files `json:"files,omitempty"`
+	// PretickRest: the first time, every table the catalog doesn't name that
+	// holds rows, isn't technical and isn't excluded is pre-ticked too.
+	PretickRest bool `json:"pretick_rest,omitempty"`
+	// Exclude: tables the catalog doesn't name that match one of these are
+	// shown unticked with its reason, as a sensitive object is, and never
+	// pre-ticked.
+	Exclude []Pattern `json:"exclude,omitempty"`
+}
+
+// Pattern is a table name pattern (SQL LIKE syntax: % and _, compared
+// case-insensitively) with the reason tables matching it are left out.
+type Pattern struct {
+	Pattern string `json:"pattern"`
+	Reason  string `json:"reason"`
 }
 
 // Files names the table holding attached files' contents, by its key and
@@ -221,6 +235,11 @@ func Parse(b []byte) (*Catalog, error) {
 				return nil, fmt.Errorf("catalog: %s: columns and exclude_columns are exclusive", o.Key())
 			}
 		}
+		for _, e := range p.Exclude {
+			if e.Pattern == "" || e.Reason == "" {
+				return nil, fmt.Errorf("catalog: product %q: each exclude needs a pattern and a reason", p.ID)
+			}
+		}
 		if f := p.Files; f != nil && (f.Table == "" || f.KeyColumn == "" || f.DataColumn == "") {
 			return nil, fmt.Errorf("catalog: product %q: files needs a table, a key_column and a data_column", p.ID)
 		}
@@ -295,49 +314,97 @@ func (p *Product) Keys() []string {
 	return out
 }
 
-// Technical reports whether a table name is a technical one (the catalog's
-// patterns, the product's, and the defaults).
+// IsTechnical reports whether a table name is a technical one (the
+// catalog's patterns and the product's).
 func (c *Catalog) IsTechnical(p *Product, name string) bool {
-	pats := append([]string{}, c.Technical...)
-	if p != nil {
-		pats = append(pats, p.Technical...)
+	return c.Classifier(p).Technical(name)
+}
+
+// Classifier sorts table names by the catalog's patterns: technical ones,
+// and those the product excludes. Its patterns are lowered once, so matching
+// thousands of tables against them stays cheap.
+type Classifier struct {
+	technical []string
+	exclude   []Pattern
+}
+
+// Classifier compiles the catalog's and the product's patterns (p may be
+// nil).
+func (c *Catalog) Classifier(p *Product) *Classifier {
+	cl := &Classifier{}
+	if c != nil {
+		for _, pat := range c.Technical {
+			cl.technical = append(cl.technical, strings.ToLower(pat))
+		}
 	}
-	for _, pat := range pats {
-		if Like(name, pat) {
+	if p != nil {
+		for _, pat := range p.Technical {
+			cl.technical = append(cl.technical, strings.ToLower(pat))
+		}
+		for _, e := range p.Exclude {
+			cl.exclude = append(cl.exclude, Pattern{Pattern: strings.ToLower(e.Pattern), Reason: e.Reason})
+		}
+	}
+	return cl
+}
+
+// Technical reports whether a table name matches a technical pattern.
+func (cl *Classifier) Technical(name string) bool {
+	if cl == nil {
+		return false
+	}
+	name = strings.ToLower(name)
+	for _, pat := range cl.technical {
+		if like(name, pat) {
 			return true
 		}
 	}
 	return false
 }
 
+// Excluded is the reason of the first exclude pattern a table name matches,
+// or "".
+func (cl *Classifier) Excluded(name string) string {
+	if cl == nil {
+		return ""
+	}
+	name = strings.ToLower(name)
+	for _, e := range cl.exclude {
+		if like(name, e.Pattern) {
+			return e.Reason
+		}
+	}
+	return ""
+}
+
 // Like matches s against a SQL LIKE pattern (% any run, _ one character),
 // case-insensitively.
 func Like(s, pattern string) bool {
-	s, pattern = strings.ToLower(s), strings.ToLower(pattern)
-	var match func(si, pi int) bool
-	match = func(si, pi int) bool {
-		for pi < len(pattern) {
-			switch pattern[pi] {
-			case '%':
-				for k := si; k <= len(s); k++ {
-					if match(k, pi+1) {
-						return true
-					}
-				}
-				return false
-			case '_':
-				if si >= len(s) {
-					return false
-				}
-			default:
-				if si >= len(s) || s[si] != pattern[pi] {
-					return false
-				}
-			}
+	return like(strings.ToLower(s), strings.ToLower(pattern))
+}
+
+// like matches lowered s against a lowered pattern, in O(len(s)·len(pattern))
+// at worst: on a mismatch it only retries from the last %.
+func like(s, pattern string) bool {
+	si, pi := 0, 0
+	star, mark := -1, 0
+	for si < len(s) {
+		switch {
+		case pi < len(pattern) && pattern[pi] == '%':
+			star, mark = pi, si
+			pi++
+		case pi < len(pattern) && (pattern[pi] == '_' || pattern[pi] == s[si]):
 			si++
 			pi++
+		case star >= 0:
+			mark++
+			si, pi = mark, star+1
+		default:
+			return false
 		}
-		return si == len(s)
 	}
-	return match(0, 0)
+	for pi < len(pattern) && pattern[pi] == '%' {
+		pi++
+	}
+	return pi == len(pattern)
 }

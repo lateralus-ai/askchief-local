@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -148,5 +149,72 @@ func TestLoadFallsBackToBuiltIn(t *testing.T) {
 	}
 	if _, src, _ := Load(context.Background(), srv.Client(), srv.URL, "", "mssql"); src != "built-in" {
 		t.Errorf("no token yet: %s", src)
+	}
+}
+
+func TestLikeBacktracks(t *testing.T) {
+	cases := []struct {
+		s, p string
+		want bool
+	}{
+		{"", "%", true}, {"", "", true}, {"A", "", false}, {"ABCABD", "%AB_", true}, {"ABCABD", "%ABC", false},
+		{"AXBXC", "A%B%C", true}, {"AXBX", "A%B%C", false}, {"A_LOG_LOG", "%_LOG", true}, {"WEB_PWD", "%%pwd", true},
+		{strings.Repeat("a", 200) + "b", "%a%a%a%a%a%c", false},
+	}
+	for _, c := range cases {
+		if got := Like(c.s, c.p); got != c.want {
+			t.Errorf("Like(%q, %q) = %v", c.s, c.p, got)
+		}
+	}
+}
+
+func TestExclude(t *testing.T) {
+	c, err := Parse([]byte(`{"version":"1","type":"mssql","technical":["TMP%"],"products":[{"id":"p","name":"P","fingerprint":["A"],"min_match":1,
+		"pretick_rest":true,"technical":["%_LOG"],"exclude":[{"pattern":"usr%","reason":"user accounts"},{"pattern":"%PWD%","reason":"passwords"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := c.Product("p")
+	if !p.PretickRest {
+		t.Error("pretick_rest is read")
+	}
+	cl := c.Classifier(p)
+	if got := cl.Excluded("USRDATA"); got != "user accounts" {
+		t.Errorf("USRDATA: %q", got)
+	}
+	if got := cl.Excluded("web_pwds"); got != "passwords" {
+		t.Errorf("web_pwds: %q", got)
+	}
+	if cl.Excluded("STOCK") != "" || !cl.Technical("tmpx") || !cl.Technical("a_log") || cl.Technical("STOCK") {
+		t.Error("classifier")
+	}
+	if c.Classifier(nil).Excluded("USRDATA") != "" || !c.IsTechnical(nil, "TMP1") || c.IsTechnical(nil, "A_LOG") {
+		t.Error("without a product: the catalog's patterns only")
+	}
+	for _, bad := range []string{`[{"pattern":"","reason":"x"}]`, `[{"pattern":"x%","reason":""}]`} {
+		if _, err := Parse([]byte(`{"version":"1","type":"mssql","products":[{"id":"p","name":"P","fingerprint":["A"],"min_match":1,"exclude":` + bad + `}]}`)); err == nil {
+			t.Errorf("accepted exclude %s", bad)
+		}
+	}
+}
+
+func BenchmarkClassifier(b *testing.B) {
+	c := &Catalog{}
+	p := &Product{}
+	for i := 0; i < 30; i++ {
+		c.Technical = append(c.Technical, fmt.Sprintf("T%d_%%", i))
+		p.Exclude = append(p.Exclude, Pattern{Pattern: fmt.Sprintf("%%X%d%%", i), Reason: "r"})
+	}
+	names := make([]string, 4561)
+	for i := range names {
+		names[i] = fmt.Sprintf("TABLE_NAME_%d_SOMETHING", i)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		cl := c.Classifier(p)
+		for _, n := range names {
+			cl.Technical(n)
+			cl.Excluded(n)
+		}
 	}
 }

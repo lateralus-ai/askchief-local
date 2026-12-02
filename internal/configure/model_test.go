@@ -204,3 +204,123 @@ func TestAWindowsConnectionDefaultsToTheServiceAccount(t *testing.T) {
 		t.Fatalf("sql login %q (%v)", sql.Login, err)
 	}
 }
+
+const restCat = `{"version":"v3","type":"mssql","technical":["HLP_%"],"products":[
+ {"id":"erp","name":"An ERP","fingerprint":["WO","CREW"],"min_match":1,"pretick_rest":true,
+  "modules":[{"id":"pms","name":"Maintenance"},{"id":"crew","name":"Crew"}],
+  "exclude":[{"pattern":"usr%","reason":"user accounts"},{"pattern":"%_pwd","reason":"passwords"},{"pattern":"HLP_%","reason":"never shown"}],
+  "objects":[
+   {"name":"WO","module":"pms","pretick":true},
+   {"name":"USRMAP","module":"pms","pretick":true},
+   {"name":"CREW","module":"crew","pretick":true,"exclude_columns":[{"name":"PASSPORT","reason":"identity document"}]},
+   {"name":"PAY","module":"crew","sensitive":"payroll"},
+   {"name":"OPTIONAL","module":"pms"}]}]}`
+
+func restInv() []db.Object {
+	n := func(v int64) *int64 { return &v }
+	return []db.Object{
+		{Schema: "dbo", Name: "WO", Kind: "table", Rows: n(0), Columns: []string{"ID"}},
+		{Schema: "dbo", Name: "USRMAP", Kind: "table", Rows: n(3), Columns: []string{"ID"}},
+		{Schema: "dbo", Name: "CREW", Kind: "table", Rows: n(9), Columns: []string{"ID", "PASSPORT"}},
+		{Schema: "dbo", Name: "PAY", Kind: "table", Rows: n(9), Columns: []string{"ID"}},
+		{Schema: "dbo", Name: "OPTIONAL", Kind: "table", Rows: n(9), Columns: []string{"ID"}},
+		{Schema: "dbo", Name: "STOCK", Kind: "table", Rows: n(120), Columns: []string{"ID", "QTY"}},
+		{Schema: "dbo", Name: "EMPTY", Kind: "table", Rows: n(0), Columns: []string{"ID"}},
+		{Schema: "dbo", Name: "UNCOUNTED", Kind: "table", Columns: []string{"ID"}},
+		{Schema: "dbo", Name: "HLP_CACHE", Kind: "table", Rows: n(50), Columns: []string{"ID"}},
+		{Schema: "dbo", Name: "USRLIST", Kind: "table", Rows: n(5), Columns: []string{"ID"}},
+		{Schema: "dbo", Name: "WEB_PWD", Kind: "table", Rows: n(5), Columns: []string{"ID"}},
+		{Schema: "dbo", Name: "fnCALC", Kind: "function"},
+	}
+}
+
+func loadRest(t *testing.T) (*catalog.Catalog, *catalog.Product) {
+	t.Helper()
+	c, err := catalog.Parse([]byte(restCat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, c.Product("erp")
+}
+
+func TestPretickRestFirstTime(t *testing.T) {
+	c, p := loadRest(t)
+	rows, modules := BuildRows(restInv(), c, p, nil)
+	r := byKey(rows)
+	if !r["dbo.STOCK"].Read || r["dbo.STOCK"].Partial || r["dbo.STOCK"].Module != otherModule || r["dbo.STOCK"].Sensitive != "" {
+		t.Errorf("a table with rows the catalog doesn't name is pre-ticked whole: %+v", r["dbo.STOCK"])
+	}
+	for _, k := range []string{"dbo.EMPTY", "dbo.UNCOUNTED", "dbo.HLP_CACHE", "dbo.USRLIST", "dbo.WEB_PWD", "dbo.fnCALC"} {
+		if r[k].Read {
+			t.Errorf("%s is pre-ticked", k)
+		}
+	}
+	if !r["dbo.HLP_CACHE"].Technical {
+		t.Error("a technical table stays technical, even when an exclude matches it too")
+	}
+	if r["dbo.USRLIST"].Sensitive != "user accounts" || r["dbo.WEB_PWD"].Sensitive != "passwords" {
+		t.Errorf("exclude reasons: %q, %q", r["dbo.USRLIST"].Sensitive, r["dbo.WEB_PWD"].Sensitive)
+	}
+	// The catalog's own objects keep their proposal: exclude doesn't touch
+	// them, and pretick_rest doesn't tick what the catalog leaves unticked.
+	if !r["dbo.USRMAP"].Read || r["dbo.USRMAP"].Sensitive != "" {
+		t.Errorf("a catalog object matching an exclude pattern: %+v", r["dbo.USRMAP"])
+	}
+	if !r["dbo.WO"].Read {
+		t.Error("a pre-ticked catalog object is ticked even when empty")
+	}
+	if r["dbo.PAY"].Read || r["dbo.PAY"].Sensitive != "payroll" || r["dbo.OPTIONAL"].Read {
+		t.Errorf("catalog objects without pretick: PAY %+v, OPTIONAL %+v", r["dbo.PAY"], r["dbo.OPTIONAL"])
+	}
+	if !r["dbo.CREW"].Read || !r["dbo.CREW"].Partial {
+		t.Errorf("CREW keeps its partial proposal: %+v", r["dbo.CREW"])
+	}
+	if last := modules[len(modules)-1]; last.ID != otherModule || last.Name != "Other tables" {
+		t.Errorf("other module: %+v", last)
+	}
+
+	keys := map[string]bool{}
+	for _, ch := range Preticked(rows) {
+		keys[ch.Key] = true
+		if ch.Key == "dbo.STOCK" && len(ch.Columns) != 0 {
+			t.Errorf("STOCK is granted whole: %v", ch.Columns)
+		}
+	}
+	want := map[string]bool{"dbo.WO": true, "dbo.USRMAP": true, "dbo.CREW": true, "dbo.STOCK": true}
+	if !reflect.DeepEqual(keys, want) {
+		t.Errorf("the unattended \"detected\" choices: %v", keys)
+	}
+}
+
+func TestPretickRestLeavesASavedSelectionAlone(t *testing.T) {
+	c, p := loadRest(t)
+	saved := &config.Selection{
+		Objects: []config.Grant{{Schema: "dbo", Name: "WO", Kind: "table", Read: true}},
+		Known:   []string{"dbo.WO"},
+	}
+	rows, _ := BuildRows(restInv(), c, p, saved)
+	for _, r := range rows {
+		if r.Read != (r.Key == "dbo.WO") {
+			t.Errorf("%s: read %v", r.Key, r.Read)
+		}
+	}
+	if r := byKey(rows)["dbo.USRLIST"]; r.Sensitive != "user accounts" {
+		t.Errorf("the exclude reason is still shown: %+v", r)
+	}
+}
+
+func TestWithoutPretickRestNothingElseIsTicked(t *testing.T) {
+	c, p := loadRest(t)
+	p.PretickRest = false
+	rows, modules := BuildRows(restInv(), c, p, nil)
+	r := byKey(rows)
+	if r["dbo.STOCK"].Read {
+		t.Error("STOCK is ticked without pretick_rest")
+	}
+	if r["dbo.USRLIST"].Sensitive != "user accounts" {
+		t.Error("exclude works on its own")
+	}
+	if modules[len(modules)-1].Name != "Other (not used by Ask Chief)" {
+		t.Errorf("other module: %+v", modules[len(modules)-1])
+	}
+}

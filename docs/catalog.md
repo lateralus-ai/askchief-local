@@ -53,6 +53,8 @@ The signing key never leaves Ask Chief.
       "min_match": 3,
       "modules": [{"id": "maintenance", "name": "Maintenance"}],
       "technical": ["TMP_%"],
+      "pretick_rest": true,
+      "exclude": [{"pattern": "USR%", "reason": "user accounts and passwords"}],
       "objects": [
         {"name": "WorkOrders", "module": "maintenance", "purpose": "Maintenance work orders", "pretick": true},
         {"name": "CrewMembers", "module": "crew", "pretick": true,
@@ -72,7 +74,9 @@ The signing key never leaves Ask Chief.
 | `type` | The bridge type (`mssql`). |
 | `technical` | SQL `LIKE` patterns of tables hidden behind "Show technical tables" (catalog-wide, and per product). |
 | `products[].fingerprint`, `min_match` | The product is detected when at least `min_match` of these tables exist (any schema, case-insensitive). The best ratio wins. |
-| `modules` | Groups on the screen, in order. Objects without a known module go under "Other (not used by Ask Chief)". A module's `description` is shown beside it, as plain text. |
+| `modules` | Groups on the screen, in order. Objects without a known module go under "Other (not used by Ask Chief)" ("Other tables" with `pretick_rest`). A module's `description` is shown beside it, as plain text. |
+| `products[].pretick_rest` | The first time, every other table (one the catalog doesn't name) that holds rows, isn't technical and isn't excluded is pre-ticked too, whole. Empty tables, functions and tables with no known row count stay unticked. Never on later runs. |
+| `products[].exclude` | `{"pattern", "reason"}`: a table the catalog doesn't name whose name matches the SQL `LIKE` pattern (case-insensitive, as `technical`) is shown unticked with the reason, as a `sensitive` object is, and never pre-ticked. A technical table stays behind "Show technical tables". Objects the catalog names are unaffected. |
 | `objects[].database` | The object is in this other database on the same server (default: the connection's own). It is granted to the login's own user there, created when first needed, and listed in the same review with a `USE` line. |
 | `objects[].schema` | Default `dbo`. |
 | `objects[].pretick` | Ticked (Read) the first time. Never on later runs: objects the saved selection didn't know are shown as **new**, unticked. |
