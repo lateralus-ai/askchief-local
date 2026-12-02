@@ -109,19 +109,6 @@ func TestLike(t *testing.T) {
 	}
 }
 
-func TestBundled(t *testing.T) {
-	c, err := Bundled("mssql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Type != "mssql" || len(c.Products) == 0 {
-		t.Fatalf("got %+v", c)
-	}
-	if _, err := Bundled("oracle"); err == nil {
-		t.Error("no built-in catalog for oracle")
-	}
-}
-
 func TestBuiltinKeyIsWellFormed(t *testing.T) {
 	for _, k := range strings.Split(TrustedKeys, ",") {
 		_, b64, ok := strings.Cut(k, ":")

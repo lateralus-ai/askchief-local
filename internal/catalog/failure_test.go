@@ -128,7 +128,7 @@ func TestCatalogFetchFailures(t *testing.T) {
 			cat, src, err := load(ctx, client, srv.URL, "tok", "mssql", trusted)
 			if c.source == "" {
 				// Not a catalog from the relay (or no answer at all): an
-				// error, never the built-in example in its place.
+				// error.
 				if err == nil || cat != nil {
 					t.Fatalf("no error: %q %v", src, cat)
 				}
@@ -161,10 +161,12 @@ func TestATLSFailureIsUnreachable(t *testing.T) {
 	}
 }
 
-func TestNoTokenYetIsTheBuiltInExample(t *testing.T) {
+// Without a token there is no catalog: the bridge must be enrolled first,
+// and the relay isn't asked.
+func TestNoTokenYetIsNoCatalog(t *testing.T) {
 	c, src, err := Load(context.Background(), unreachable(errors.New("never dialled")), "https://relay.invalid", "", "mssql")
-	if err != nil || src != "built-in" || c.Version != "builtin-example-1" {
-		t.Errorf("%q %v", src, err)
+	if c != nil || src != "" || !errors.Is(err, ErrNotEnrolled) || !strings.Contains(err.Error(), "setup code") {
+		t.Errorf("%v %q %v", c, src, err)
 	}
 }
 

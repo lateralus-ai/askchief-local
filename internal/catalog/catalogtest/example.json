@@ -1,11 +1,11 @@
 {
-  "version": "builtin-example-1",
+  "version": "test-example-1",
   "type": "mssql",
   "technical": ["sys%", "MSpeer%", "MSpub%", "%_log", "%_audit"],
   "products": [
     {
       "id": "example-erp",
-      "name": "Example ERP (built-in sample)",
+      "name": "Example ERP",
       "fingerprint": ["Vessels", "WorkOrders", "PurchaseOrders", "Certificates"],
       "min_match": 3,
       "modules": [

@@ -62,27 +62,26 @@ func fetch(ctx context.Context, client *http.Client, relayURL, token, bridgeType
 	return c, nil
 }
 
-// Load gets the relay's catalog. Source says where it came from: "relay";
-// "built-in" (the generic example built into the binary) only before the
-// bridge has a token, when there is nothing to ask the relay with.
+// ErrNotEnrolled means the bridge has no token yet to ask the relay with: it
+// must be enrolled with its setup code first. The binary carries no catalog
+// of its own to fall back on.
+var ErrNotEnrolled = errors.New("the bridge isn't enrolled yet: enroll it with its setup code from Ask Chief's Connectors page first (askchief-bridge configure -code CODE), then Ask Chief sends its list of known systems")
+
+// Load gets the relay's catalog; source is "relay". Without a token it is
+// ErrNotEnrolled: there is nothing to ask the relay with, and no catalog
+// without it.
 //
-// An enrolled bridge never uses the built-in example: whatever goes wrong is
-// an error, said as such — the relay out of reach (ErrUnreachable: the
-// setup says so and offers to try again), a refused token (ErrRevoked: the
-// bridge was revoked), a catalog that doesn't verify or read, a relay
-// error. The example in its place would only hide why nothing is
-// recognised.
+// Whatever goes wrong is an error, said as such: the relay out of reach
+// (ErrUnreachable: the setup says so and offers to try again), a refused
+// token (ErrRevoked: the bridge was revoked), a catalog that doesn't verify
+// or read, a relay error.
 func Load(ctx context.Context, client *http.Client, relayURL, token, bridgeType string) (c *Catalog, source string, err error) {
 	return load(ctx, client, relayURL, token, bridgeType, TrustedKeys)
 }
 
 func load(ctx context.Context, client *http.Client, relayURL, token, bridgeType, trusted string) (c *Catalog, source string, err error) {
 	if token == "" {
-		c, err = Bundled(bridgeType)
-		if err != nil {
-			return nil, "", err
-		}
-		return c, "built-in", nil
+		return nil, "", ErrNotEnrolled
 	}
 	c, err = fetch(ctx, client, relayURL, token, bridgeType, trusted)
 	if err != nil {
