@@ -8,4 +8,4 @@ package update
 // It is in the source, not a build setting, so anyone can check which key a
 // release trusts. (The update tests build with a throwaway one:
 // -ldflags "-X github.com/lateralus-ai/askchief-local/internal/update.releasePublicKey=...".)
-var releasePublicKey = ""
+var releasePublicKey = "Wz/O1hicG9vbYxWz9UsJcfTGOGyU3lu8HPYMTU8oWW0="
