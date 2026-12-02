@@ -114,6 +114,8 @@ func main() {
 		err = installCmd(args)
 	case "uninstall":
 		err = uninstallCmd(args)
+	case "restart":
+		err = restartCmd()
 	case "status":
 		os.Exit(statusCmd(args))
 	case "version", "--version":
@@ -137,6 +139,7 @@ const usage = `askchief-bridge: connects this server's chosen databases to Ask C
   askchief-bridge uninstall [--keep-config] [--database]
                                   remove the service and its files (administrator); --database
                                   also drops the SQL Server login the setup created
+  askchief-bridge restart         restart the service (administrator)
   askchief-bridge run             run in this window, without installing
   askchief-bridge status          is the installed bridge connected?
   askchief-bridge version
@@ -149,13 +152,114 @@ Source and how to verify this program: https://github.com/lateralus-ai/askchief-
 // as a service. (A terminal screen replaces the console prompts here.)
 func setupCmd(log *slog.Logger) error {
 	p := install.System()
-	if p.Installed() {
-		fmt.Println("The bridge is installed as a service. To change what Ask Chief may read, run as an administrator:")
-		fmt.Println("  askchief-bridge configure -config " + p.ConfigPath())
-		fmt.Println("then restart the service; to update the program, run: askchief-bridge install")
+	home := serviceHome(p, elevation{start: install.StartElevated, wait: install.Elevate, ownWindow: install.OwnWindow()})
+	if home == nil {
+		return configureCmd([]string{"-config", install.UserConfigPath()}, log)
+	}
+	if _, err := tea.NewProgram(home).Run(); err != nil {
+		return err
+	}
+	if home.Configure {
+		// Already an administrator: the setup on the service's
+		// configuration, here.
+		return configureCmd([]string{"-config", p.ConfigPath()}, log)
+	}
+	return nil
+}
+
+// elevation is how this program runs itself as an administrator: started
+// in a window of its own, or waited for.
+type elevation struct {
+	start     func(args ...string) error
+	wait      func(args ...string) (int, error)
+	ownWindow bool
+}
+
+// installedHome is the installed bridge's Home, and whether "Change what
+// Ask Chief may read" asked for the setup to run here once it ends.
+type installedHome struct {
+	*tui.ServiceHome
+	ops       tui.ServiceOps
+	Configure bool
+}
+
+// serviceHome is the first screen when the bridge is installed as a
+// service (nil when it is not): never the setup code. Its name and link to
+// Ask Chief show when this window can read the service's files.
+func serviceHome(p install.Platform, el elevation) *installedHome {
+	if !p.Installed() {
 		return nil
 	}
-	return configureCmd([]string{"-config", install.UserConfigPath()}, log)
+	h := &installedHome{}
+	cfgPath := p.ConfigPath()
+	ops := tui.ServiceOps{
+		State: func() (string, error) {
+			if !p.Installed() {
+				return "", nil
+			}
+			if p.Running() {
+				return "running", nil
+			}
+			return "stopped", nil
+		},
+		Status: func() (tui.Status, bool) { return tui.StatusAt(cfgPath) },
+	}
+	if cfg, err := config.Load(cfgPath); err == nil {
+		ops.Name = cfg.BridgeName
+	}
+	waited := func(args ...string) error {
+		code, err := el.wait(args...)
+		if errors.Is(err, install.ErrDeclined) {
+			return tui.ErrDeclined
+		}
+		if err == nil && code != 0 {
+			err = fmt.Errorf("it ended with exit code %d", code)
+		}
+		return err
+	}
+	ops.Change = func() (bool, error) {
+		args := []string{"configure", "-config", cfgPath}
+		switch {
+		case p.Elevated():
+			h.Configure = true
+			return true, nil
+		case el.ownWindow:
+			// Windows: the setup opens as administrator in its own window,
+			// and this one ends.
+			err := el.start(args...)
+			if errors.Is(err, install.ErrDeclined) {
+				return false, tui.ErrDeclined
+			}
+			return err == nil, err
+		}
+		return false, waited(args...)
+	}
+	ops.Restart = func() error { return waited("restart") }
+	ops.Uninstall = func() error { return waited("uninstall") }
+	h.ops = ops
+	h.ServiceHome = tui.NewServiceHome(ops)
+	return h
+}
+
+// restartCmd restarts the installed service (administrator).
+func restartCmd() error {
+	p := install.System()
+	if !p.Elevated() {
+		return errors.New("restarting the service needs an administrator")
+	}
+	if !p.Installed() {
+		return errors.New("the bridge isn't installed as a service")
+	}
+	if p.Running() {
+		if err := p.Stop(); err != nil {
+			return fmt.Errorf("stopping the service: %w", err)
+		}
+	}
+	if err := p.Start(); err != nil {
+		return fmt.Errorf("starting the service: %w", err)
+	}
+	fmt.Println("The service was restarted.")
+	return nil
 }
 
 // runCmd runs the bridge in the foreground (no service, no administrator).

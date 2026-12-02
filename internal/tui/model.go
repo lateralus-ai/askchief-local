@@ -187,15 +187,16 @@ type Model struct {
 	showSQL              bool
 	sqlScroll            int
 	savedPath            string
-	yes                  textinput.Model
-	scriptPath           string
-	dbaLogin, dbaPass    textinput.Model
-	dbaFocus             int
-	result               *configure.Result
-	verifyOnly           bool
-	finish               string
-	service, elevation   string
-	runOpt               int
+	// confirming: the review's "Apply these changes?" box is open.
+	confirming         bool
+	scriptPath         string
+	dbaLogin, dbaPass  textinput.Model
+	dbaFocus           int
+	result             *configure.Result
+	verifyOnly         bool
+	finish             string
+	service, elevation string
+	runOpt             int
 	// installed / runHere: what the "Run the bridge" screen did.
 	installed, runHere bool
 	serviceInstalled   bool
@@ -224,7 +225,6 @@ func New(ctx context.Context, o Options) *Model {
 	m.database = input("database name", false)
 	m.adminUser = input("sa", false)
 	m.adminPass = input("", true)
-	m.yes = input("", false)
 	m.dbaLogin = input("askchief", false)
 	m.dbaPass = input("", true)
 	m.rmName = input("", false)
@@ -341,8 +341,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	before, btns := m.scr, buttonLabels(m.buttons())
 	next, cmd := m.update(msg)
 	if m.scr != before || buttonLabels(m.buttons()) != btns {
-		// Other buttons: the cursor goes back to the screen.
-		m.onBtn = 0
+		// Other buttons: the cursor goes to the screen, or to the first
+		// button when there is nothing else to choose or fill in.
+		m.onBtn = m.primary()
+		if m.onBtn > 0 {
+			m.blurAll()
+		}
 	}
 	if m.scr != before {
 		return next, tea.Batch(tea.ClearScreen, cmd)
@@ -353,7 +357,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // inputs are every typing field of the app.
 func (m *Model) inputs() []*textinput.Model {
 	return []*textinput.Model{&m.code, &m.server, &m.database, &m.adminUser, &m.adminPass,
-		&m.yes, &m.dbaLogin, &m.dbaPass, &m.rmName, &m.rmAdminUser, &m.rmAdminPass}
+		&m.dbaLogin, &m.dbaPass, &m.rmName, &m.rmAdminUser, &m.rmAdminPass}
 }
 
 func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -509,6 +513,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.result = msg.res
+		if m.deferLogin() && !m.verifyOnly {
+			// Nothing was changed on the SQL Server yet (the login is made
+			// after the install): no "applied" screen, on to the install.
+			m.afterApplied()
+			return m, nil
+		}
 		m.scr = scrApplied
 		return m, nil
 	case tea.KeyMsg:
@@ -594,11 +604,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.dbaKey(k)
 	case scrApplied:
 		if s == "enter" {
-			if m.service != "" && (!m.laterRun || m.anyDefer()) {
-				m.scr, m.runOpt, m.err = scrRun, runInstall, ""
-			} else {
-				m.scr = scrDone
-			}
+			m.afterApplied()
 		}
 		return m, nil
 	case scrRun:
@@ -631,6 +637,16 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.removeKey(k)
 	}
 	return m, nil
+}
+
+// afterApplied goes on from the changes applied: to installing the
+// bridge, or straight to the end.
+func (m *Model) afterApplied() {
+	if m.service != "" && (!m.laterRun || m.anyDefer()) {
+		m.scr, m.runOpt, m.err = scrRun, runInstall, ""
+	} else {
+		m.scr = scrDone
+	}
 }
 
 // createdLogins are the databases whose SQL login the setup created (the
@@ -1530,39 +1546,44 @@ func (m *Model) review() tea.Cmd {
 		return nil
 	}
 	m.changes, m.showSQL, m.sqlScroll, m.savedPath, m.err = ch, false, 0, "", ""
-	m.yes.SetValue("")
-	m.yes.Focus()
+	m.confirming = false
 	m.scr = scrReview
 	return textinput.Blink
 }
 
 func (m *Model) reviewKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s := k.String()
+	if m.confirming {
+		// "Apply these changes to the SQL Server?": Enter applies, Esc
+		// cancels.
+		switch s {
+		case "enter":
+			m.confirming = false
+			if len(m.batch) > 0 {
+				return m, m.batchApply()
+			}
+			m.verifyOnly = false
+			return m, m.apply(m.draft)
+		case "esc":
+			m.confirming = false
+		}
+		return m, nil
+	}
 	if len(m.batch) > 0 {
 		return m.batchReviewKey(k)
 	}
-	s := k.String()
 	dba := m.draft.Mode == "dba"
 	switch s {
 	case "esc":
 		m.scr = scrModules
-		return m, nil
-	case "v", "s":
-		// The SQL keys, while nothing is typed in the confirmation (so
-		// typing "yes" still works).
-		if dba || m.yes.Value() == "" {
-			if s == "v" {
-				m.showSQL = !m.showSQL
-			} else {
-				m.saveSQL()
-			}
-			return m, nil
-		}
+	case "v":
+		m.showSQL = !m.showSQL
+	case "s":
+		m.saveSQL()
 	case "pgdown":
 		m.sqlScroll += 10
-		return m, nil
 	case "pgup":
 		m.sqlScroll = max(0, m.sqlScroll-10)
-		return m, nil
 	case "enter":
 		if dba {
 			sql, err := m.be.DBAScript(m.draft, m.choices())
@@ -1588,20 +1609,9 @@ func (m *Model) reviewKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.err = "Nothing to change."
 			return m, nil
 		}
-		if strings.ToLower(strings.TrimSpace(m.yes.Value())) != "yes" {
-			m.err = "Type yes to apply these changes, or press Esc to go back."
-			return m, nil
-		}
-		m.verifyOnly = false
-		return m, m.apply(m.draft)
+		m.confirming, m.err = true, ""
 	}
-	if dba {
-		return m, nil
-	}
-	var cmd tea.Cmd
-	m.yes, cmd = m.yes.Update(k)
-	m.err = ""
-	return m, cmd
+	return m, nil
 }
 
 func (m *Model) saveSQL() {

@@ -336,20 +336,26 @@ func TestTheFirstRun(t *testing.T) {
 	press(t, m, "c")
 	see(t, m, "Step 6 of 6 · Review", "These changes will be made to SQL Server", "create login \"askchief\"",
 		"create user \"askchief\" in database BDELIA", "grant it SELECT on 3 tables (1 of them limited to some columns)",
-		"EXECUTE on 1 function", "Nothing else is changed", "type  yes")
-	// Enter without "yes" changes nothing.
+		"EXECUTE on 1 function", "Nothing else is changed", "[ Apply ]", "[ Back ]")
+	notOn(t, m, "type", "yes")
+	// Apply asks first, in a plain box; Esc cancels.
 	press(t, m, "enter")
 	if len(f.applied) != 0 {
-		t.Fatal("applied without yes")
+		t.Fatal("applied without asking")
 	}
-	see(t, m, "Type yes to apply")
+	see(t, m, "Apply these changes to DELIA-01?", "[ Cancel ]")
+	notOn(t, m, "⚠")
+	press(t, m, "esc")
+	if m.confirming || m.scr != scrReview {
+		t.Fatalf("Esc didn't cancel: %v", m.scr)
+	}
 	press(t, m, "v")
 	see(t, m, "GRANT SELECT ON OBJECT::[dbo].[PLWO]")
 	press(t, m, "s")
 	if _, ok := f.saved["askchief-changes-BDELIA.sql"]; !ok {
 		t.Fatalf("not saved: %v", f.saved)
 	}
-	press(t, m, "y", "e", "s", "enter")
+	press(t, m, "enter", "enter")
 	if len(f.applied) != 1 {
 		t.Fatal("not applied")
 	}
@@ -546,8 +552,9 @@ func TestWindowsSignInIsSetUpRightAfterInstalling(t *testing.T) {
 	if len(f.applied) != 1 || f.applied[0].Stage != "config" {
 		t.Fatalf("applied %+v", f.applied)
 	}
-	see(t, m, "Saved")
-	press(t, m, "enter")
+	// Nothing changed on the SQL Server yet: no "Saved" screen, straight on
+	// to installing.
+	on(t, m, scrRun)
 	see(t, m, "Run the bridge", "installing also sets up its login")
 	// Running it in this window can't use the service's account.
 	press(t, m, "down", "enter")
@@ -560,7 +567,11 @@ func TestWindowsSignInIsSetUpRightAfterInstalling(t *testing.T) {
 	if len(f.applied) != 2 || f.applied[1].Stage != "database" {
 		t.Fatalf("applied %+v", f.applied)
 	}
-	see(t, m, "All set", "installed as a Windows service", "Windows sign-in set up")
+	see(t, m, "All set", "installed as a Windows service", `Windows sign-in set up for NT SERVICE\askchief-bridge: 1 permission`)
+	notOn(t, m, "login ,")
+	if m.onBtn != 1 {
+		t.Fatal("Done isn't chosen on All set")
+	}
 }
 
 func TestWindowsSignInDeclinedInstallChangesNothing(t *testing.T) {
@@ -568,7 +579,8 @@ func TestWindowsSignInDeclinedInstallChangesNothing(t *testing.T) {
 	m := appliedApp(f, Options{Service: "Windows service", Windows: true})
 	m.draft.Auth, m.draft.Mode = "windows", "create"
 	drain(m, m.apply(m.draft))
-	press(t, m, "enter", "enter")
+	on(t, m, scrRun)
+	press(t, m, "enter")
 	run(m, installMsg{f.Install()})
 	see(t, m, "Not installed", "Nothing was changed on the SQL Server")
 	if len(f.applied) != 1 {

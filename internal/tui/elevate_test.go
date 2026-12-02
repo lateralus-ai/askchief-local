@@ -75,7 +75,7 @@ func TestTheAdministratorWindowResumesWhereItLeftOff(t *testing.T) {
 		t.Fatalf("inspected %+v", f.inspected)
 	}
 	see(t, m, "Step 2 of 3 · What Ask Chief may read")
-	press(t, m, "c", "yes", "enter")
+	press(t, m, "c", "enter", "enter") // Apply, then Apply in the box
 	if len(f.applied) != 1 || f.applied[0].Stage != "config" {
 		t.Fatalf("applied %+v", f.applied)
 	}

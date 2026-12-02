@@ -256,17 +256,27 @@ func (t *tee) Write(p []byte) (int, error) {
 }
 
 // State is the service's state: "" when it is not installed, else
-// "running", "stopped" or "pending".
+// "running", "stopped" or "pending". It asks only for the rights to connect
+// to the service manager and to query the service's status, which every
+// user has: an ordinary (not elevated) window sees an installed service.
 func State() (string, error) {
-	m, err := mgr.Connect()
+	h, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return "", fmt.Errorf("connecting to the service manager: %w", err)
+	}
+	defer windows.CloseServiceHandle(h)
+	name, err := windows.UTF16PtrFromString(Name)
 	if err != nil {
 		return "", err
 	}
-	defer m.Disconnect()
-	s, err := m.OpenService(Name)
-	if err != nil {
+	sh, err := windows.OpenService(h, name, windows.SERVICE_QUERY_STATUS)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 		return "", nil
 	}
+	if err != nil {
+		return "", fmt.Errorf("looking at the service: %w", err)
+	}
+	s := &mgr.Service{Name: Name, Handle: sh}
 	defer s.Close()
 	st, err := s.Query()
 	if err != nil {

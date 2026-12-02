@@ -35,9 +35,19 @@ func useButton(t *testing.T, m *Model, label string) bool {
 			t.Fatalf("choosing a button moved the screen:\n%s\n---\n%s", before, layout(m))
 		}
 	}
-	for m.buttons()[m.onBtn-1].label != label {
+	want := 0
+	for i, b := range m.buttons() {
+		if b.label == label {
+			want = i + 1
+		}
+	}
+	for m.onBtn != want {
 		before, at := layout(m), m.onBtn
-		press(t, m, "right")
+		if want < m.onBtn {
+			press(t, m, "left")
+		} else {
+			press(t, m, "right")
+		}
 		if m.onBtn == at {
 			t.Fatalf("→ never reaches [ %s ]:\n%s", label, m.View())
 		}
@@ -114,13 +124,16 @@ func TestTheFirstRunByButtonsAlone(t *testing.T) {
 	if _, ok := f.saved["askchief-changes-BDELIA.sql"]; !ok {
 		t.Fatalf("not saved: %v", f.saved)
 	}
-	useButton(t, m, "Apply") // without "yes": nothing
+	useButton(t, m, "Apply") // asks first
 	if len(f.applied) != 0 {
-		t.Fatal("applied without yes")
+		t.Fatal("applied without asking")
 	}
-	m.onBtn = 0
-	m.refocus()
-	press(t, m, "y", "e", "s")
+	see(t, m, "Apply these changes to DELIA-01?", "[ Cancel ]")
+	useButton(t, m, "Cancel")
+	if m.confirming || len(f.applied) != 0 {
+		t.Fatal("Cancel didn't cancel")
+	}
+	useButton(t, m, "Apply")
 	useButton(t, m, "Apply")
 	if len(f.applied) != 1 {
 		t.Fatalf("not applied:\n%s", m.View())
@@ -267,8 +280,9 @@ func TestShortcutsStillWorkOnAButton(t *testing.T) {
 	}
 	press(t, m, "c")
 	on(t, m, scrReview)
-	if m.onBtn != 0 {
-		t.Fatal("still on a button")
+	// Nothing to fill in on the review: Apply is chosen at once.
+	if m.onBtn != 1 || m.buttons()[0].label != "Apply" {
+		t.Fatalf("Apply isn't chosen: %d\n%s", m.onBtn, m.View())
 	}
 	m = onModules(t, benefit())
 	for m.onBtn == 0 {

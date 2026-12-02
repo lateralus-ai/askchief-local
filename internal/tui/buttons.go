@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/charmbracelet/lipgloss"
+
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -63,6 +65,9 @@ func (m *Model) buttons() []button {
 	case scrTables, scrColumns:
 		return []button{{label: "Done", key: "esc"}}
 	case scrReview:
+		if m.confirming {
+			return []button{{label: "Apply", key: "enter"}, {label: "Cancel", key: "esc"}}
+		}
 		if m.draft.Mode == "dba" && len(m.batch) == 0 {
 			return []button{{label: "Save the script", key: "enter"}, {label: "View the SQL", key: "v"}, back}
 		}
@@ -117,6 +122,10 @@ func (m *Model) buttonKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.onBtn > 0 && m.onBtn <= len(bs) {
 		switch s {
 		case "up", "left", "shift+tab":
+			if m.onBtn == 1 && m.primary() == 1 {
+				// Nothing above the buttons to go back to.
+				return m, nil
+			}
 			m.onBtn--
 			m.refocus()
 			return m, nil
@@ -124,16 +133,26 @@ func (m *Model) buttonKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.onBtn = min(len(bs), m.onBtn+1)
 			return m, nil
 		case "enter", " ":
-			b := bs[m.onBtn-1]
+			at, scr, labels := m.onBtn, m.scr, buttonLabels(bs)
+			b := bs[at-1]
 			m.onBtn = 0
 			if b.ready != nil {
 				b.ready(m)
 			}
-			return m.key(keyOf(b.key))
+			next, cmd := m.key(keyOf(b.key))
+			if m.onBtn == 0 && m.scr == scr && buttonLabels(m.buttons()) == labels && !m.typing() {
+				// Still here (View the SQL, a refusal): the button stays chosen.
+				m.onBtn = at
+			}
+			return next, cmd
 		}
 		m.onBtn = 0
 		m.refocus()
-		return m.key(k)
+		next, cmd := m.key(k)
+		if m.onBtn == 0 {
+			m.onBtn = m.primary()
+		}
+		return next, cmd
 	}
 	m.onBtn = 0
 	if len(bs) == 0 || (s != "down" && s != "tab") {
@@ -175,7 +194,7 @@ func (m *Model) typing() bool {
 	switch m.scr {
 	case scrCode:
 		return !m.enrolled
-	case scrFindLogin, scrRemove, scrServer, scrDBA, scrReview:
+	case scrFindLogin, scrRemove, scrServer, scrDBA:
 		return true
 	case scrSignin:
 		return m.signinOpen && m.signinOpts[m.signinOpt] != optWindows
@@ -219,8 +238,6 @@ func (m *Model) refocus() {
 		} else if m.dbaFocus == 2 {
 			m.dbaPass.Focus()
 		}
-	case scrReview:
-		m.yes.Focus()
 	}
 }
 
@@ -235,9 +252,54 @@ func keyOf(s string) tea.KeyMsg {
 	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 }
 
-// viewButtons draws the buttons on one line. The chosen one is only
+// primary is where the cursor starts on a screen: its first button when
+// there is nothing else on it to choose or fill in (Enter then goes on at
+// once), else the screen itself.
+func (m *Model) primary() int {
+	switch m.scr {
+	case scrApplied, scrDone, scrRemoved, scrDetected, scrReview:
+	case scrCode:
+		if !m.enrolled {
+			return 0
+		}
+	default:
+		return 0
+	}
+	if len(m.buttons()) == 0 {
+		return 0
+	}
+	return 1
+}
+
+// confirmBox is the review's "Apply these changes?" box, with its own
+// buttons, once Apply was pressed: a plain box, nothing alarming.
+func (m *Model) confirmBox(server string) string {
+	if !m.confirming {
+		return ""
+	}
+	q := "Apply these changes to the SQL Server?"
+	if server != "" {
+		q = "Apply these changes to " + server + "?"
+	}
+	box := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Padding(0, 2).
+		Render(q + "\n\n" + strings.TrimPrefix(m.buttonRow(), "  "))
+	return "\n\n" + markPinned + indent(box, 2)
+}
+
+// viewButtons draws the buttons on one line, below the screen (the
+// review's confirmation draws its own in its box). The chosen one is only
 // coloured: choosing never moves anything.
 func (m *Model) viewButtons() string {
+	if m.confirming && m.scr == scrReview {
+		return ""
+	}
+	if row := m.buttonRow(); row != "" {
+		return markPinned + row
+	}
+	return ""
+}
+
+func (m *Model) buttonRow() string {
 	bs := m.buttons()
 	if len(bs) == 0 {
 		return ""

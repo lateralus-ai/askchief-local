@@ -44,7 +44,7 @@ func TestOneSystemFoundIsSetUpStraightAway(t *testing.T) {
 	// No "What's in it": straight to the choices, then the review.
 	see(t, m, "Step 2 of 3 · What Ask Chief may read")
 	press(t, m, "c")
-	see(t, m, "Step 3 of 3 · Review", "type  yes")
+	see(t, m, "Step 3 of 3 · Review", "[ Apply ]")
 }
 
 // The Windows account can't list them: the administrator login is asked
@@ -126,12 +126,13 @@ func TestSeveralSystemsAreSetUpTogether(t *testing.T) {
 	press(t, m, "esc") // back to the first database's choices
 	see(t, m, "Benefit ERP · BDEMO (1 of 2)")
 	press(t, m, "c", "c")
-	see(t, m, "Step 3 of 3 · Review", "Benefit ERP · BDEMO on", "DANAOS · DANAOS_PROD on", "Each database gets only its own grants", "type  yes")
+	see(t, m, "Step 3 of 3 · Review", "Benefit ERP · BDEMO on", "DANAOS · DANAOS_PROD on", "Each database gets only its own grants", "[ Apply ]")
 	press(t, m, "enter")
 	if len(f.applied) != 0 {
-		t.Fatal("applied without yes")
+		t.Fatal("applied without asking")
 	}
-	press(t, m, "yes", "enter")
+	see(t, m, "Apply these changes to the SQL Server?")
+	press(t, m, "enter")
 	if len(f.applied) != 2 || f.applied[0].Database != "BDEMO" || f.applied[1].Database != "DANAOS_PROD" {
 		t.Fatalf("applied %+v", f.applied)
 	}

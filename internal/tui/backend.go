@@ -172,10 +172,25 @@ func (l *Live) Status() Status {
 }
 
 func (l *Live) linkStatus() Status {
-	st, err := status.Read(status.PathFor(l.Path))
-	if err != nil {
+	out, ok := StatusAt(l.Path)
+	if !ok {
 		return Status{Reason: "not running yet"}
 	}
+	return out
+}
+
+// StatusAt is the link to Ask Chief of the bridge whose configuration is at
+// cfgPath, from its status file; false when that can't be read (none yet,
+// or not from this window).
+func StatusAt(cfgPath string) (Status, bool) {
+	st, err := status.Read(status.PathFor(cfgPath))
+	if err != nil {
+		return Status{}, false
+	}
+	return linkOf(st), true
+}
+
+func linkOf(st status.State) Status {
 	ok, why := status.Healthy(st, time.Now())
 	switch {
 	case !st.Connected && strings.Contains(st.Error, relay.ErrRejected.Error()):
