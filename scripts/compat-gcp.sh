@@ -33,6 +33,7 @@ log() { echo "[$(date +%H:%M:%S)] $*" >&2; }
 cleanup() {
   set +e
   jobs -p | xargs kill 2>/dev/null
+  pkill -f "start-iap-tunnel $run-" 2>/dev/null
   log "deleting everything created"
   for n in "${names[@]}"; do gc compute instances delete "$run-$n" --zone="$ZONE" >/dev/null 2>&1 & done; wait
   gc compute routers delete "$nat" --region="$region" >/dev/null 2>&1
@@ -82,7 +83,8 @@ check() {
   local n=$1 port=$2 tls=$3
   gc compute start-iap-tunnel "$run-$n" 1433 --local-host-port="localhost:$port" --zone="$ZONE" >/dev/null 2>&1 &
   local tunnel=$!
-  sleep 8
+  for _ in $(seq 1 30); do nc -z localhost "$port" 2>/dev/null && break; sleep 1; done
+  sleep 2
   for mode in "true 1" "false 1" "disable 0"; do
     set -- $mode
     out=$(docker run --rm -v "$(pwd -P)":/src -v gomod:/go/pkg/mod -v gocache:/root/.cache/go-build -w /src \
@@ -93,6 +95,9 @@ check() {
     echo "RESULT $n tls=$tls encrypt=$1: $r | $(grep -aoE 'compat_test.go:[0-9]+: .*' <<<"$out" | tail -1 | cut -c1-260)"
   done
   kill $tunnel 2>/dev/null || true
+  # gcloud leaves the tunnel's Python process listening after the wrapper
+  # dies: a later run's tunnel on the same port would then fail to bind.
+  pkill -f "start-iap-tunnel $run-$n " 2>/dev/null || true
 }
 
 for tls in modern old; do
