@@ -93,8 +93,8 @@ func (m *Model) viewBatchReview() string {
 	if m.savedPath != "" {
 		b.WriteString("  " + sOK.Render("Saved: "+m.savedPath) + "\n")
 	}
-	b.WriteString("\n  To apply these changes, type  " + sTitle.Render("yes") + "  and press Enter:  " + m.yes.View())
-	return b.String()
+	b.WriteString(m.confirmBox(""))
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func (m *Model) viewBatchApplied() string {

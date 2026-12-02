@@ -144,12 +144,19 @@ by hand:
    sensitive parts unticked with the reason; open a module for its tables
    (Read, and an optional Write) and a table for its columns.
 5. **Review:** every change to the SQL Server is listed (the login, its user,
-   the grants), with the exact SQL one key away; you type `yes` to apply.
+   the grants), with the exact SQL one key away; Apply, then Apply again in
+   the confirmation, makes them.
    The login then gets exactly what you ticked and nothing else: `SELECT` per
    table or column, `INSERT` and `UPDATE` only where you tick Write (never
    `DELETE`), `EXECUTE` only on ticked functions, no roles, no views, no
    database-wide permissions. The setup signs in as the login and checks it
    can read exactly that.
+
+Once the bridge is installed as a service, running the program again (an
+ordinary window is fine) opens on the installed bridge: its service and its
+link to Ask Chief, with **Change what Ask Chief may read**, **Restart the
+service** and **Uninstall**, each asking for an administrator then. It never
+asks for a setup code again.
 
 Run it again any time: it opens on **Home**: the bridge, its organization,
 whether it is registered with Ask Chief, whether it is running (online as a

@@ -163,7 +163,7 @@ func TestTheSQLViewKeepsTheButtons(t *testing.T) {
 			if n := len(strings.Split(v, "\n")); n > h-1 {
 				t.Fatalf("%d lines at height %d:\n%s", n, h, v)
 			}
-			for _, p := range []string{"[ Apply ]", "[ Back ]", "type yes", "GRANT SELECT"} {
+			for _, p := range []string{"[ Apply ]", "[ Back ]", "v view the SQL", "GRANT SELECT"} {
 				if !strings.Contains(ansi.Strip(v), p) {
 					t.Fatalf("height %d: %q is gone:\n%s", h, p, v)
 				}

@@ -413,7 +413,10 @@ func (m *Model) help() string {
 		if m.draft.Mode == "dba" {
 			return "v view the SQL · Enter save the script · Esc back"
 		}
-		return "v view the SQL · s save it to a file · type yes + Enter to apply · Esc back"
+		if m.confirming {
+			return "Enter apply · Esc cancel"
+		}
+		return "Tab/←→ choose · Enter press · v view the SQL · s save it to a file · Esc back"
 	case scrDBA:
 		return "Tab next field · Enter check · Esc back"
 	case scrApplied:
@@ -993,8 +996,8 @@ func (m *Model) viewReview() string {
 	if m.savedPath != "" {
 		b.WriteString("  " + sOK.Render("Saved: "+m.savedPath) + "\n")
 	}
-	b.WriteString("\n  To apply these changes, type  " + sTitle.Render("yes") + "  and press Enter:  " + m.yes.View())
-	return b.String()
+	b.WriteString(m.confirmBox(c.Server))
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func (m *Model) sqlView(statements []string) string {
@@ -1156,7 +1159,11 @@ func (m *Model) viewDone() string {
 	case m.loginErr != "":
 		lines = append(lines, sErr.Render(wrap("✗ The Windows sign-in's login wasn't set up on "+m.draft.Server+": "+m.loginErr+". Run askchief-bridge configure again to set it up.", 70)))
 	case m.loginRes != nil:
-		lines = append(lines, sOK.Render(wrap(fmt.Sprintf("✓ Windows sign-in set up: login %s, %d permission change%s applied", m.draft.Login, len(m.loginRes.Statements), plural(len(m.loginRes.Statements))), 70)))
+		login := m.draft.Login
+		if login == "" {
+			login = configure.WindowsServiceAccount
+		}
+		lines = append(lines, sOK.Render(wrap(fmt.Sprintf("✓ Windows sign-in set up for %s: %s applied", login, countOf(len(m.loginRes.Statements), "permission change")), 70)))
 	}
 	if !m.laterRun {
 		lines = append(lines, "")

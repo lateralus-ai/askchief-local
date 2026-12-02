@@ -507,8 +507,7 @@ func (m *Model) batchModulesNext() tea.Cmd {
 		j.changes = ch
 	}
 	m.showSQL, m.sqlScroll, m.savedPath, m.err = false, 0, "", ""
-	m.yes.SetValue("")
-	m.yes.Focus()
+	m.confirming = false
 	m.scr = scrReview
 	return nil
 }
@@ -542,35 +541,26 @@ func (m *Model) anyDefer() bool {
 }
 
 func (m *Model) batchReviewKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	s := k.String()
-	switch s {
+	switch k.String() {
 	case "esc":
 		m.loadJob(len(m.batch) - 1)
-		return m, nil
-	case "v", "s":
-		if m.yes.Value() == "" {
-			if s == "v" {
-				m.showSQL = !m.showSQL
-			} else {
-				var b strings.Builder
-				for _, j := range m.batch {
-					b.WriteString("-- " + j.draft.Database + "\n" + strings.Join(j.changes.Statements, "\n") + "\n\n")
-				}
-				p, err := m.be.SaveScript("askchief-changes.sql", b.String())
-				if err != nil {
-					m.err = err.Error()
-				} else {
-					m.savedPath = p
-				}
-			}
-			return m, nil
+	case "v":
+		m.showSQL = !m.showSQL
+	case "s":
+		var b strings.Builder
+		for _, j := range m.batch {
+			b.WriteString("-- " + j.draft.Database + "\n" + strings.Join(j.changes.Statements, "\n") + "\n\n")
+		}
+		p, err := m.be.SaveScript("askchief-changes.sql", b.String())
+		if err != nil {
+			m.err = err.Error()
+		} else {
+			m.savedPath = p
 		}
 	case "pgdown":
 		m.sqlScroll += 10
-		return m, nil
 	case "pgup":
 		m.sqlScroll = max(0, m.sqlScroll-10)
-		return m, nil
 	case "enter":
 		none := true
 		for _, j := range m.batch {
@@ -582,16 +572,9 @@ func (m *Model) batchReviewKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.err = "Nothing to change."
 			return m, nil
 		}
-		if strings.ToLower(strings.TrimSpace(m.yes.Value())) != "yes" {
-			m.err = "Type yes to apply these changes, or press Esc to go back."
-			return m, nil
-		}
-		return m, m.batchApply()
+		m.confirming, m.err = true, ""
 	}
-	var cmd tea.Cmd
-	m.yes, cmd = m.yes.Update(k)
-	m.err = ""
-	return m, cmd
+	return m, nil
 }
 
 // batchApply applies each database's changes in turn (in order, so a second
@@ -629,6 +612,16 @@ func (m *Model) batchApplied(msg batchAppliedMsg) {
 	m.busy = ""
 	for i, j := range m.batch {
 		j.result, j.err = msg.res[i], msg.errs[i]
+	}
+	// Every one's login is made after the install, and none failed:
+	// nothing was changed yet, so no "applied" screen.
+	saved := true
+	for _, j := range m.batch {
+		saved = saved && j.err == "" && m.jobDefers(j)
+	}
+	if saved {
+		m.afterApplied()
+		return
 	}
 	m.scr = scrApplied
 }
