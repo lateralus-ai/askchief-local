@@ -421,7 +421,7 @@ func (m *Model) help() string {
 	case scrModules:
 		return "↑↓ move · Space tick · Enter see tables · c continue · Esc back"
 	case scrDB:
-		return "Enter change what Ask Chief may read · x remove this database · Esc back"
+		return "↑↓ choose · Enter open · x remove this database · Esc back"
 	case scrRemoveDB:
 		return "Tab next field · Enter remove · g give me the SQL instead · Esc cancel"
 	case scrTables:

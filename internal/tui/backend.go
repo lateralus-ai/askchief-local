@@ -82,6 +82,9 @@ type Backend interface {
 	Removal(name string) (*configure.Removal, error)
 	RemoveDatabase(ctx context.Context, name, adminUser, adminPass string) error
 	ForgetDatabase(name string) error
+	// RotateSoon makes a database's login password due for rotation (the
+	// running bridge rotates it when it starts again).
+	RotateSoon(name string) error
 }
 
 // Status is the bridge's link to Ask Chief as Home shows it.
@@ -175,6 +178,8 @@ func (l *Live) RemoveDatabase(ctx context.Context, name, adminUser, adminPass st
 }
 
 func (l *Live) ForgetDatabase(name string) error { return l.Session.Forget(name) }
+
+func (l *Live) RotateSoon(name string) error { return l.Session.RotateSoon(name) }
 
 func (l *Live) SelfRevoke(ctx context.Context) error {
 	if l.Cfg.BridgeToken == "" {

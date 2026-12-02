@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -13,13 +14,67 @@ import (
 // toDBScreen opens a database's own screen: what it is, changing what Ask
 // Chief may read there, and removing it.
 func (m *Model) toDBScreen(c configure.Summary) {
-	m.scr, m.dbConn, m.err, m.notice = scrDB, c, "", ""
+	m.scr, m.dbConn, m.err, m.notice, m.dbItem, m.editName = scrDB, c, "", "", 0, ""
+}
+
+// startEditServer is "Edit the server" on a database: its server (and port,
+// or instance) changed under the same name, so what Ask Chief has assigned
+// to it stays; the sign-in is tried again there and its tables are kept.
+func (m *Model) startEditServer(c configure.Summary) {
+	m.startChange(c)
+	m.editName = c.Name
+	m.scr, m.err = scrServer, ""
+	at := c.Server
+	if c.Port != 0 {
+		at += "," + strconv.Itoa(c.Port)
+	}
+	m.server.SetValue(at)
+	m.server.CursorEnd()
+	m.serverFocus = 0
+	m.focusServer()
+}
+
+// serverAndPort reads "host", "host\instance" or "host,port".
+func serverAndPort(s string) (string, int) {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndex(s, ","); i > 0 {
+		if p, err := strconv.Atoi(strings.TrimSpace(s[i+1:])); err == nil && p > 0 && p < 65536 {
+			return strings.TrimSpace(s[:i]), p
+		}
+	}
+	return s, 0
+}
+
+// rotateNow makes the login's password due, then restarts the service,
+// which rotates it at once (the same rotation as every 30 days).
+func (m *Model) rotateNow() tea.Cmd {
+	if m.needsAdmin() {
+		return m.asAdmin(Resume{Step: "rotate", Conn: m.dbConn.Name})
+	}
+	if err := m.be.RotateSoon(m.dbConn.Name); err != nil {
+		m.err = err.Error()
+		return nil
+	}
+	m.err = ""
+	if m.restartService == nil {
+		m.notice = "The password of " + m.dbConn.Login + " is rotated the next time the bridge starts."
+		return nil
+	}
+	m.busy = "Restarting the service…"
+	restart := m.restartService
+	notice := "The service was restarted and rotates the password of " + m.dbConn.Login + " now."
+	return func() tea.Msg {
+		if err := restart(); err != nil {
+			return homeRestartedMsg{err: err}
+		}
+		return serviceDoneMsg{done: notice}
+	}
 }
 
 // startChange is "Change what Ask Chief may read" on a database: its
 // sign-in again, then its tables.
 func (m *Model) startChange(c configure.Summary) {
-	m.fast, m.batch, m.keepAdmin = false, nil, false
+	m.fast, m.batch, m.keepAdmin, m.editName = false, nil, false, ""
 	m.changing = true
 	m.server.SetValue(c.Server)
 	m.database.SetValue(c.Database)
@@ -49,7 +104,22 @@ func (m *Model) dbKey(s string) (tea.Model, tea.Cmd) {
 	switch s {
 	case "esc":
 		m.scr, m.err = scrHome, ""
+	case "up", "k":
+		m.dbItem = 0
+	case "down", "j":
+		m.dbItem = 1
+	case "p":
+		if m.dbConn.CreatedLogin && m.dbConn.Auth == "sql" {
+			return m, m.rotateNow()
+		}
 	case "enter":
+		if m.dbItem == 1 {
+			if m.needsAdmin() {
+				return m, m.asAdmin(Resume{Step: "edit-server", Conn: m.dbConn.Name})
+			}
+			m.startEditServer(m.dbConn)
+			return m, nil
+		}
 		if m.needsAdmin() {
 			return m, m.asAdmin(Resume{Step: "db", Conn: m.dbConn.Name})
 		}
@@ -146,12 +216,17 @@ func (m *Model) viewDB() string {
 	c := m.dbConn
 	var b strings.Builder
 	b.WriteString(" " + sTitle.Render(c.Database) + "\n\n")
-	b.WriteString(field("Server", c.Server, false) + "\n")
+	server := c.Server
+	if c.Port != 0 {
+		server += "," + strconv.Itoa(c.Port)
+	}
+	b.WriteString(field("Server", server, false) + "\n")
 	if c.Product != "" {
 		b.WriteString(field("System", c.Product, false) + "\n")
 	}
 	b.WriteString(field("Shared", countOf(c.Objects, "table")+" with Ask Chief", false) + "\n\n")
-	b.WriteString(m.item(true, "Change what Ask Chief may read"))
+	b.WriteString(m.item(m.dbItem == 0, "Change what Ask Chief may read") + "\n")
+	b.WriteString(m.item(m.dbItem == 1, "Edit the server"))
 	return b.String()
 }
 

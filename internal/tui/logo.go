@@ -13,9 +13,30 @@ var logo = []string{
 	`/_/    \_\`,
 }
 
-// logoMinHeight is the shortest terminal that shows the mark: below it the
-// lines go to the screen itself (its buttons stay visible).
-const logoMinHeight = 20
+// bigLogo is the mark drawn from the logo itself (half blocks, in every
+// Windows console font): the bar, then the A with its up-chevron.
+var bigLogo = []string{
+	" ████████████████",
+	"",
+	"       ▄▄▄▄",
+	"      ▄████▄",
+	"     ▄██▀▀██▄",
+	"     ██▀  ▀██",
+	"    ███    ███",
+	"   ▄██  ▄▄  ██▄",
+	"  ▄██▀▄████▄▀██▄",
+	"  █████▀  ▀█████",
+	" ████▀      ▀████",
+	"▄██▀          ▀██▄",
+}
+
+// logoMinHeight is the shortest terminal that shows the mark (below it the
+// lines go to the screen itself, its buttons stay visible), bigLogoHeight
+// the shortest that shows the big one.
+const (
+	logoMinHeight = 20
+	bigLogoHeight = 30
+)
 
 // showLogo: on Home and the setup code's welcome, when there is room.
 func (m *Model) showLogo() bool {
@@ -35,11 +56,21 @@ func (m *Model) logoHeader() string {
 			title = append(title, sDim.Render(m.orgName))
 		}
 	}
+	art, top := logo, 1
+	if m.height == 0 || m.height >= bigLogoHeight {
+		// The big one, the names beside its middle.
+		art = bigLogo
+		top = (len(bigLogo) - (len(title) - 1)) / 2
+	}
+	width := 0
+	for _, l := range art {
+		width = max(width, len([]rune(l)))
+	}
 	var b strings.Builder
-	for i, l := range logo {
-		line := "  " + sTitle.Render(l)
-		if i < len(title) && title[i] != "" {
-			line += "   " + title[i]
+	for i, l := range art {
+		line := "  " + sTitle.Render(l+strings.Repeat(" ", width-len([]rune(l))))
+		if k := i - top + 1; k >= 1 && k < len(title) {
+			line += "   " + title[k]
 		}
 		b.WriteString(strings.TrimRight(line, " ") + "\n")
 	}

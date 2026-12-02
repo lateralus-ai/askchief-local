@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/db"
@@ -116,4 +117,24 @@ func (s *Session) Forget(name string) error {
 	}
 	s.Cfg.Connections = kept
 	return s.Cfg.Save(s.Path)
+}
+
+// RotateSoon makes the login's password due for its rotation, so the
+// running bridge rotates it (the same rotation as every 30 days) as soon as
+// it starts again; only a login the setup created has one.
+func (s *Session) RotateSoon(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Cfg.Connections {
+		c := &s.Cfg.Connections[i]
+		if !strings.EqualFold(c.Name, name) {
+			continue
+		}
+		if !c.CreatedLogin || c.Auth == "windows" {
+			return fmt.Errorf("%s's login isn't one the setup created: its password is its owner's", c.Name)
+		}
+		c.PasswordRotatedAt = time.Time{}
+		return s.Cfg.Save(s.Path)
+	}
+	return fmt.Errorf("no database %q", name)
 }

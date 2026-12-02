@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
+	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/install"
+	"github.com/lateralus-ai/askchief-local/internal/status"
 	"github.com/lateralus-ai/askchief-local/internal/update"
 )
 
@@ -64,5 +68,93 @@ func TestARunBesideTheRunningServiceIsRefused(t *testing.T) {
 	p.running = false
 	if servedByService(p, p.ConfigPath(), update.RuntimeForeground) != nil {
 		t.Fatal("refused while the service is stopped")
+	}
+}
+
+// The name Ask Chief has now is kept in the settings (Home and the public
+// status show it); unchanged, nothing is written.
+func TestTheNameFromAskChiefIsKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := &config.Config{RelayURL: "https://relay.example", BridgeToken: "t", BridgeName: "GCP Test", OrgName: "Lateralus",
+		Connections: []config.Connection{}}
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	f := &fileCredentials{path: path, cfg: cfg}
+	if err := f.Named("Office server", ""); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.BridgeName != "Office server" || saved.OrgName != "Lateralus" {
+		t.Fatalf("saved %q %q", saved.BridgeName, saved.OrgName)
+	}
+	if p := f.public(status.State{}); p.Bridge != "Office server" {
+		t.Fatalf("public %q", p.Bridge)
+	}
+}
+
+// The command-line uninstall revokes the bridge on Ask Chief first; Ask
+// Chief unreachable, it says so and goes on.
+func TestUninstallRevokesTheBridgeFirst(t *testing.T) {
+	cfg := &config.Config{RelayURL: "https://relay.example", BridgeToken: "tok"}
+	var asked []string
+	var out strings.Builder
+	revokeBeforeUninstall(cfg, func(_ context.Context, relayURL, _, token string) error {
+		asked = append(asked, relayURL+" "+token)
+		return nil
+	}, &out)
+	if strings.Join(asked, ",") != "https://relay.example tok" || !strings.Contains(out.String(), "Ask Chief revoked the bridge.") {
+		t.Fatalf("asked %v said %q", asked, out.String())
+	}
+	out.Reset()
+	revokeBeforeUninstall(cfg, func(context.Context, string, string, string) error { return errors.New("no route to host") }, &out)
+	if !strings.Contains(out.String(), "Couldn't reach Ask Chief") || !strings.Contains(out.String(), "no route to host") {
+		t.Fatalf("said %q", out.String())
+	}
+	out.Reset()
+	revokeBeforeUninstall(&config.Config{}, func(context.Context, string, string, string) error {
+		t.Fatal("revoked a bridge that never enrolled")
+		return nil
+	}, &out)
+}
+
+// configure -remove NAME -sql-only on a server without a desktop: the SQL
+// for a DBA, the database gone from the settings, the service restarted.
+func TestRemovingADatabaseFromTheCommandLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	sel := &config.Selection{Objects: []config.Grant{{Schema: "dbo", Name: "PLWO", Kind: "table", Read: true}}}
+	cfg := &config.Config{RelayURL: "https://relay.example", BridgeToken: "t", Connections: []config.Connection{
+		{Type: "mssql", Name: "BDEMO", Server: "OFFICE", Database: "BDEMO", User: "askchief", CreatedLogin: true, Selection: sel},
+		{Type: "mssql", Name: "DANAOS", Server: "DB-02", Database: "DANAOS", User: "reader", Selection: sel},
+	}}
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	s := &configure.Session{Path: path, Cfg: cfg}
+	restarted := 0
+	var out strings.Builder
+	err := removeDatabaseCmd(context.Background(), s, "BDEMO", true, func(string) (string, string) {
+		t.Fatal("signed in for the SQL only")
+		return "", ""
+	}, func() error { restarted++; return nil }, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	said := out.String()
+	for _, want := range []string{"REVOKE SELECT ON OBJECT::[dbo].[PLWO] FROM [askchief];", "DROP USER [askchief]", "DROP LOGIN [askchief]",
+		"Ask Chief no longer reads BDEMO.", "The service was restarted."} {
+		if !strings.Contains(said, want) {
+			t.Fatalf("lacks %q:\n%s", want, said)
+		}
+	}
+	saved, _ := config.Load(path)
+	if len(saved.Connections) != 1 || saved.Connections[0].Name != "DANAOS" || restarted != 1 {
+		t.Fatalf("saved %+v restarted %d", saved.Connections, restarted)
+	}
+	if err := removeDatabaseCmd(context.Background(), s, "NOPE", true, nil, nil, &out); err == nil {
+		t.Fatal("removed a database that isn't there")
 	}
 }

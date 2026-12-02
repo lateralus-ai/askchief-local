@@ -215,3 +215,23 @@ func TestUndrainTakesCallsAgain(t *testing.T) {
 		t.Fatalf("still refused after Undrain: %v", r)
 	}
 }
+
+// A rename on Ask Chief's Connectors page reaches the bridge: its name and
+// its organization's, as Ask Chief has them now. An empty name is ignored.
+func TestTheBridgesNameFromAskChief(t *testing.T) {
+	s := NewServer("v", nil)
+	var got []string
+	s.OnIdentity = func(name, org string) { got = append(got, name+"|"+org) }
+	for _, msg := range []string{
+		`{"jsonrpc":"2.0","method":"bridge/identity","params":{"name":" Office server ","organization":"Delia Shipping"}}`,
+		`{"jsonrpc":"2.0","method":"bridge/identity","params":{"name":"","organization":"X"}}`,
+		`{"jsonrpc":"2.0","method":"bridge/identity","params":"nonsense"}`,
+	} {
+		if s.Handle(context.Background(), []byte(msg)) != nil {
+			t.Fatalf("a notification was answered: %s", msg)
+		}
+	}
+	if len(got) != 1 || got[0] != "Office server|Delia Shipping" {
+		t.Fatalf("named %v", got)
+	}
+}

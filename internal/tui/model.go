@@ -96,6 +96,9 @@ type Options struct {
 	// settings: it runs once they are applied, before the Done screen, which
 	// then says so. With it the bridge never runs in this window.
 	RestartService func() error
+	// StopService and StartService stop and start the installed service
+	// (Home's Stop / Start the service, beside Restart).
+	StopService, StartService func() error
 	// ServiceConfig: this is the installed service's own configuration. From
 	// an ordinary window, each change on Home starts this setup again as an
 	// administrator, right at that change. ServiceState is the service's
@@ -215,7 +218,13 @@ type Model struct {
 	verifyOnly        bool
 	finish            string
 	restartService    func() error
-	serviceConfig     bool
+	stopService       func() error
+	startService      func() error
+	// dbItem is the database screen's cursor (0 change what's read, 1 edit
+	// the server); editName the database whose server is being edited.
+	dbItem        int
+	editName      string
+	serviceConfig bool
 	// uninstalling: the uninstall screen; dropLogins its choice to remove
 	// the SQL Server logins and permissions too.
 	uninstalling, dropLogins bool
@@ -247,7 +256,7 @@ type Model struct {
 func New(ctx context.Context, o Options) *Model {
 	host, _ := os.Hostname()
 	m := &Model{be: o.Backend, ctx: ctx, windows: o.Windows, enrolled: o.Enrolled, hostname: host,
-		bridgeName: o.BridgeName, orgName: o.OrgName, finish: o.Finish, restartService: o.RestartService,
+		bridgeName: o.BridgeName, orgName: o.OrgName, finish: o.Finish, restartService: o.RestartService, stopService: o.StopService, startService: o.StartService,
 		serviceConfig: o.ServiceConfig, serviceState: o.ServiceState, locked: o.Locked,
 		service: o.Service, elevation: o.Elevation, serviceInstalled: o.ServiceInstalled,
 		elevated: o.Elevated, canElevate: o.CanElevate, startResume: o.Resume}
@@ -477,6 +486,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				err := restart()
 				return homeRestartedMsg{err: err, notice: notice}
 			}
+		}
+		return m, nil
+	case serviceDoneMsg:
+		if msg.err != nil {
+			m.err = "The service didn't do it: " + msg.err.Error()
+		} else {
+			m.notice = msg.done
 		}
 		return m, nil
 	case homeRestartedMsg:
@@ -764,7 +780,11 @@ func (m *Model) afterApplied() tea.Cmd {
 }
 
 type (
-	restartedMsg     struct{ err error }
+	restartedMsg   struct{ err error }
+	serviceDoneMsg struct {
+		err  error
+		done string
+	}
 	homeRestartedMsg struct {
 		err    error
 		notice string
@@ -788,6 +808,19 @@ func (m *Model) asAdmin(r Resume) tea.Cmd {
 	m.err, m.notice = "", ""
 	m.pending = &r
 	return m.continueElevated(r)
+}
+
+// stopOrStart stops the installed service when it runs, else starts it.
+func (m *Model) stopOrStart() tea.Cmd {
+	step, do, done := "start", m.startService, "The service was started."
+	if m.serviceState != nil && m.serviceState() == "running" {
+		step, do, done = "stop", m.stopService, "The service was stopped: Ask Chief can't read the databases until it starts again."
+	}
+	if m.needsAdmin() {
+		return m.asAdmin(Resume{Step: step})
+	}
+	m.busy, m.err, m.notice = "", "", ""
+	return func() tea.Msg { return serviceDoneMsg{err: do(), done: done} }
 }
 
 // restart restarts the installed service from Home.
@@ -989,7 +1022,7 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 			m.fromHome = true
 			return m, nil
 		}
-		m.changing = false
+		m.changing, m.editName = false, ""
 		m.server.SetValue("")
 		m.database.SetValue("")
 		return m, m.toConnection()
@@ -1002,6 +1035,10 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 	case "R":
 		if m.restartService != nil {
 			return m, m.restart()
+		}
+	case "t":
+		if m.stopService != nil && m.startService != nil {
+			return m, m.stopOrStart()
 		}
 	case "i":
 		if m.canInstallFromHome() {
@@ -1067,6 +1104,10 @@ func (m *Model) optIndex(opt string) int {
 func (m *Model) serverKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "esc":
+		if m.editName != "" {
+			m.toDBScreen(m.dbConn)
+			return m, nil
+		}
 		switch {
 		case len(connectionTypes) > 1:
 			m.scr = scrType
@@ -1109,8 +1150,12 @@ func (m *Model) serverKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.err = "Enter the server."
 			return m, nil
 		}
+		host, port := srv, 0
+		if m.editName != "" {
+			host, port = serverAndPort(srv)
+		}
 		m.busy, m.err = "Checking that "+srv+" answers…", ""
-		return m, func() tea.Msg { return reachMsg{m.be.Reachable(m.ctx, srv, 0)} }
+		return m, func() tea.Msg { return reachMsg{m.be.Reachable(m.ctx, host, port)} }
 	}
 	var cmd tea.Cmd
 	if m.serverFocus == 0 {
@@ -1189,6 +1234,14 @@ func (m *Model) focusServer() {
 // sign-in); otherwise, or if it can't, the sign-in comes first and lists
 // them as the login it is given.
 func (m *Model) afterServer() tea.Cmd {
+	if m.editName != "" {
+		// Editing a database's server: the same database, name and sign-in
+		// on the new server; the sign-in is tried there next.
+		m.draft.Server, m.draft.Port = serverAndPort(m.server.Value())
+		m.draft.TrustServerCertificate = m.trustCert
+		m.toSigninKeep()
+		return nil
+	}
 	m.dbFirst = false
 	m.database.SetValue("")
 	if !m.windows {

@@ -47,6 +47,7 @@ type fake struct {
 	// removal
 	sharedLogin           bool
 	removedDBs, forgotDBs []string
+	rotateSoon            []string
 	noUninstall           bool
 	uninstalled           bool
 	dropped               []string
@@ -90,6 +91,10 @@ func (f *fake) RemoveDatabase(_ context.Context, name, user, pass string) error 
 	}
 	f.removedDBs = append(f.removedDBs, name+":"+user+":"+pass)
 	return f.ForgetDatabase(name)
+}
+func (f *fake) RotateSoon(name string) error {
+	f.rotateSoon = append(f.rotateSoon, name)
+	return nil
 }
 func (f *fake) ForgetDatabase(name string) error {
 	var kept []configure.Summary

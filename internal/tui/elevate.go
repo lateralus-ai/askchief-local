@@ -48,12 +48,14 @@ type elevatedMsg struct{ err error }
 // hand over): "home", "database:<name>", "add", "restart", "remove".
 func (r Resume) openArg() (string, bool) {
 	switch r.Step {
-	case "home", "add", "restart", "remove":
+	case "home", "add", "restart", "remove", "stop", "start":
 		return r.Step, true
 	case "db":
 		return "database:" + r.Conn, true
 	case "remove-db":
 		return "remove-database:" + r.Conn, true
+	case "edit-server", "rotate":
+		return r.Step + ":" + r.Conn, true
 	}
 	return "", false
 }
@@ -62,8 +64,12 @@ func (r Resume) openArg() (string, bool) {
 func OpenAt(at string) (*Resume, error) {
 	step, conn, _ := strings.Cut(at, ":")
 	switch step {
-	case "home", "add", "restart", "remove":
+	case "home", "add", "restart", "remove", "stop", "start":
 		return &Resume{Step: step}, nil
+	case "edit-server", "rotate":
+		if conn != "" {
+			return &Resume{Step: step, Conn: conn}, nil
+		}
 	case "database", "remove-database":
 		if conn != "" {
 			if step == "database" {
@@ -72,7 +78,7 @@ func OpenAt(at string) (*Resume, error) {
 			return &Resume{Step: "remove-db", Conn: conn}, nil
 		}
 	}
-	return nil, fmt.Errorf("-open %q: expected home, database:<name>, remove-database:<name>, add, restart or remove", at)
+	return nil, fmt.Errorf("-open %q: expected home, database:<name>, remove-database:<name>, edit-server:<name>, rotate:<name>, add, restart, stop, start or remove", at)
 }
 
 func clean(d configure.Draft) configure.Draft {
@@ -157,7 +163,7 @@ func (m *Model) resume(r Resume) tea.Cmd {
 	case "home":
 		m.scr = scrHome
 		return m.homeScan()
-	case "db", "remove-db":
+	case "db", "remove-db", "edit-server", "rotate":
 		m.scr = scrHome
 		c, ok := m.connNamed(r.Conn)
 		if !ok {
@@ -165,12 +171,23 @@ func (m *Model) resume(r Resume) tea.Cmd {
 			return nil
 		}
 		m.toDBScreen(c)
-		if r.Step == "db" {
+		switch r.Step {
+		case "db":
 			m.startChange(c)
-		} else {
+		case "remove-db":
 			m.toRemoveDB()
+		case "edit-server":
+			m.startEditServer(c)
+		case "rotate":
+			return m.rotateNow()
 		}
 		return nil
+	case "stop", "start":
+		m.scr = scrHome
+		if (r.Step == "stop") != (m.serviceState != nil && m.serviceState() == "running") {
+			return nil // already so
+		}
+		return m.stopOrStart()
 	case "add":
 		m.scr, m.homeCursor = scrHome, len(m.be.Connections())+len(m.remaining())
 		_, cmd := m.homeKey("enter")

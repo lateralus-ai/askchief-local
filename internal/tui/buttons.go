@@ -37,6 +37,13 @@ func (m *Model) buttons() []button {
 		if m.restartService != nil {
 			bs = append(bs, button{label: "Restart the service", key: "R"})
 		}
+		if m.stopService != nil && m.startService != nil && m.serviceState != nil {
+			if m.serviceState() == "running" {
+				bs = append(bs, button{label: "Stop the service", key: "t"})
+			} else {
+				bs = append(bs, button{label: "Start the service", key: "t"})
+			}
+		}
 		return append(bs, button{label: "Remove the bridge", key: "r"}, button{label: "Quit", key: "q"})
 	case scrType:
 		if m.laterRun {
@@ -66,7 +73,11 @@ func (m *Model) buttons() []button {
 	case scrModules:
 		return []button{{label: "Continue", key: "c"}, back}
 	case scrDB:
-		return []button{{label: "Remove this database", key: "x"}, back}
+		var bs []button
+		if m.dbConn.CreatedLogin && m.dbConn.Auth == "sql" {
+			bs = append(bs, button{label: "Rotate the password now", key: "p"})
+		}
+		return append(bs, button{label: "Remove this database", key: "x"}, back)
 	case scrRemoveDB:
 		return []button{
 			{label: "Remove", key: "enter", ready: func(m *Model) { m.rdbFocus = 2; m.focusRemoveDB() }},
