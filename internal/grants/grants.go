@@ -153,3 +153,40 @@ func statements(verb, prep, principal string, perms []Perm) []string {
 	}
 	return out
 }
+
+// Removal returns the statements that take one database's access away from
+// the bridge: in each database its selection reaches (its own first, then
+// any other database it was granted on, by name), every permission granted
+// REVOKEd, and the login's user dropped there when dropUser; the login
+// itself last when dropLogin. A user or login already gone is no error.
+func Removal(database, user, login string, objects []config.Grant, dropUser, dropLogin bool) []string {
+	byDB := map[string][]config.Grant{database: nil}
+	for _, g := range objects {
+		d := g.Database
+		if d == "" {
+			d = database
+		}
+		byDB[d] = append(byDB[d], g)
+	}
+	var others []string
+	for d := range byDB {
+		if d != database {
+			others = append(others, d)
+		}
+	}
+	sort.Strings(others)
+	var out []string
+	for _, d := range append([]string{database}, others...) {
+		out = append(out, "USE "+Quote(d)+";")
+		out = append(out, statements("REVOKE", "FROM", user, Desired(byDB[d]))...)
+		if dropUser {
+			out = append(out, fmt.Sprintf("IF DATABASE_PRINCIPAL_ID(%s) IS NOT NULL DROP USER %s;", nLiteral(user), Quote(user)))
+		}
+	}
+	if dropLogin {
+		out = append(out, fmt.Sprintf("IF SUSER_ID(%s) IS NOT NULL DROP LOGIN %s;", nLiteral(login), Quote(login)))
+	}
+	return out
+}
+
+func nLiteral(s string) string { return "N'" + strings.ReplaceAll(s, "'", "''") + "'" }

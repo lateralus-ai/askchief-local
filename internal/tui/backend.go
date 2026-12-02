@@ -74,6 +74,14 @@ type Backend interface {
 	// ForgetLocal deletes the bridge's settings from this server; the next
 	// run starts at the setup code.
 	ForgetLocal() error
+
+	// Removing one database ("Remove this database"): Removal is what it
+	// does on its SQL Server; RemoveDatabase makes it, signed in as an
+	// administrator (adminUser empty: this Windows account), and forgets
+	// the database; ForgetDatabase forgets it alone (its SQL goes to a DBA).
+	Removal(name string) (*configure.Removal, error)
+	RemoveDatabase(ctx context.Context, name, adminUser, adminPass string) error
+	ForgetDatabase(name string) error
 }
 
 // Status is the bridge's link to Ask Chief as Home shows it.
@@ -141,16 +149,32 @@ func (l *Live) DropLogin(ctx context.Context, name, adminUser, adminPass string)
 		}
 		admin := c
 		admin.Auth = "sql"
+		if strings.TrimSpace(adminUser) == "" {
+			admin.Auth = "windows" // the Windows account running this
+		}
 		a, err := db.OpenAdmin(ctx, admin, adminUser, adminPass)
 		if err != nil {
 			return fmt.Errorf("signing in as an administrator: %w", err)
 		}
 		defer a.Close()
-		_, err = a.DropLogin(ctx, c.User)
+		login := c.User
+		if c.Auth == "windows" {
+			login = configure.WindowsServiceAccount
+		}
+		_, err = a.DropLogin(ctx, login)
 		return err
 	}
 	return fmt.Errorf("no database %q", name)
 }
+
+func (l *Live) Removal(name string) (*configure.Removal, error) { return l.Session.Removal(name) }
+
+func (l *Live) RemoveDatabase(ctx context.Context, name, adminUser, adminPass string) error {
+	_, err := l.Session.RemoveDatabase(ctx, name, adminUser, adminPass)
+	return err
+}
+
+func (l *Live) ForgetDatabase(name string) error { return l.Session.Forget(name) }
 
 func (l *Live) SelfRevoke(ctx context.Context) error {
 	if l.Cfg.BridgeToken == "" {

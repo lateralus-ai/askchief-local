@@ -52,6 +52,8 @@ func (r Resume) openArg() (string, bool) {
 		return r.Step, true
 	case "db":
 		return "database:" + r.Conn, true
+	case "remove-db":
+		return "remove-database:" + r.Conn, true
 	}
 	return "", false
 }
@@ -62,12 +64,15 @@ func OpenAt(at string) (*Resume, error) {
 	switch step {
 	case "home", "add", "restart", "remove":
 		return &Resume{Step: step}, nil
-	case "database":
+	case "database", "remove-database":
 		if conn != "" {
-			return &Resume{Step: "db", Conn: conn}, nil
+			if step == "database" {
+				return &Resume{Step: "db", Conn: conn}, nil
+			}
+			return &Resume{Step: "remove-db", Conn: conn}, nil
 		}
 	}
-	return nil, fmt.Errorf("-open %q: expected home, database:<name>, add, restart or remove", at)
+	return nil, fmt.Errorf("-open %q: expected home, database:<name>, remove-database:<name>, add, restart or remove", at)
 }
 
 func clean(d configure.Draft) configure.Draft {
@@ -152,13 +157,22 @@ func (m *Model) resume(r Resume) tea.Cmd {
 	case "home":
 		m.scr = scrHome
 		return m.homeScan()
-	case "db", "add":
-		m.scr, m.homeCursor = scrHome, len(m.be.Connections())+len(m.remaining())
-		for i, c := range m.be.Connections() {
-			if r.Step == "db" && c.Name == r.Conn {
-				m.homeCursor = i
-			}
+	case "db", "remove-db":
+		m.scr = scrHome
+		c, ok := m.connNamed(r.Conn)
+		if !ok {
+			m.err = "This bridge doesn't read a database named " + r.Conn + "."
+			return nil
 		}
+		m.toDBScreen(c)
+		if r.Step == "db" {
+			m.startChange(c)
+		} else {
+			m.toRemoveDB()
+		}
+		return nil
+	case "add":
+		m.scr, m.homeCursor = scrHome, len(m.be.Connections())+len(m.remaining())
 		_, cmd := m.homeKey("enter")
 		return cmd
 	case "restart":

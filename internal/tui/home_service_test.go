@@ -49,7 +49,7 @@ func TestOneHomeElevatedOrNot(t *testing.T) {
 func TestHomeChangesStartAsAdministratorAtTheChange(t *testing.T) {
 	f := installedConns()
 	var restarted int
-	for _, keys := range [][]string{{"enter"}, {"down", "enter"}, {"R"}, {"r"}} {
+	for _, keys := range [][]string{{"enter", "enter"}, {"down", "enter"}, {"R"}, {"r"}, {"enter", "x"}} {
 		m, restarts := serviceApp(f, false, false)
 		press(t, m, keys...)
 		elevate(t, m, f)
@@ -60,7 +60,7 @@ func TestHomeChangesStartAsAdministratorAtTheChange(t *testing.T) {
 	for _, r := range f.resumes {
 		steps = append(steps, r.Step+":"+r.Conn)
 	}
-	if strings.Join(steps, " ") != "db:BDEMO add: restart: remove:" {
+	if strings.Join(steps, " ") != "db:BDEMO add: restart: remove: remove-db:BDEMO" {
 		t.Fatalf("resumed at %v", steps)
 	}
 	if restarted != 0 {

@@ -172,3 +172,47 @@ func TestScriptRevokesComeFirst(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+// Removing one database: what was granted is revoked in each database it
+// reaches, the login's user dropped there, and the login last; with the
+// login shared by another database on the server, only this database's
+// user and grants.
+func TestRemovalRevokesThenDrops(t *testing.T) {
+	objects := []config.Grant{
+		{Schema: "dbo", Name: "PLWO", Kind: "table", Read: true},
+		{Schema: "dbo", Name: "CWCREW", Kind: "table", Read: true, Columns: []string{"ID", "LAST_NAME"}},
+		{Schema: "dbo", Name: "fnDue", Kind: "function", Read: true},
+		{Database: "BDEMO_FILES", Schema: "dbo", Name: "FILES", Kind: "table", Read: true},
+	}
+	got := Removal("BDEMO", "askchief", "askchief", objects, true, true)
+	want := []string{
+		"USE [BDEMO];",
+		"REVOKE SELECT ([ID], [LAST_NAME]) ON OBJECT::[dbo].[CWCREW] FROM [askchief];",
+		"REVOKE EXECUTE ON OBJECT::[dbo].[fnDue] FROM [askchief];",
+		"REVOKE SELECT ON OBJECT::[dbo].[PLWO] FROM [askchief];",
+		"IF DATABASE_PRINCIPAL_ID(N'askchief') IS NOT NULL DROP USER [askchief];",
+		"USE [BDEMO_FILES];",
+		"REVOKE SELECT ON OBJECT::[dbo].[FILES] FROM [askchief];",
+		"IF DATABASE_PRINCIPAL_ID(N'askchief') IS NOT NULL DROP USER [askchief];",
+		"IF SUSER_ID(N'askchief') IS NOT NULL DROP LOGIN [askchief];",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got\n%s", strings.Join(got, "\n"))
+	}
+	shared := Removal("BDEMO", "askchief", "askchief", objects[:1], true, false)
+	if strings.Contains(strings.Join(shared, "\n"), "DROP LOGIN") || !strings.Contains(strings.Join(shared, "\n"), "DROP USER") {
+		t.Fatalf("shared login:\n%s", strings.Join(shared, "\n"))
+	}
+	notOurs := Removal("BDEMO", "reader", "reader", objects[:1], false, false)
+	if strings.Contains(strings.Join(notOurs, "\n"), "DROP") {
+		t.Fatalf("dropped a login the setup didn't make:\n%s", strings.Join(notOurs, "\n"))
+	}
+	win := Removal("BDEMO", `NT SERVICE\askchief-bridge`, `NT SERVICE\askchief-bridge`, objects[:1], true, true)
+	if !strings.Contains(strings.Join(win, "\n"), `DROP LOGIN [NT SERVICE\askchief-bridge];`) {
+		t.Fatalf("Windows sign-in:\n%s", strings.Join(win, "\n"))
+	}
+	quoted := Removal("B]D", "o'brien", "o'brien", nil, true, true)
+	if !strings.Contains(strings.Join(quoted, "\n"), "N'o''brien'") || !strings.Contains(quoted[0], "[B]]D]") {
+		t.Fatalf("quoting:\n%s", strings.Join(quoted, "\n"))
+	}
+}

@@ -450,3 +450,52 @@ func (a *Admin) Databases(ctx context.Context) ([]Database, error) {
 
 // quoteName quotes an identifier as T-SQL's QUOTENAME does.
 func quoteName(s string) string { return "[" + strings.ReplaceAll(s, "]", "]]") + "]" }
+
+// Remove runs a database's removal (grants.Removal) on one connection, so
+// each USE holds for what follows it. A REVOKE of an object no longer there
+// is skipped; the login's other sessions (a stopping service's) are ended
+// before the login is dropped.
+func (a *Admin) Remove(ctx context.Context, login string, statements []string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	conn, err := a.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	for _, s := range statements {
+		switch {
+		case strings.HasPrefix(s, "USE "), strings.HasPrefix(s, "IF DATABASE_PRINCIPAL_ID("):
+		case strings.HasPrefix(s, "REVOKE "):
+			if _, err := conn.ExecContext(ctx, s); err != nil {
+				if strings.Contains(err.Error(), "Cannot find the object") {
+					continue
+				}
+				return fmt.Errorf("%s: %w", s, err)
+			}
+			continue
+		case strings.HasPrefix(s, "IF SUSER_ID("):
+			rows, err := conn.QueryContext(ctx, "SELECT session_id FROM sys.dm_exec_sessions WHERE login_name = @n AND session_id <> @@SPID", sql.Named("n", login))
+			if err != nil {
+				return err
+			}
+			var spids []int
+			for rows.Next() {
+				var id int
+				if rows.Scan(&id) == nil {
+					spids = append(spids, id)
+				}
+			}
+			rows.Close()
+			for _, id := range spids {
+				conn.ExecContext(ctx, fmt.Sprintf("KILL %d", id)) //nolint:errcheck // gone already is fine
+			}
+		default:
+			return fmt.Errorf("refusing a statement a removal doesn't make: %s", s)
+		}
+		if _, err := conn.ExecContext(ctx, s); err != nil {
+			return fmt.Errorf("%s: %w", s, err)
+		}
+	}
+	return nil
+}

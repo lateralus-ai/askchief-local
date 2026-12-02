@@ -65,6 +65,14 @@ func (m *Model) buttons() []button {
 		return []button{cont, back}
 	case scrModules:
 		return []button{{label: "Continue", key: "c"}, back}
+	case scrDB:
+		return []button{{label: "Remove this database", key: "x"}, back}
+	case scrRemoveDB:
+		return []button{
+			{label: "Remove", key: "enter", ready: func(m *Model) { m.rdbFocus = 2; m.focusRemoveDB() }},
+			{label: "Change nothing on the SQL Server (give me the SQL)", key: "g"},
+			{label: "Cancel", key: "esc"},
+		}
 	case scrTables, scrColumns:
 		return []button{{label: "Done", key: "esc"}}
 	case scrReview:
@@ -84,6 +92,10 @@ func (m *Model) buttons() []button {
 	case scrDone, scrRemoved:
 		return []button{{label: "Done", key: "enter"}}
 	case scrRemove:
+		if m.uninstalling {
+			return []button{{label: "Uninstall", key: "enter", ready: func(m *Model) { m.rmFocus = len(m.uninstallFields()); m.focusRemove() }},
+				{label: "Cancel", key: "esc"}}
+		}
 		return []button{{label: "Continue", key: "enter", ready: func(m *Model) { m.rmFocus = len(m.removeFields()) - 1; m.focusRemove() }}, back}
 	}
 	return nil
@@ -97,6 +109,9 @@ func (m *Model) fieldsGoRound() (round, last bool) {
 	case scrFindLogin:
 		return true, m.findFocus == 2
 	case scrRemove:
+		if m.uninstalling {
+			return true, m.rmFocus == len(m.uninstallFields())
+		}
 		return true, m.rmFocus == len(m.removeFields())-1
 	case scrServer:
 		return true, m.serverFocus == 1
@@ -197,7 +212,9 @@ func (m *Model) typing() bool {
 	switch m.scr {
 	case scrCode:
 		return !m.enrolled
-	case scrFindLogin, scrRemove, scrServer, scrDBA:
+	case scrRemove:
+		return !(m.uninstalling && m.rmFocus == 0)
+	case scrFindLogin, scrServer, scrDBA:
 		return true
 	case scrSignin:
 		return m.signinOpen && m.signinOpts[m.signinOpt] != optWindows
@@ -205,6 +222,8 @@ func (m *Model) typing() bool {
 		return m.checkFocus > 0
 	case scrDatabase:
 		return m.dbOther
+	case scrRemoveDB:
+		return true
 	}
 	return false
 }
@@ -235,6 +254,8 @@ func (m *Model) refocus() {
 		m.focusSignin()
 	case scrCheck:
 		m.focusCheck()
+	case scrRemoveDB:
+		m.focusRemoveDB()
 	case scrDBA:
 		if m.dbaFocus == 1 {
 			m.dbaLogin.Focus()

@@ -169,6 +169,21 @@ setup code again, and never runs a second bridge in a window beside the
 service (`askchief-bridge run` refuses while the service runs on the same
 configuration).
 
+**Removing one database:** on Home, Enter on it, then **Remove this
+database**. A plain box says what happens: Ask Chief stops reading it; the
+permissions the setup granted are revoked and the login and user the setup
+made there dropped (the login stays when another database on the same
+server uses it); the database leaves the bridge's settings and the service
+restarts without it. Sign in as the SQL Server's administrator to make the
+changes, or choose **Change nothing on the SQL Server (give me the SQL)**
+for a DBA.
+
+**Uninstalling on Windows:** the bridge is in **Settings → Apps** (and
+Programs and Features) as *Ask Chief bridge* by Lateralus. Uninstall opens
+the bridge's own screen: what goes (the service, the program and its
+settings, its Apps entry; Ask Chief revokes the bridge), with **Also remove
+the bridge's SQL Server logins and permissions** ticked unless you untick it.
+
 Run it again any time: it opens on **Home**: the bridge, its organization,
 whether it is registered with Ask Chief, whether it is running (online as a
 service or in a window, offline with the reason, or "not yet" with what
