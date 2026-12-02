@@ -101,10 +101,9 @@ func TestTheseChangesAskForAnAdministrator(t *testing.T) {
 	}
 	var at []string
 	for _, r := range f.resumes {
-		a, _ := r.openArg()
-		at = append(at, a)
+		at = append(at, r.Step+":"+r.Conn)
 	}
-	if strings.Join(at, " ") != "edit-server:BDEMO rotate:BDEMO stop" {
+	if strings.Join(at, " ") != "edit-server:BDEMO rotate:BDEMO stop:" {
 		t.Fatalf("opened at %v", at)
 	}
 }

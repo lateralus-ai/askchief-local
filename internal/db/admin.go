@@ -451,9 +451,17 @@ func (a *Admin) Databases(ctx context.Context) ([]Database, error) {
 // quoteName quotes an identifier as T-SQL's QUOTENAME does.
 func quoteName(s string) string { return "[" + strings.ReplaceAll(s, "]", "]]") + "]" }
 
+// revokedAlready: a REVOKE that found nothing to revoke, its object or its
+// user gone already (the Windows sign-in's login, say, never made because
+// the service was never installed).
+func revokedAlready(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "Cannot find the object") || strings.Contains(msg, "Cannot find the user")
+}
+
 // Remove runs a database's removal (grants.Removal) on one connection, so
-// each USE holds for what follows it. A REVOKE of an object no longer there
-// is skipped; the login's other sessions (a stopping service's) are ended
+// each USE holds for what follows it. A REVOKE of an object or a user no
+// longer there is skipped (revokedAlready); the login's other sessions (a stopping service's) are ended
 // before the login is dropped.
 func (a *Admin) Remove(ctx context.Context, login string, statements []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -468,7 +476,7 @@ func (a *Admin) Remove(ctx context.Context, login string, statements []string) e
 		case strings.HasPrefix(s, "USE "), strings.HasPrefix(s, "IF DATABASE_PRINCIPAL_ID("):
 		case strings.HasPrefix(s, "REVOKE "):
 			if _, err := conn.ExecContext(ctx, s); err != nil {
-				if strings.Contains(err.Error(), "Cannot find the object") {
+				if revokedAlready(err) {
 					continue
 				}
 				return fmt.Errorf("%s: %w", s, err)

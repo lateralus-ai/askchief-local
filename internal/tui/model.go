@@ -113,9 +113,6 @@ type Options struct {
 	ServiceConfig bool
 	ServiceState  func() string
 	Locked        bool
-	// Uninstall opens on the uninstall screen (Windows' Apps runs
-	// uninstall --interactive); Cancel ends the app.
-	Uninstall bool
 }
 
 // Run choices on the "Run the bridge" screen.
@@ -298,11 +295,6 @@ func New(ctx context.Context, o Options) *Model {
 	} else {
 		m.scr = scrCode
 		m.code.Focus()
-	}
-	if o.Uninstall {
-		m.uninstalling, m.dropLogins = true, true
-		m.scr, m.rmFocus = scrRemove, 0
-		m.focusRemove()
 	}
 	return m
 }
@@ -925,22 +917,10 @@ func (m *Model) restart() tea.Cmd {
 	return func() tea.Msg { return homeRestartedMsg{err: restart()} }
 }
 
-// createdLogins are the databases whose SQL login the setup created (the
-// ones "Remove the bridge" drops).
-func (m *Model) createdLogins() []configure.Summary {
-	var out []configure.Summary
-	for _, c := range m.be.Connections() {
-		if c.CreatedLogin && c.Auth == "sql" {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 // removeFields are the focusable fields on the remove screen: the admin
 // login and password when there are logins to drop, then the name.
 func (m *Model) removeFields() []*textinput.Model {
-	if len(m.createdLogins()) > 0 {
+	if len(m.bridgeLogins()) > 0 {
 		return []*textinput.Model{&m.rmAdminUser, &m.rmAdminPass, &m.rmName}
 	}
 	return []*textinput.Model{&m.rmName}
@@ -999,12 +979,12 @@ func (m *Model) removeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.err = "Type the bridge's name, " + name + ", to continue."
 			return m, nil
 		}
-		if len(m.createdLogins()) > 0 && strings.TrimSpace(m.rmAdminUser.Value()) == "" {
-			m.err = "Enter the SQL Server administrator login, to drop the login the setup created."
+		if len(m.bridgeLogins()) > 0 && !m.windows && strings.TrimSpace(m.rmAdminUser.Value()) == "" {
+			m.err = "Enter the SQL Server administrator login, to drop the bridge's logins."
 			return m, nil
 		}
 		m.err = ""
-		return m, m.removeGo(m.createdLogins())
+		return m, m.removeGo(m.bridgeLogins())
 	}
 	f := fields[m.rmFocus]
 	var cmd tea.Cmd
@@ -1075,36 +1055,25 @@ func (m *Model) adminChecked(msg adminCheckedMsg) tea.Cmd {
 	return nil
 }
 
-// removeRest drops the logins the setup created, tells Ask Chief, and
-// deletes the bridge's settings here, after the service (done so far).
+// removeRest removes the bridge's own logins (Backend.RemoveLogins), tells
+// Ask Chief, and deletes the bridge's settings here, after the service
+// (done so far). Uninstalling with the logins unticked leaves them.
 func (m *Model) removeRest(done []string) tea.Cmd {
 	user, pass := strings.TrimSpace(m.rmAdminUser.Value()), m.rmAdminPass.Value()
-	logins := m.createdLogins()
+	dropLogins := !m.uninstalling || m.dropLogins
 	conns := m.be.Connections()
-	if m.uninstalling {
-		logins = nil
-		if m.dropLogins {
-			logins = m.bridgeLogins()
-		}
-	}
 	m.busy = "Removing the bridge from this server…"
 	return func() tea.Msg {
-		for _, c := range logins {
-			if err := m.be.DropLogin(m.ctx, c.Name, user, pass); err != nil {
-				done = append(done, fmt.Sprintf("✗ couldn't drop the login %q on %s: %s (drop it yourself)", c.Login, c.Server, err))
-			} else {
-				done = append(done, fmt.Sprintf("✓ dropped the login %q on %s", c.Login, c.Server))
+		if dropLogins {
+			for _, d := range m.be.RemoveLogins(m.ctx, user, pass) {
+				done = append(done, loginLine(d))
 			}
-		}
-		for _, c := range conns {
-			switch {
-			case m.uninstalling && !m.dropLogins:
-			case m.uninstalling && c.Auth == "windows":
-			case !(c.CreatedLogin && c.Auth == "sql"):
-				done = append(done, fmt.Sprintf("· left the login %q on %s alone (not created by the setup)", c.Login, c.Server))
+			for _, c := range conns {
+				if !c.CreatedLogin && c.Auth != "windows" {
+					done = append(done, fmt.Sprintf("· left the login %q on %s alone (not created by the setup)", c.Login, c.Server))
+				}
 			}
-		}
-		if m.uninstalling && !m.dropLogins && len(conns) > 0 {
+		} else if len(conns) > 0 {
 			done = append(done, "· left the SQL Server logins and permissions as they are")
 		}
 		if err := m.be.SelfRevoke(m.ctx); errors.Is(err, relay.ErrUnreachable) {
@@ -1121,6 +1090,18 @@ func (m *Model) removeRest(done []string) tea.Cmd {
 		}
 		return removedMsg{done}
 	}
+}
+
+// loginLine says what removing one database's login did.
+func loginLine(d configure.LoginRemoval) string {
+	r := d.Removal
+	switch {
+	case d.Err != nil:
+		return fmt.Sprintf("✗ couldn't drop the login \"%s\" on %s: %s (drop it yourself)", r.Login, r.Server, d.Err)
+	case r.DropLogin:
+		return fmt.Sprintf("✓ dropped the login \"%s\" on %s", r.Login, r.Server)
+	}
+	return fmt.Sprintf("✓ dropped the user \"%s\" in %s (its login stays while another database uses it)", r.User, r.Database)
 }
 
 func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {

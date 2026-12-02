@@ -130,6 +130,11 @@ type Session struct {
 	Log  *slog.Logger
 	// Now is the clock (tests replace it).
 	Now func() time.Time
+	// RunRemoval makes a removal's statements on its SQL Server, signed in
+	// as an administrator (admin, as adminUser; adminUser empty: Windows
+	// authentication). nil: db.OpenAdmin, then Admin.Remove (tests give a
+	// fake).
+	RunRemoval func(ctx context.Context, admin config.Connection, adminUser, adminPass, login string, statements []string) error
 
 	mu            sync.Mutex
 	cat           *catalog.Catalog

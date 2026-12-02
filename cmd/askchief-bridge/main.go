@@ -141,7 +141,7 @@ const usage = `askchief-bridge: connects this server's chosen databases to Ask C
   askchief-bridge install         install, repair or update the service (administrator)
   askchief-bridge uninstall [--keep-config] [--database]
                                   remove the service and its files (administrator); --database
-                                  also drops the SQL Server login the setup created
+                                  first removes the bridge's SQL Server logins, as Remove the bridge does
   askchief-bridge restart         restart the service (administrator)
   askchief-bridge run             run in this window, without installing
   askchief-bridge status          is the installed bridge connected?
@@ -268,38 +268,49 @@ func installCmd(args []string) error {
 }
 
 // uninstallCmd removes the service, its files and its account; with
-// --database first the SQL Server logins the setup created.
+// --database first the bridge's own SQL Server logins (removeLoginsCmd).
 func uninstallCmd(args []string, log *slog.Logger) error {
-	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
-	keep := fs.Bool("keep-config", false, "keep the configuration")
-	dropDB := fs.Bool("database", false, "also drop the SQL Server login and user the setup created")
-	interactive := fs.Bool("interactive", false, "the uninstall screen (what Windows' Apps runs)")
-	fs.Parse(args) //nolint:errcheck
+	keep, dropDB, resume := uninstallArgs(args)
 	p := install.System()
-	if *interactive {
-		return configureCmd([]string{"-config", p.ConfigPath(), "-uninstall"}, log)
+	if resume != nil {
+		return setup(setupArgs{path: p.ConfigPath()}, resume, log)
 	}
 	if !p.Elevated() {
 		return errors.New("uninstalling needs an administrator: run it from an administrator's terminal (Windows) or with sudo (Linux)")
 	}
-	if !*keep {
+	if !keep {
 		// As "Remove the bridge" does: Ask Chief revokes it first.
 		if cfg, err := config.Load(p.ConfigPath()); err == nil {
 			revokeBeforeUninstall(cfg, relay.SelfRevoke, os.Stdout)
 		}
 	}
-	if *dropDB {
+	if dropDB {
 		// The service first, so its login is no longer in use.
 		if p.Installed() && p.Running() {
 			if err := p.Stop(); err != nil {
 				return fmt.Errorf("stopping the service: %w", err)
 			}
 		}
-		if err := dropLogins(p.ConfigPath()); err != nil {
+		if err := removeLoginsCmd(p.ConfigPath(), adminPrompt(), os.Stdout); err != nil {
 			return err
 		}
 	}
-	return install.Uninstall(p, *keep, os.Stdout)
+	return install.Uninstall(p, keep, os.Stdout)
+}
+
+// uninstallArgs are uninstall's flags. --interactive (the command line of
+// every Apps entry since v0.5.6, install.UninstallValues) opens the setup
+// at its uninstall step: resume.
+func uninstallArgs(args []string) (keep, dropDB bool, resume *tui.Resume) {
+	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
+	k := fs.Bool("keep-config", false, "keep the configuration")
+	d := fs.Bool("database", false, "also drop the SQL Server logins the setup created (and the Windows sign-in's), as Remove the bridge does")
+	interactive := fs.Bool("interactive", false, "the uninstall screen (what Windows' Apps runs)")
+	fs.Parse(args) //nolint:errcheck
+	if *interactive {
+		resume = &tui.Resume{Step: "uninstall"}
+	}
+	return *k, *d, resume
 }
 
 // removeDatabaseCmd removes one database without the screen (a server with
@@ -334,24 +345,78 @@ func removeDatabaseCmd(ctx context.Context, s *configure.Session, name string, s
 	return nil
 }
 
-// adminFromEnvOrAsk is the SQL Server administrator's sign-in for the
-// command line: ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD, else asked
-// for (Windows: none is this Windows account).
-func adminFromEnvOrAsk(server string) (string, string) {
-	user, pass := os.Getenv("ASKCHIEF_ADMIN_USER"), os.Getenv("ASKCHIEF_ADMIN_PASSWORD")
-	if user != "" || runtime.GOOS == "windows" {
+// adminPrompt is the SQL Server administrator's sign-in for the command
+// line, asked once per server: ASKCHIEF_ADMIN_USER /
+// ASKCHIEF_ADMIN_PASSWORD, else asked for (Windows: none is this Windows
+// account).
+func adminPrompt() func(server string) (string, string) {
+	return adminFromEnvOrAsk(os.Getenv, runtime.GOOS == "windows", bufio.NewReader(os.Stdin), os.Stdout)
+}
+
+func adminFromEnvOrAsk(getenv func(string) string, windows bool, in *bufio.Reader, out io.Writer) func(server string) (string, string) {
+	type signIn struct{ user, pass string }
+	asked := map[string]signIn{}
+	return func(server string) (string, string) {
+		user, pass := getenv("ASKCHIEF_ADMIN_USER"), getenv("ASKCHIEF_ADMIN_PASSWORD")
+		if user != "" || windows {
+			return user, pass
+		}
+		key := strings.ToLower(server)
+		if a, ok := asked[key]; ok {
+			return a.user, a.pass
+		}
+		fmt.Fprintf(out, "SQL Server administrator login on %s: ", server)
+		line, _ := in.ReadString('\n')
+		user = strings.TrimSpace(line)
+		if pass == "" {
+			fmt.Fprint(out, "Password (shown as you type; or set ASKCHIEF_ADMIN_PASSWORD): ")
+			line, _ = in.ReadString('\n')
+			pass = strings.TrimRight(line, "\r\n")
+		}
+		asked[key] = signIn{user, pass}
 		return user, pass
 	}
-	in := bufio.NewReader(os.Stdin)
-	fmt.Printf("SQL Server administrator login on %s: ", server)
-	line, _ := in.ReadString('\n')
-	user = strings.TrimSpace(line)
-	if pass == "" {
-		fmt.Print("Password (shown as you type; or set ASKCHIEF_ADMIN_PASSWORD): ")
-		line, _ = in.ReadString('\n')
-		pass = strings.TrimRight(line, "\r\n")
+}
+
+// removeLoginsCmd is `uninstall --database`: the bridge's own logins
+// removed from its SQL Servers (configure.Session.RemoveLogins: the same as
+// "Remove the bridge"), each server's administrator sign-in from admin.
+// Any failure is an error, after the others were tried: the uninstall
+// stops before the settings it needs again are deleted.
+func removeLoginsCmd(path string, admin func(server string) (string, string), out io.Writer) error {
+	cfg, err := config.Load(path)
+	if err != nil {
+		return fmt.Errorf("reading the configuration (to find its logins): %w", err)
 	}
-	return user, pass
+	s := &configure.Session{Path: path, Cfg: cfg}
+	return reportLogins(s.RemoveLogins(context.Background(), admin), cfg, out)
+}
+
+// reportLogins says what removing the bridge's logins did, and which
+// databases' logins were left alone (not the bridge's own).
+func reportLogins(done []configure.LoginRemoval, cfg *config.Config, out io.Writer) error {
+	var failed []string
+	for _, d := range done {
+		r := d.Removal
+		switch {
+		case d.Err != nil:
+			failed = append(failed, r.Name)
+			fmt.Fprintf(out, "%s: %v\n", r.Name, d.Err)
+		case r.DropLogin:
+			fmt.Fprintf(out, "%s: dropped the login %s and its user on %s\n", r.Name, r.Login, r.Server)
+		default:
+			fmt.Fprintf(out, "%s: dropped the user %s and its permissions in %s; the login stays while another database uses it\n", r.Name, r.User, r.Database)
+		}
+	}
+	for _, c := range cfg.Connections {
+		if !configure.OwnLogin(c) {
+			fmt.Fprintf(out, "%s: the login %s was not created by the setup; left alone.\n", c.Name, c.User)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("the logins of %s couldn't be removed; nothing else was uninstalled", strings.Join(failed, ", "))
+	}
+	return nil
 }
 
 // revokeBeforeUninstall tells Ask Chief to revoke the bridge before it is
@@ -370,52 +435,6 @@ func revokeBeforeUninstall(cfg *config.Config, revoke func(ctx context.Context, 
 	fmt.Fprintln(out, "Ask Chief revoked the bridge.")
 }
 
-// dropLogins drops, for each connection, the login the setup created (or
-// the Windows service account's login), signing in as an administrator: with
-// Windows authentication as this user, else with the login named by
-// ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD (asked for when not set).
-func dropLogins(path string) error {
-	cfg, err := config.Load(path)
-	if err != nil {
-		return fmt.Errorf("reading the configuration (to find its logins): %w", err)
-	}
-	ctx := context.Background()
-	in := bufio.NewReader(os.Stdin)
-	for _, c := range cfg.Connections {
-		if c.Auth != "windows" && !c.CreatedLogin {
-			fmt.Printf("%s: the login %s was not created by the setup; left alone.\n", c.Name, c.User)
-			continue
-		}
-		admin := c
-		user, pw := "", ""
-		if os.Getenv("ASKCHIEF_ADMIN_USER") != "" || c.Auth != "windows" {
-			admin.Auth = "sql"
-			user, pw = os.Getenv("ASKCHIEF_ADMIN_USER"), os.Getenv("ASKCHIEF_ADMIN_PASSWORD")
-			if user == "" {
-				fmt.Printf("%s: SQL Server administrator login: ", c.Name)
-				line, _ := in.ReadString('\n')
-				user = strings.TrimSpace(line)
-				fmt.Print("Password (shown as you type; or set ASKCHIEF_ADMIN_PASSWORD): ")
-				line, _ = in.ReadString('\n')
-				pw = strings.TrimRight(line, "\r\n")
-			}
-		} else {
-			admin.Auth = "windows"
-		}
-		a, err := db.OpenAdmin(ctx, admin, user, pw)
-		if err != nil {
-			return fmt.Errorf("%s: signing in as an administrator: %w", c.Name, err)
-		}
-		done, err := a.DropLogin(ctx, c.User)
-		a.Close()
-		if err != nil {
-			return fmt.Errorf("%s: %w", c.Name, err)
-		}
-		fmt.Printf("%s: dropped %s\n", c.Name, strings.Join(done, ", "))
-	}
-	return nil
-}
-
 // pauseIfOwnWindow keeps an elevated window open until Enter, so its output
 // can be read (Windows' UAC relaunch opens a window of its own).
 func pauseIfOwnWindow() {
@@ -425,45 +444,61 @@ func pauseIfOwnWindow() {
 	}
 }
 
+// setupArgs are configure's flags.
+type setupArgs struct {
+	path, selection, catalogFile, code, relayURL, removeDB string
+	sqlOnly                                                bool
+}
+
 func configureCmd(args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("configure", flag.ExitOnError)
-	path := fs.String("config", install.UserConfigPath(), "path to the configuration file")
-	selection := fs.String("selection", "", "apply a selection file instead of opening the setup app (unattended)")
-	catalogFile := fs.String("catalog", "", "a signed catalog file to use instead of fetching it from the relay")
-	code := fs.String("code", "", "the bridge's one-time setup code, from Ask Chief's Connectors page (asked for when there is no configuration yet)")
-	relayURL := fs.String("relay", "", "the relay's address (default "+config.DefaultRelayURL+")")
-	resumeFile := fs.String("resume", "", "continue a setup started in an ordinary window (the setup passes it when it continues as administrator)")
-	uninstalling := fs.Bool("uninstall", false, "open on the uninstall screen (uninstall --interactive)")
-	removeDB := fs.String("remove", "", "remove this database from the bridge: its grants revoked, the login and user the setup made dropped (unless shared), the settings saved, the service restarted (signs in with ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD, or asks; Windows: empty is your Windows account)")
-	sqlOnly := fs.Bool("sql-only", false, "with -remove: change nothing on the SQL Server, print its SQL for a DBA")
-	open := fs.String("open", "", "open the setup at a change chosen on Home in an ordinary window: home, database:<name>, add, restart, remove or new-code")
+	var a setupArgs
+	fs.StringVar(&a.path, "config", install.UserConfigPath(), "path to the configuration file")
+	fs.StringVar(&a.selection, "selection", "", "apply a selection file instead of opening the setup app (unattended)")
+	fs.StringVar(&a.catalogFile, "catalog", "", "a signed catalog file to use instead of fetching it from the relay")
+	fs.StringVar(&a.code, "code", "", "the bridge's one-time setup code, from Ask Chief's Connectors page (asked for when there is no configuration yet)")
+	fs.StringVar(&a.relayURL, "relay", "", "the relay's address (default "+config.DefaultRelayURL+")")
+	resumeFile := fs.String("resume", "", "continue in an administrator window where the setup in an ordinary window left off (the setup passes it when it continues as administrator)")
+	fs.StringVar(&a.removeDB, "remove", "", "remove this database from the bridge: its grants revoked, the login and user the setup made dropped (unless shared), the settings saved, the service restarted (signs in with ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD, or asks; Windows: empty is your Windows account)")
+	fs.BoolVar(&a.sqlOnly, "sql-only", false, "with -remove: change nothing on the SQL Server, print its SQL for a DBA")
 	fs.Parse(args) //nolint:errcheck
 	var resume *tui.Resume
-	if *open != "" {
-		r, err := tui.OpenAt(*open)
-		if err != nil {
-			return err
-		}
-		resume = r
-		defer pauseIfOwnWindow()
-	}
 	if *resumeFile != "" {
 		r, err := tui.ReadResume(*resumeFile)
 		if err != nil {
 			return fmt.Errorf("continuing the setup: %w", err)
 		}
 		resume = r
-		defer giveBack(*path)
+		defer giveBack(a.path)
 		defer pauseIfOwnWindow()
 	}
-	if *path == serviceConfigPath() {
+	return setup(a, resume, log)
+}
+
+// homeIdentity is what Home says of the bridge: enrolled, and its name and
+// organization's. An ordinary window that can't read the service's
+// configuration (locked) has them from the service's public status, when
+// it can read that; the configuration itself is never given them, so no
+// stand-in for its token can reach Ask Chief.
+func homeIdentity(cfg *config.Config, public *status.Public, locked bool) (enrolled bool, name, org string) {
+	if public != nil {
+		return true, public.Bridge, public.Organization
+	}
+	return cfg.BridgeToken != "" || locked, cfg.BridgeName, cfg.OrgName
+}
+
+// setup opens the setup app (or applies a selection, or removes a
+// database) on the configuration at a.path, picking up at resume when
+// given.
+func setup(a setupArgs, resume *tui.Resume, log *slog.Logger) error {
+	if a.path == serviceConfigPath() {
 		// The installed service's configuration (an administrator changing
 		// it): passwords protected for the service, not this user.
 		secret.UseMachineScope()
 	}
 	p := install.System()
-	serviceConfig := *path == serviceConfigPath() && p.Installed()
-	cfg, fresh, err := loadConfig(*path, *relayURL)
+	serviceConfig := a.path == serviceConfigPath() && p.Installed()
+	cfg, fresh, err := loadConfig(a.path, a.relayURL)
 	locked := false
 	var unreadable *config.UnreadableError
 	if err != nil && serviceConfig && !p.Elevated() && !errors.As(err, &unreadable) {
@@ -481,7 +516,6 @@ func configureCmd(args []string, log *slog.Logger) error {
 		// shows it as it would from the service's own files.
 		if pub, err := status.ReadPublic(install.PublicStatusPath()); err == nil {
 			public, locked = &pub, false
-			cfg.BridgeName, cfg.OrgName, cfg.BridgeToken = pub.Bridge, pub.Organization, "public"
 		}
 	} else if serviceConfig && p.Elevated() {
 		// Compatibility: drop after v0.7.0. An install made by v0.5.0–v0.5.5
@@ -494,30 +528,30 @@ func configureCmd(args []string, log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	s := &configure.Session{Path: *path, Cfg: cfg, Log: log}
-	if *catalogFile != "" {
-		c, err := catalog.ReadSigned(*catalogFile)
+	s := &configure.Session{Path: a.path, Cfg: cfg, Log: log}
+	if a.catalogFile != "" {
+		c, err := catalog.ReadSigned(a.catalogFile)
 		if err != nil {
 			return err
 		}
-		s.UseCatalog(c, "file "+*catalogFile)
+		s.UseCatalog(c, "file "+a.catalogFile)
 	}
-	if *removeDB != "" {
-		if locked {
+	if a.removeDB != "" {
+		if locked || public != nil {
 			return errors.New("removing a database needs an administrator: run it from an administrator's terminal (Windows) or with sudo (Linux)")
 		}
 		var restart func() error
 		if serviceConfig {
 			restart = func() error { return restartService(p) }
 		}
-		return removeDatabaseCmd(ctx, s, *removeDB, *sqlOnly, adminFromEnvOrAsk, restart, os.Stdout)
+		return removeDatabaseCmd(ctx, s, a.removeDB, a.sqlOnly, adminPrompt(), restart, os.Stdout)
 	}
-	live := &tui.Live{Path: *path, Cfg: cfg, Session: s, Version: version, Public: public}
-	if *selection != "" {
+	live := &tui.Live{Path: a.path, Cfg: cfg, Session: s, Version: version, Public: public}
+	if a.selection != "" {
 		// Unattended: enroll with the code first (when given), then apply.
-		if strings.TrimSpace(*code) != "" {
+		if strings.TrimSpace(a.code) != "" {
 			ectx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			e, err := live.Enroll(ectx, *code)
+			e, err := live.Enroll(ectx, a.code)
 			cancel()
 			if err != nil {
 				return err
@@ -526,24 +560,24 @@ func configureCmd(args []string, log *slog.Logger) error {
 		} else if fresh {
 			return errors.New("no configuration yet: give the bridge's setup code (-code) from Ask Chief's Connectors page")
 		}
-		return configure.RunUnattended(ctx, s, *selection, os.Stdout)
+		return configure.RunUnattended(ctx, s, a.selection, os.Stdout)
 	}
-	if strings.TrimSpace(*code) != "" {
+	if strings.TrimSpace(a.code) != "" {
 		// A new code (re)enrolls: this server becomes the bridge it names.
 		cfg.BridgeID, cfg.BridgeToken = "", ""
 	}
+	enrolled, name, org := homeIdentity(cfg, public, locked)
 	opts := tui.Options{
 		Backend:    live,
-		Enrolled:   cfg.BridgeToken != "" || locked,
+		Enrolled:   enrolled,
 		Locked:     locked,
-		BridgeName: cfg.BridgeName, OrgName: cfg.OrgName,
-		Code:      strings.TrimSpace(*code),
-		Uninstall: *uninstalling,
-		Windows:   runtime.GOOS == "windows",
-		Resume:    resume,
+		BridgeName: name, OrgName: org,
+		Code:    strings.TrimSpace(a.code),
+		Windows: runtime.GOOS == "windows",
+		Resume:  resume,
 	}
 	opts.Elevated = p.Elevated()
-	opts.Service, opts.Elevation, live.InstallService = serviceChoice(ctx, *path, opts.Elevated, inContainer(os.Getenv, fileExists))
+	opts.Service, opts.Elevation, live.InstallService = serviceChoice(ctx, a.path, opts.Elevated, inContainer(os.Getenv, fileExists))
 	if serviceConfig {
 		// The installed service's own settings: shown with its state, and
 		// it restarts to take new ones (the bridge never runs here too).
@@ -563,23 +597,10 @@ func configureCmd(args []string, log *slog.Logger) error {
 	}
 	if (opts.Service != "" || serviceConfig) && !opts.Elevated {
 		// "Continue as administrator": this setup again, elevated, resuming
-		// where this one stands.
+		// where this one stands (tui.Resume, in a file).
 		opts.CanElevate = true
 		live.Relaunch = func(at []string) error {
-			args := append([]string{"configure", "-config", *path}, at...)
-			if *catalogFile != "" {
-				args = append(args, "-catalog", *catalogFile)
-			}
-			if *relayURL != "" {
-				args = append(args, "-relay", *relayURL)
-			}
-			// Windows: the administrator window opens on its own and this
-			// one ends at once; Linux: sudo runs it here, then this ends.
-			err := install.StartElevated(args...)
-			if errors.Is(err, install.ErrDeclined) {
-				return tui.ErrDeclined
-			}
-			return err
+			return relaunch(a, at, install.StartElevated)
 		}
 		live.RelaunchDetached = install.OwnWindow()
 	}
@@ -609,9 +630,28 @@ func configureCmd(args []string, log *slog.Logger) error {
 	// container): the bridge runs in the foreground from here.
 	if runsHere(app.RunHere(), opts.Service, opts.ServiceInstalled, cfg) {
 		fmt.Println("The bridge is running. Press Ctrl+C to stop it.")
-		return run(ctx, *path, log)
+		return run(ctx, a.path, log)
 	}
 	return nil
+}
+
+// relaunch starts this setup again as an administrator (start: UAC or
+// sudo) on the same configuration, catalog and relay, with at (-resume
+// FILE). Windows: the administrator window opens on its own and this one
+// ends at once; Linux: sudo runs it here, then this ends.
+func relaunch(a setupArgs, at []string, start func(args ...string) error) error {
+	args := append([]string{"configure", "-config", a.path}, at...)
+	if a.catalogFile != "" {
+		args = append(args, "-catalog", a.catalogFile)
+	}
+	if a.relayURL != "" {
+		args = append(args, "-relay", a.relayURL)
+	}
+	err := start(args...)
+	if errors.Is(err, install.ErrDeclined) {
+		return tui.ErrDeclined
+	}
+	return err
 }
 
 // serviceChoice is what the "Run the bridge" screen offers on this machine:
@@ -650,15 +690,18 @@ func serviceChoice(ctx context.Context, path string, elevated, container bool) (
 	}
 }
 
-// giveBack returns a setup's files that root wrote (continued with sudo) to
-// the user who started it.
 // setupFiles are what an elevated setup may have made in the user's own
 // folder, given back to the user (giveBack): the settings, their lock file,
-// and the folder.
+// and the folder. The installed service's are never the user's: none.
 func setupFiles(path string) []string {
+	if path == serviceConfigPath() {
+		return nil
+	}
 	return []string{path, config.LockPath(path), filepath.Dir(path)}
 }
 
+// giveBack returns a setup's files that root wrote (continued with sudo) to
+// the user who started it.
 func giveBack(path string) {
 	uid, gid := os.Getenv("SUDO_UID"), os.Getenv("SUDO_GID")
 	if runtime.GOOS != "linux" || uid == "" {

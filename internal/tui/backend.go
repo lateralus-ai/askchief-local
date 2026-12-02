@@ -84,9 +84,11 @@ type Backend interface {
 	// CheckAdmin signs in as an administrator to a database's server, and
 	// changes nothing: the sign-in checked before anything is removed.
 	CheckAdmin(ctx context.Context, name, adminUser, adminPass string) error
-	// DropLogin drops the SQL Server login (and its user) the setup created
-	// for a database, signing in as an administrator.
-	DropLogin(ctx context.Context, name, adminUser, adminPass string) error
+	// RemoveLogins removes the bridge's own logins from its SQL Servers
+	// (configure.Session.RemoveLogins: a login shared by several databases
+	// goes with the last of them), signing in as an administrator
+	// (adminUser empty: this Windows account).
+	RemoveLogins(ctx context.Context, adminUser, adminPass string) []configure.LoginRemoval
 	// SelfRevoke tells Ask Chief to revoke this bridge.
 	SelfRevoke(ctx context.Context) error
 	// ForgetLocal deletes the bridge's settings from this server; the next
@@ -137,10 +139,9 @@ type Live struct {
 	// Uninstall stops and uninstalls the service as an administrator; nil:
 	// no service here.
 	Uninstall func() error
-	// Relaunch starts the setup elevated with these arguments (-open <step>,
-	// or -resume <file>) and waits for it (install.Elevate); nil: not
-	// offered here. With a file, declined is told apart by it: the resumed
-	// run deletes it first.
+	// Relaunch starts the setup elevated with these arguments (-resume
+	// <file>) and waits for it (install.Elevate); nil: not offered here.
+	// Declined is told apart by the file: the resumed run deletes it first.
 	Relaunch func(at []string) error
 	// HandoffDir is where a resume file is written; empty: the user's own
 	// cache folder.
@@ -196,18 +197,8 @@ func (l *Live) CheckAdmin(ctx context.Context, name, adminUser, adminPass string
 	return a.Close()
 }
 
-func (l *Live) DropLogin(ctx context.Context, name, adminUser, adminPass string) error {
-	a, c, err := l.openAdmin(ctx, name, adminUser, adminPass)
-	if err != nil {
-		return err
-	}
-	defer a.Close()
-	login := c.User
-	if c.Auth == "windows" {
-		login = configure.WindowsServiceAccount
-	}
-	_, err = a.DropLogin(ctx, login)
-	return err
+func (l *Live) RemoveLogins(ctx context.Context, adminUser, adminPass string) []configure.LoginRemoval {
+	return l.Session.RemoveLogins(ctx, func(string) (string, string) { return adminUser, adminPass })
 }
 
 func (l *Live) Removal(name string) (*configure.Removal, error) { return l.Session.Removal(name) }
@@ -471,15 +462,12 @@ func (l *Live) handoffDir() (string, error) {
 	return filepath.Join(dir, "AskChief"), nil
 }
 
-// ContinueElevated starts this setup again as an administrator at r. A
-// change chosen on Home goes as arguments (-open); the setup's own state
-// (a sign-in's reading) in a file of the user's own.
+// ContinueElevated starts this setup again as an administrator at r,
+// handed over in a file of the user's own (-resume): a change chosen on Home
+// and the setup's own state (a sign-in's reading) alike.
 func (l *Live) ContinueElevated(r Resume) error {
 	if l.Relaunch == nil {
 		return errors.New("not available here")
-	}
-	if at, ok := r.openArg(); ok {
-		return l.Relaunch([]string{"-open", at})
 	}
 	b, err := json.Marshal(r)
 	if err != nil {

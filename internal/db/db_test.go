@@ -154,3 +154,15 @@ func TestDSNAcceptsTLS10(t *testing.T) {
 		t.Fatalf("tlsmin %q in %s", got, d)
 	}
 }
+
+func TestRevokedAlready(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"mssql: Cannot find the object 'PLWO', because it does not exist or you do not have permission.":                     true,
+		`mssql: Cannot find the user 'NT SERVICE\askchief-bridge', because it does not exist or you do not have permission.`: true,
+		"mssql: The server principal \"sa\" is not able to access the database":                                              false,
+	} {
+		if got := revokedAlready(errors.New(msg)); got != want {
+			t.Errorf("%q: %v", msg, got)
+		}
+	}
+}

@@ -139,3 +139,56 @@ func TestApplyingTheServicesSettingsRestartsIt(t *testing.T) {
 		t.Fatal("runs here")
 	}
 }
+
+// Every step a change on Home hands to the administrator window opens it
+// right at that change, and uninstall (Windows' Apps) at its own screen.
+func TestEveryHomeStepResumesAtItsChange(t *testing.T) {
+	for _, c := range []struct {
+		r    Resume
+		scr  screen
+		did  string
+		sees string
+	}{
+		{Resume{Step: "home"}, scrHome, "", "Databases this bridge reads"},
+		{Resume{Step: "add"}, scrServer, "", "Database server"},
+		{Resume{Step: "restart"}, scrHome, "restart", "The service was restarted."},
+		{Resume{Step: "stop"}, scrHome, "stop", "The service was stopped"},
+		{Resume{Step: "start"}, scrHome, "", ""}, // running already
+		{Resume{Step: "remove"}, scrRemove, "", "type the bridge's name"},
+		{Resume{Step: "new-code"}, scrCode, "", ""},
+		{Resume{Step: "db", Conn: "BDEMO"}, scrSignin, "", ""},
+		{Resume{Step: "remove-db", Conn: "BDEMO"}, scrRemoveDB, "", ""},
+		{Resume{Step: "edit-server", Conn: "BDEMO"}, scrServer, "", ""},
+		{Resume{Step: "rotate", Conn: "BDEMO"}, scrDB, "restart,rotate:BDEMO", "rotates the password of askchief now"},
+		{Resume{Step: "db", Conn: "NOPE"}, scrHome, "", "doesn't read a database named NOPE"},
+		{Resume{Step: "uninstall"}, scrRemove, "", "Uninstall the Ask Chief bridge"},
+	} {
+		t.Run(c.r.Step+":"+c.r.Conn, func(t *testing.T) {
+			f := installedConns()
+			f.conns[0].CreatedLogin, f.conns[0].Auth, f.conns[0].Login = true, "sql", "askchief"
+			var did []string
+			r := c.r
+			m := newApp(f, Options{Enrolled: true, BridgeName: "Office server", Windows: true, ServiceInstalled: true,
+				ServiceConfig: true, ServiceState: func() string { return "running" }, Elevated: true, Resume: &r,
+				RestartService: func() error { did = append(did, "restart"); return nil },
+				StopService:    func() error { did = append(did, "stop"); return nil },
+				StartService:   func() error { did = append(did, "start"); return nil }})
+			drain(m, m.Init())
+			did = append(did, f.rotateSoon...)
+			for i, d := range did {
+				if d == "BDEMO" {
+					did[i] = "rotate:BDEMO"
+				}
+			}
+			if m.scr != c.scr || strings.Join(did, ",") != c.did {
+				t.Fatalf("screen %v (want %v), did %v:\n%s", m.scr, c.scr, did, m.View())
+			}
+			if c.sees != "" {
+				see(t, m, c.sees)
+			}
+			if m.uninstalling != (c.r.Step == "uninstall") {
+				t.Fatalf("uninstalling %v", m.uninstalling)
+			}
+		})
+	}
+}

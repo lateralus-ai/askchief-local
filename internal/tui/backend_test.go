@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
 	"github.com/lateralus-ai/askchief-local/internal/status"
@@ -128,42 +131,39 @@ func TestContinueElevatedDetachedEndsAtOnce(t *testing.T) {
 	}
 }
 
-// A change chosen on Home goes to the administrator window as arguments:
-// nothing is written anywhere (the service's folder, read-only from an
-// ordinary window, included).
-func TestAChangeOnHomeIsHandedOverAsArguments(t *testing.T) {
+// Every change chosen on Home goes to the administrator window the one way
+// the setup's own state does: a file in the user's own folder (-resume),
+// never anything beside the configuration (the service's folder is
+// read-only from an ordinary window), read back and deleted there.
+func TestAChangeOnHomeIsHandedOverInAResumeFile(t *testing.T) {
 	cfgDir, mine := t.TempDir(), t.TempDir()
-	var got [][]string
-	l := &Live{Path: filepath.Join(cfgDir, "config.json"), HandoffDir: mine, RelaunchDetached: true,
-		Relaunch: func(at []string) error { got = append(got, at); return nil }}
-	for _, r := range []Resume{{Step: "home"}, {Step: "db", Conn: "BDEMO"}, {Step: "add"}, {Step: "restart"}, {Step: "remove"}} {
+	steps := []Resume{{Step: "home"}, {Step: "add"}, {Step: "restart"}, {Step: "stop"}, {Step: "start"},
+		{Step: "remove"}, {Step: "new-code"}, {Step: "db", Conn: "BDEMO"}, {Step: "remove-db", Conn: "BDEMO"},
+		{Step: "edit-server", Conn: "BDEMO"}, {Step: "rotate", Conn: "BDEMO"}, {Step: "uninstall"}}
+	var got []Resume
+	l := &Live{Path: filepath.Join(cfgDir, "config.json"), HandoffDir: mine,
+		Relaunch: func(at []string) error {
+			if len(at) != 2 || at[0] != "-resume" {
+				t.Fatalf("arguments %v", at)
+			}
+			r, err := ReadResume(at[1])
+			if err == nil {
+				got = append(got, *r)
+			}
+			return err
+		}}
+	for _, r := range steps {
 		if err := l.ContinueElevated(r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := "-open home|-open database:BDEMO|-open add|-open restart|-open remove"
-	var have []string
-	for _, at := range got {
-		have = append(have, strings.Join(at, " "))
-	}
-	if strings.Join(have, "|") != want {
-		t.Fatalf("arguments %v", have)
+	for i, r := range steps {
+		if got[i].Step != r.Step || got[i].Conn != r.Conn {
+			t.Fatalf("%+v came back as %+v", r, got[i])
+		}
 	}
 	if left := append(files(t, mine), files(t, cfgDir)...); len(left) != 0 {
-		t.Fatalf("wrote %v", left)
-	}
-	// And the administrator window reads them back.
-	for _, at := range []string{"home", "database:BDEMO", "add", "restart", "remove"} {
-		r, err := OpenAt(at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if back, _ := r.openArg(); back != at {
-			t.Fatalf("%q came back as %q", at, back)
-		}
-	}
-	if _, err := OpenAt("database:"); err == nil {
-		t.Fatal("a database with no name was taken")
+		t.Fatalf("left %v", left)
 	}
 }
 
@@ -203,5 +203,27 @@ func TestAStartedAdministratorWindowEndsThisOne(t *testing.T) {
 	}
 	if !quits(cmd) {
 		t.Fatal("not a quit")
+	}
+}
+
+// An ordinary window on the service's public status has no token: Home's
+// link check and Remove's revoke ask Ask Chief nothing (there is no
+// stand-in token to send).
+func TestThePublicStatusNeverReachesAskChief(t *testing.T) {
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked++ }))
+	defer srv.Close()
+	cfg := &config.Config{RelayURL: srv.URL, Connections: []config.Connection{}}
+	path := filepath.Join(t.TempDir(), "config.json")
+	l := &Live{Path: path, Cfg: cfg, Session: &configure.Session{Path: path, Cfg: cfg},
+		Public: &status.Public{Bridge: "GCP Test", Organization: "Lateralus"}}
+	if err := l.CheckLink(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SelfRevoke(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 0 || cfg.BridgeToken != "" {
+		t.Fatalf("asked Ask Chief %d times; token %q", asked, cfg.BridgeToken)
 	}
 }

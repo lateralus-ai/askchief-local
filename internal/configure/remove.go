@@ -77,25 +77,86 @@ func (s *Session) RemoveDatabase(ctx context.Context, name, adminUser, adminPass
 		return nil, err
 	}
 	var c config.Connection
+	s.mu.Lock()
 	for _, o := range s.Cfg.Connections {
 		if o.Name == r.Name {
 			c = o
 		}
 	}
+	s.mu.Unlock()
 	admin := c
 	admin.Auth = "sql"
 	if strings.TrimSpace(adminUser) == "" {
 		admin.Auth = "windows"
 	}
-	a, err := db.OpenAdmin(ctx, admin, adminUser, adminPass)
-	if err != nil {
-		return nil, fmt.Errorf("signing in to %s as an administrator: %w", c.Server, err)
+	run := s.RunRemoval
+	if run == nil {
+		run = runRemoval
 	}
-	defer a.Close()
-	if err := a.Remove(ctx, r.Login, r.Statements); err != nil {
-		return nil, fmt.Errorf("removing the bridge's access to %s (the settings are unchanged): %w", c.Database, err)
+	if err := run(ctx, admin, adminUser, adminPass, r.Login, r.Statements); err != nil {
+		return nil, fmt.Errorf("removing the bridge's access to %s on %s (the settings are unchanged): %w", c.Database, c.Server, err)
 	}
 	return r, s.Forget(name)
+}
+
+func runRemoval(ctx context.Context, admin config.Connection, adminUser, adminPass, login string, statements []string) error {
+	a, err := db.OpenAdmin(ctx, admin, adminUser, adminPass)
+	if err != nil {
+		return fmt.Errorf("signing in to %s as an administrator: %w", admin.Server, err)
+	}
+	defer a.Close()
+	return a.Remove(ctx, login, statements)
+}
+
+// OwnLogin reports whether the connection's login is the bridge's own: one
+// the setup created, or the Windows sign-in's (the service's account,
+// WindowsServiceAccount). Removing the bridge removes those; any other
+// login is its owner's, and is left alone.
+func OwnLogin(c config.Connection) bool { return c.CreatedLogin || c.Auth == "windows" }
+
+// LoginRemoval is one database's part of removing the bridge's logins:
+// what was (or would have been) removed, and why it failed if it did.
+type LoginRemoval struct {
+	Removal *Removal
+	Err     error
+}
+
+// RemoveLogins removes the bridge's own logins (OwnLogin) from its SQL
+// Servers, database by database, each as "Remove this database" does
+// (RemoveDatabase): its grants revoked, its user dropped, and its login
+// dropped once no database left in the settings signs in with it, so a
+// login shared by several databases goes with the last of them. admin is
+// the administrator's sign-in for a server (user empty: this Windows
+// account). Each database removed is forgotten; one that fails stays (its
+// login, if shared, then stays too) and the others go on. Databases with
+// another login are left as they are.
+//
+// It is the one way the bridge's logins are removed: "Remove the bridge",
+// Windows' uninstall screen and `uninstall --database`.
+func (s *Session) RemoveLogins(ctx context.Context, admin func(server string) (user, pass string)) []LoginRemoval {
+	var names []string
+	s.mu.Lock()
+	for _, c := range s.Cfg.Connections {
+		if OwnLogin(c) {
+			names = append(names, c.Name)
+		}
+	}
+	s.mu.Unlock()
+	var out []LoginRemoval
+	for _, name := range names {
+		r, err := s.Removal(name)
+		if err != nil {
+			out = append(out, LoginRemoval{Removal: &Removal{Name: name}, Err: err})
+			continue
+		}
+		user, pass := admin(r.Server)
+		if done, err := s.RemoveDatabase(ctx, name, user, pass); err != nil {
+			out = append(out, LoginRemoval{Removal: r, Err: err})
+		} else {
+			out = append(out, LoginRemoval{Removal: done})
+		}
+	}
+	return out
 }
 
 // Forget removes the database from the bridge's settings: Ask Chief stops
