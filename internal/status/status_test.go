@@ -1,8 +1,10 @@
 package status
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -40,5 +42,41 @@ func TestWriteReadHealthy(t *testing.T) {
 		if ok != c.ok || !strings.Contains(why, c.want) {
 			t.Errorf("Healthy(%+v) = %v %q, want %v ~%q", c.state, ok, why, c.ok, c.want)
 		}
+	}
+}
+
+// Two writers (the service and a bridge run by hand) each write a
+// temporary file of their own: one held open never stops the other, and
+// none is left behind.
+func TestWritersNeverShareATemporaryFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "status.json")
+	held, err := os.Create(path + ".tmp") // what another writer used to hold
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	var wg sync.WaitGroup
+	errs := make(chan error, 20)
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- Write(path, State{Connected: i%2 == 0, Version: "v"})
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Read(path); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, "status.json.*.tmp"))
+	if len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
 	}
 }

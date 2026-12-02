@@ -31,6 +31,8 @@ type Resume struct {
 	Fast     bool            `json:"fast,omitempty"`
 	Changing bool            `json:"changing,omitempty"`
 	FromHome bool            `json:"from_home,omitempty"`
+	// Conn is the database a "db" step changes.
+	Conn string `json:"conn,omitempty"`
 }
 
 // ResumeJob is one of several databases being set up together.
@@ -114,8 +116,29 @@ func (m *Model) Continued() bool { return m.continued }
 // resume picks up an elevated run where the ordinary window left off.
 func (m *Model) resume(r Resume) tea.Cmd {
 	m.fast, m.changing, m.fromHome = r.Fast, r.Changing, r.FromHome
-	if r.Step == "scan" {
+	// A change chosen on Home in an ordinary window: right there.
+	switch r.Step {
+	case "scan":
 		return m.startScan()
+	case "home":
+		m.scr = scrHome
+		return m.homeScan()
+	case "db", "add":
+		m.scr, m.homeCursor = scrHome, len(m.be.Connections())+len(m.remaining())
+		for i, c := range m.be.Connections() {
+			if r.Step == "db" && c.Name == r.Conn {
+				m.homeCursor = i
+			}
+		}
+		_, cmd := m.homeKey("enter")
+		return cmd
+	case "restart":
+		m.scr = scrHome
+		return m.restart()
+	case "remove":
+		m.scr = scrHome
+		m.toRemove()
+		return nil
 	}
 	m.draft = r.Draft
 	m.server.SetValue(r.Draft.Server)

@@ -357,6 +357,9 @@ func (m *Model) help() string {
 		if m.canInstallFromHome() {
 			return "↑↓ move · Enter open · i install the service · r remove the bridge · q quit"
 		}
+		if m.restartService != nil {
+			return "↑↓ move · Enter open · R restart the service · r remove the bridge · q quit"
+		}
 		return "↑↓ move · Enter open · r remove the bridge from this server · q quit"
 	case scrRemove:
 		return "Tab next field · Enter continue · Esc back"
@@ -455,6 +458,21 @@ func (m *Model) viewHome() string {
 	if m.orgName != "" {
 		b.WriteString(field("Organization", m.orgName, false) + "\n")
 	}
+	if m.serviceState != nil {
+		state := m.serviceState()
+		if state == "running" {
+			state = sOK.Render("✓ running")
+		}
+		b.WriteString(field("Service", state, false) + "\n")
+	}
+	if m.locked {
+		// The service's files can't be read from this window.
+		b.WriteString("\n" + indent(sDim.Render(wrap("The details need an administrator: choose what to do, and Windows asks for permission for it.", m.textWidth()-4)), 2) + "\n")
+		b.WriteString("\n  " + sTitle.Render("Databases this bridge reads") + "\n")
+		b.WriteString(m.item(m.homeCursor == 0, "See and change the databases") + "\n")
+		b.WriteString(m.item(m.homeCursor == 1, "+ Add a database"))
+		return b.String()
+	}
 	st := m.be.Status()
 	if st.Revoked {
 		b.WriteString(field("Registered", sErr.Render("✗ revoked in Ask Chief"), false) + "\n")
@@ -465,7 +483,7 @@ func (m *Model) viewHome() string {
 	if st.Version != "" || st.Update != "" {
 		line := st.Version
 		if st.Update != "" {
-			line = strings.TrimPrefix(line+" · "+sWarn.Render(st.Update), " · ")
+			line = strings.TrimPrefix(line+" · "+sDim.Render(st.Update), " · ")
 		}
 		b.WriteString(field("Version", line, false) + "\n")
 	}
@@ -508,6 +526,8 @@ func (m *Model) runningLine(st Status) string {
 	switch {
 	case st.Revoked:
 		return sErr.Render("✗ this bridge was revoked in Ask Chief: remove it (r) and set it up again with a new code")
+	case st.Online && m.serviceConfig:
+		return sOK.Render("● online as a service")
 	case st.Online && m.serviceInstalled && m.service != "":
 		return sOK.Render("● online as a " + m.service)
 	case st.Online && m.service == "":
@@ -515,7 +535,7 @@ func (m *Model) runningLine(st Status) string {
 	case st.Online:
 		return sOK.Render("● online in a window")
 	case m.serviceInstalled || st.Unreachable:
-		return sWarn.Render("● offline: " + reason())
+		return "● offline: " + reason()
 	case m.service == "":
 		return sDim.Render("not yet: start the bridge to connect it")
 	case len(m.be.Connections()) == 0:

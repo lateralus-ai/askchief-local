@@ -88,6 +88,18 @@ type Options struct {
 	Elevated, CanElevate bool
 	// Resume: an elevated run picks up here.
 	Resume *Resume
+	// RestartService, when set, is how the installed service takes the new
+	// settings: it runs once they are applied, before the Done screen, which
+	// then says so. With it the bridge never runs in this window.
+	RestartService func() error
+	// ServiceConfig: this is the installed service's own configuration. From
+	// an ordinary window, each change on Home starts this setup again as an
+	// administrator, right at that change. ServiceState is the service's
+	// state ("running", "stopped", ...). Locked: the configuration can't be
+	// read from this window (Home shows the service's state alone).
+	ServiceConfig bool
+	ServiceState  func() string
+	Locked        bool
 }
 
 // Run choices on the "Run the bridge" screen.
@@ -195,6 +207,10 @@ type Model struct {
 	result             *configure.Result
 	verifyOnly         bool
 	finish             string
+	restartService     func() error
+	serviceConfig      bool
+	serviceState       func() string
+	locked             bool
 	service, elevation string
 	runOpt             int
 	// installed / runHere: what the "Run the bridge" screen did.
@@ -215,7 +231,8 @@ type Model struct {
 func New(ctx context.Context, o Options) *Model {
 	host, _ := os.Hostname()
 	m := &Model{be: o.Backend, ctx: ctx, windows: o.Windows, enrolled: o.Enrolled, hostname: host,
-		bridgeName: o.BridgeName, orgName: o.OrgName, finish: o.Finish,
+		bridgeName: o.BridgeName, orgName: o.OrgName, finish: o.Finish, restartService: o.RestartService,
+		serviceConfig: o.ServiceConfig, serviceState: o.ServiceState, locked: o.Locked,
 		service: o.Service, elevation: o.Elevation, serviceInstalled: o.ServiceInstalled,
 		elevated: o.Elevated, canElevate: o.CanElevate, startResume: o.Resume}
 	m.code = input("ACB-XXXX-XXXX-XXXX-XXXX-XXXX", false)
@@ -391,7 +408,23 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.batchInspected(msg)
 		return m, nil
 	case batchAppliedMsg:
-		m.batchApplied(msg)
+		return m, m.batchApplied(msg)
+	case homeRestartedMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.err = "The service couldn't be restarted: " + msg.err.Error()
+		} else {
+			m.notice = "The service was restarted."
+		}
+		return m, nil
+	case restartedMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.finish = "The new settings are saved, but the service couldn't be restarted (" + msg.err.Error() + "): run askchief-bridge restart as an administrator."
+		} else {
+			m.finish = "The service was restarted with the new settings."
+		}
+		m.scr = scrDone
 		return m, nil
 	case batchLoginMsg:
 		m.busy = ""
@@ -516,8 +549,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.deferLogin() && !m.verifyOnly {
 			// Nothing was changed on the SQL Server yet (the login is made
 			// after the install): no "applied" screen, on to the install.
-			m.afterApplied()
-			return m, nil
+			return m, m.afterApplied()
 		}
 		m.scr = scrApplied
 		return m, nil
@@ -604,7 +636,7 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.dbaKey(k)
 	case scrApplied:
 		if s == "enter" {
-			m.afterApplied()
+			return m, m.afterApplied()
 		}
 		return m, nil
 	case scrRun:
@@ -641,12 +673,50 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // afterApplied goes on from the changes applied: to installing the
 // bridge, or straight to the end.
-func (m *Model) afterApplied() {
-	if m.service != "" && (!m.laterRun || m.anyDefer()) {
+func (m *Model) afterApplied() tea.Cmd {
+	switch {
+	case m.restartService != nil:
+		// The installed service's settings: it restarts to take them, and
+		// the bridge never runs in this window too.
+		m.busy, m.err = "Restarting the service…", ""
+		restart := m.restartService
+		return func() tea.Msg { return restartedMsg{restart()} }
+	case m.service != "" && (!m.laterRun || m.anyDefer()):
 		m.scr, m.runOpt, m.err = scrRun, runInstall, ""
-	} else {
+	default:
 		m.scr = scrDone
 	}
+	return nil
+}
+
+type (
+	restartedMsg     struct{ err error }
+	homeRestartedMsg struct{ err error }
+)
+
+// needsAdmin says whether a change on Home must start this setup again as
+// an administrator: the installed service's configuration, from an
+// ordinary window.
+func (m *Model) needsAdmin() bool {
+	return m.serviceConfig && !m.elevated && m.canElevate
+}
+
+// asAdmin starts this setup again as an administrator, at r: the
+// administrator window opens right at that change, not on Home.
+func (m *Model) asAdmin(r Resume) tea.Cmd {
+	m.err, m.notice = "", ""
+	m.pending = &r
+	return m.continueElevated(r)
+}
+
+// restart restarts the installed service from Home.
+func (m *Model) restart() tea.Cmd {
+	if m.needsAdmin() {
+		return m.asAdmin(Resume{Step: "restart"})
+	}
+	m.busy, m.err, m.notice = "Restarting the service…", "", ""
+	restart := m.restartService
+	return func() tea.Msg { return homeRestartedMsg{restart()} }
 }
 
 // createdLogins are the databases whose SQL login the setup created (the
@@ -773,6 +843,9 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 	conns := m.be.Connections()
 	rem := m.remaining()
 	n := len(conns) + len(rem) + 1 // + the systems found, + "Add a database"
+	if m.locked {
+		n = 2 // "See and change the databases", "Add a database"
+	}
 	switch s {
 	case "up", "k":
 		if m.homeCursor > 0 {
@@ -784,6 +857,19 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		m.err = ""
+		if m.needsAdmin() {
+			// As an administrator, right at the database chosen (or adding
+			// one): the administrator window opens there.
+			switch {
+			case m.locked && m.homeCursor == 0:
+				return m, m.asAdmin(Resume{Step: "home"})
+			case m.locked, m.homeCursor >= len(conns)+len(rem):
+				return m, m.asAdmin(Resume{Step: "add"})
+			case m.homeCursor < len(conns):
+				return m, m.asAdmin(Resume{Step: "db", Conn: conns[m.homeCursor].Name})
+			}
+			return m, m.asAdmin(Resume{Step: "home"})
+		}
 		if m.homeCursor < len(conns) {
 			c := conns[m.homeCursor]
 			m.fast, m.batch, m.keepAdmin = false, nil, false
@@ -820,8 +906,15 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 		m.database.SetValue("")
 		return m, m.toConnection()
 	case "r":
+		if m.needsAdmin() {
+			return m, m.asAdmin(Resume{Step: "remove"})
+		}
 		m.toRemove()
 		return m, nil
+	case "R":
+		if m.restartService != nil {
+			return m, m.restart()
+		}
 	case "i":
 		if m.canInstallFromHome() {
 			m.err, m.notice = "", ""

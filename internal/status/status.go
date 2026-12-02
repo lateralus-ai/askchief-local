@@ -29,17 +29,40 @@ func PathFor(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "status.json")
 }
 
+// renameTries is how often a write tries to put its file in place.
+const renameTries = 10
+
 // Write records the state (atomically, readable by the owner only).
 func Write(path string, s State) error {
 	b, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	// A name of its own for each write: two writers (a service and a bridge
+	// run by hand, say) never write the same temporary file.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	f.Close()
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	// Windows refuses to replace a file another rename (or a reader) holds
+	// that instant ("Access is denied"): a moment later it can.
+	for try := 1; ; try++ {
+		err = os.Rename(tmp, path)
+		if err == nil || try == renameTries {
+			break
+		}
+		time.Sleep(time.Duration(try) * 10 * time.Millisecond)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 // Read reads the state; a missing file means the bridge never ran.

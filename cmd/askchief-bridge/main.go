@@ -152,98 +152,27 @@ Source and how to verify this program: https://github.com/lateralus-ai/askchief-
 // as a service. (A terminal screen replaces the console prompts here.)
 func setupCmd(log *slog.Logger) error {
 	p := install.System()
-	home := serviceHome(p, elevation{start: install.StartElevated, wait: install.Elevate, ownWindow: install.OwnWindow()})
-	if home == nil {
-		return configureCmd([]string{"-config", install.UserConfigPath()}, log)
-	}
-	if _, err := tea.NewProgram(home).Run(); err != nil {
-		return err
-	}
-	if home.Configure {
-		// Already an administrator: the setup on the service's
-		// configuration, here.
+	if p.Installed() {
+		// The installed bridge's Home, on the service's configuration: never
+		// the setup code again. From an ordinary window, each change starts
+		// it again as an administrator, right at that change.
 		return configureCmd([]string{"-config", p.ConfigPath()}, log)
 	}
-	return nil
-}
-
-// elevation is how this program runs itself as an administrator: started
-// in a window of its own, or waited for.
-type elevation struct {
-	start     func(args ...string) error
-	wait      func(args ...string) (int, error)
-	ownWindow bool
-}
-
-// installedHome is the installed bridge's Home, and whether "Change what
-// Ask Chief may read" asked for the setup to run here once it ends.
-type installedHome struct {
-	*tui.ServiceHome
-	ops       tui.ServiceOps
-	Configure bool
-}
-
-// serviceHome is the first screen when the bridge is installed as a
-// service (nil when it is not): never the setup code. Its name and link to
-// Ask Chief show when this window can read the service's files.
-func serviceHome(p install.Platform, el elevation) *installedHome {
-	if !p.Installed() {
-		return nil
-	}
-	h := &installedHome{}
-	cfgPath := p.ConfigPath()
-	ops := tui.ServiceOps{
-		State: func() (string, error) {
-			if !p.Installed() {
-				return "", nil
-			}
-			if p.Running() {
-				return "running", nil
-			}
-			return "stopped", nil
-		},
-		Status: func() (tui.Status, bool) { return tui.StatusAt(cfgPath) },
-	}
-	if cfg, err := config.Load(cfgPath); err == nil {
-		ops.Name = cfg.BridgeName
-	}
-	waited := func(args ...string) error {
-		code, err := el.wait(args...)
-		if errors.Is(err, install.ErrDeclined) {
-			return tui.ErrDeclined
-		}
-		if err == nil && code != 0 {
-			err = fmt.Errorf("it ended with exit code %d", code)
-		}
-		return err
-	}
-	ops.Change = func() (bool, error) {
-		args := []string{"configure", "-config", cfgPath}
-		switch {
-		case p.Elevated():
-			h.Configure = true
-			return true, nil
-		case el.ownWindow:
-			// Windows: the setup opens as administrator in its own window,
-			// and this one ends.
-			err := el.start(args...)
-			if errors.Is(err, install.ErrDeclined) {
-				return false, tui.ErrDeclined
-			}
-			return err == nil, err
-		}
-		return false, waited(args...)
-	}
-	ops.Restart = func() error { return waited("restart") }
-	ops.Uninstall = func() error { return waited("uninstall") }
-	h.ops = ops
-	h.ServiceHome = tui.NewServiceHome(ops)
-	return h
+	return configureCmd([]string{"-config", install.UserConfigPath()}, log)
 }
 
 // restartCmd restarts the installed service (administrator).
 func restartCmd() error {
-	p := install.System()
+	if err := restartService(install.System()); err != nil {
+		return err
+	}
+	fmt.Println("The service was restarted.")
+	return nil
+}
+
+// restartService stops (when it runs) and starts the installed service, so
+// it takes its new settings. It needs an administrator.
+func restartService(p install.Platform) error {
 	if !p.Elevated() {
 		return errors.New("restarting the service needs an administrator")
 	}
@@ -258,8 +187,27 @@ func restartCmd() error {
 	if err := p.Start(); err != nil {
 		return fmt.Errorf("starting the service: %w", err)
 	}
-	fmt.Println("The service was restarted.")
 	return nil
+}
+
+// servedByService refuses to run the bridge by hand (in a window) on the
+// configuration the installed service runs: the two would take each other's
+// place on the relay over and over.
+func servedByService(p install.Platform, path, kind string) error {
+	if kind != update.RuntimeForeground || !p.Installed() || !p.Running() || !sameFile(path, p.ConfigPath()) {
+		return nil
+	}
+	return fmt.Errorf("the bridge already runs as a %s service on this configuration: stop it first, or use askchief-bridge restart", p.Name())
+}
+
+// runsHere says whether the bridge runs in this window once the setup ends:
+// asked for ("run it in this window"), or with no service to install (a
+// container); never while the bridge is installed as a service.
+func runsHere(asked bool, service string, installed bool, cfg *config.Config) bool {
+	if installed {
+		return false
+	}
+	return asked || (service == "" && cfg.BridgeToken != "" && len(cfg.Connections) > 0)
 }
 
 // runCmd runs the bridge in the foreground (no service, no administrator).
@@ -396,7 +344,16 @@ func configureCmd(args []string, log *slog.Logger) error {
 		// it): passwords protected for the service, not this user.
 		secret.UseMachineScope()
 	}
+	p := install.System()
+	serviceConfig := *path == serviceConfigPath() && p.Installed()
 	cfg, fresh, err := loadConfig(*path, *relayURL)
+	locked := false
+	if err != nil && serviceConfig && !p.Elevated() {
+		// The service's configuration, not readable from an ordinary window:
+		// Home shows the service's state, and each change asks for an
+		// administrator.
+		cfg, fresh, err, locked = &config.Config{RelayURL: config.DefaultRelayURL, Connections: []config.Connection{}}, false, nil, true
+	}
 	if err != nil {
 		return err
 	}
@@ -432,15 +389,31 @@ func configureCmd(args []string, log *slog.Logger) error {
 	}
 	opts := tui.Options{
 		Backend:    live,
-		Enrolled:   cfg.BridgeToken != "",
+		Enrolled:   cfg.BridgeToken != "" || locked,
+		Locked:     locked,
 		BridgeName: cfg.BridgeName, OrgName: cfg.OrgName,
 		Code:    strings.TrimSpace(*code),
 		Windows: runtime.GOOS == "windows",
 		Resume:  resume,
 	}
-	opts.Elevated = install.System().Elevated()
+	opts.Elevated = p.Elevated()
 	opts.Service, opts.Elevation, live.InstallService = serviceChoice(ctx, *path, opts.Elevated)
-	if opts.Service != "" && !opts.Elevated {
+	if serviceConfig {
+		// The installed service's own settings: shown with its state, and
+		// it restarts to take new ones (the bridge never runs here too).
+		opts.ServiceConfig = true
+		opts.ServiceState = func() string {
+			switch {
+			case !p.Installed():
+				return "not installed"
+			case p.Running():
+				return "running"
+			}
+			return "stopped"
+		}
+		opts.RestartService = func() error { return restartService(p) }
+	}
+	if (opts.Service != "" || serviceConfig) && !opts.Elevated {
 		// "Continue as administrator": this setup again, elevated, resuming
 		// where this one stands.
 		opts.CanElevate = true
@@ -462,9 +435,9 @@ func configureCmd(args []string, log *slog.Logger) error {
 		}
 		live.RelaunchDetached = install.OwnWindow()
 	}
-	opts.ServiceInstalled = install.System().Installed()
+	opts.ServiceInstalled = p.Installed()
 	live.Uninstall = uninstallService
-	if opts.Service == "" {
+	if opts.Service == "" && !opts.ServiceInstalled {
 		opts.Finish = "The bridge starts now and keeps running here."
 	}
 	app := tui.New(ctx, opts)
@@ -482,7 +455,7 @@ func configureCmd(args []string, log *slog.Logger) error {
 	}
 	// "Just run it in this window" (or no service to install, as in a
 	// container): the bridge runs in the foreground from here.
-	if app.RunHere() || (opts.Service == "" && cfg.BridgeToken != "" && len(cfg.Connections) > 0) {
+	if runsHere(app.RunHere(), opts.Service, opts.ServiceInstalled, cfg) {
 		fmt.Println("The bridge is running. Press Ctrl+C to stop it.")
 		return run(ctx, *path, log)
 	}
@@ -589,7 +562,11 @@ func loadConfig(path, relayURL string) (cfg *config.Config, fresh bool, err erro
 }
 
 func run(ctx context.Context, path string, log *slog.Logger) error {
-	return runAs(ctx, path, log, detectRuntime(winsvc.IsService()))
+	kind := detectRuntime(winsvc.IsService())
+	if err := servedByService(install.System(), path, kind); err != nil {
+		return err
+	}
+	return runAs(ctx, path, log, kind)
 }
 
 // runAs runs the bridge, started as kind (update.Runtime*).

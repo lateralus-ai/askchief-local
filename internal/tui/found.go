@@ -608,7 +608,7 @@ func (m *Model) batchApply() tea.Cmd {
 	}
 }
 
-func (m *Model) batchApplied(msg batchAppliedMsg) {
+func (m *Model) batchApplied(msg batchAppliedMsg) tea.Cmd {
 	m.busy = ""
 	for i, j := range m.batch {
 		j.result, j.err = msg.res[i], msg.errs[i]
@@ -620,10 +620,10 @@ func (m *Model) batchApplied(msg batchAppliedMsg) {
 		saved = saved && j.err == "" && m.jobDefers(j)
 	}
 	if saved {
-		m.afterApplied()
-		return
+		return m.afterApplied()
 	}
 	m.scr = scrApplied
+	return nil
 }
 
 // batchLogin makes the deferred Windows sign-ins' logins after the install.

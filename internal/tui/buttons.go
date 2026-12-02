@@ -34,6 +34,9 @@ func (m *Model) buttons() []button {
 		if m.canInstallFromHome() {
 			bs = append(bs, button{label: "Install the service", key: "i"})
 		}
+		if m.restartService != nil {
+			bs = append(bs, button{label: "Restart the service", key: "R"})
+		}
 		return append(bs, button{label: "Remove the bridge", key: "r"}, button{label: "Quit", key: "q"})
 	case scrType:
 		if m.laterRun {
