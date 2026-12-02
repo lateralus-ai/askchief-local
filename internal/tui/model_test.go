@@ -52,8 +52,12 @@ type fake struct {
 	uninstalled           bool
 	dropped               []string
 	dropErr               error
-	revokeErr             error
-	revoked, forgot       bool
+	// adminErr: what the administrator's sign-in before a removal meets;
+	// adminChecks: the sign-ins checked (name:user:password).
+	adminErr        error
+	adminChecks     []string
+	revokeErr       error
+	revoked, forgot bool
 }
 
 func (f *fake) UninstallService() error {
@@ -62,6 +66,10 @@ func (f *fake) UninstallService() error {
 	}
 	f.uninstalled = true
 	return nil
+}
+func (f *fake) CheckAdmin(_ context.Context, name, user, pass string) error {
+	f.adminChecks = append(f.adminChecks, name+":"+user+":"+pass)
+	return f.adminErr
 }
 func (f *fake) DropLogin(_ context.Context, name, user, pass string) error {
 	if f.dropErr != nil {
@@ -921,7 +929,7 @@ func TestAWindowsAccountThatCantListIsNoError(t *testing.T) {
 
 // Listing fails after the sign-in: the name is typed instead.
 func TestADatabaseCanBeTypedWhenTheyCantBeListed(t *testing.T) {
-	f := &fake{inspection: benefit(), dbErr: errors.New("VIEW ANY DATABASE permission denied")}
+	f := &fake{inspection: benefit(), dbErr: &configure.ListError{Server: "DELIA-01", Err: errors.New("VIEW ANY DATABASE permission denied")}}
 	m := newApp(f, Options{Enrolled: true})
 	press(t, m, "enter", "DELIA-01", "enter")
 	signinSQL(t, m, "sa", "pw")
