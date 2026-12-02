@@ -11,7 +11,7 @@ import (
 
 const valid = `{
   "relay_url": "https://relay.example.com",
-  "enrollment_token": "enr",
+  "bridge_token": "enr",
   "connections": [{"name": "erp", "type": "mssql", "server": "db", "database": "ERP", "user": "askchief", "password": "pw"}]
 }`
 
@@ -30,7 +30,6 @@ func TestLoadAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.EnrollmentToken = ""
 	c.BridgeID, c.BridgeToken = "b1", "tok"
 	if err := c.Save(p); err != nil {
 		t.Fatal(err)
@@ -39,7 +38,7 @@ func TestLoadAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if back.BridgeToken != "tok" || back.EnrollmentToken != "" || back.Connections[0].Password != "pw" {
+	if back.BridgeToken != "tok" || back.Connections[0].Password != "pw" {
 		t.Fatalf("round trip: %+v", back)
 	}
 	if runtime.GOOS != "windows" {
@@ -63,7 +62,7 @@ func TestDefaultRelay(t *testing.T) {
 func TestInvalid(t *testing.T) {
 	for name, body := range map[string]string{
 		"http relay":     strings.Replace(valid, "https://relay.example.com", "http://relay.example.com", 1),
-		"no credential":  strings.Replace(valid, `"enrollment_token": "enr",`, "", 1),
+		"no credential":  strings.Replace(valid, `"bridge_token": "enr",`, "", 1),
 		"bad name":       strings.Replace(valid, `"erp"`, `"e r p"`, 1),
 		"no server":      strings.Replace(valid, `"server": "db",`, "", 1),
 		"duplicate name": strings.Replace(valid, `}]`, `}, {"name": "erp", "type": "mssql", "server": "d", "database": "D", "user": "u"}]`, 1),

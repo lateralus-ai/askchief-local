@@ -2,7 +2,6 @@ package tui
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -20,11 +19,21 @@ import (
 // nothing changed.
 var ErrDeclined = errors.New("the administrator prompt was declined")
 
-// Resume is where an elevated run of the setup picks up. It holds no
+// Resume is where an elevated run of the setup picks up: the one way the
+// setup starts itself again as an administrator (Backend.ContinueElevated
+// hands it over in a file, `configure -resume FILE`), and how Windows'
+// Apps opens the uninstall screen (`uninstall --interactive`). It holds no
 // password: only Windows sign-in, which has none, is resumed.
 type Resume struct {
-	// Step: "inspect", the sign-in's reading of the database(s); "scan",
-	// looking through this machine's SQL Servers again.
+	// Step is where to pick up:
+	//   - the setup's own state: "inspect", the sign-in's reading of the
+	//     database(s) (Draft, Batch, ...); "scan", looking through this
+	//     machine's SQL Servers again;
+	//   - a change chosen on Home: "home"; "add" (a database); "restart",
+	//     "stop", "start" (the service); "remove" (the bridge); "new-code";
+	//     and for the database Conn: "db" (what Ask Chief may read),
+	//     "remove-db", "edit-server", "rotate";
+	//   - "uninstall": the uninstall screen (Windows' Apps).
 	Step     string          `json:"step"`
 	Draft    configure.Draft `json:"draft"`
 	Batch    []ResumeJob     `json:"batch,omitempty"`
@@ -43,43 +52,6 @@ type ResumeJob struct {
 }
 
 type elevatedMsg struct{ err error }
-
-// openArg is the -open argument for a change chosen on Home (no state to
-// hand over): "home", "database:<name>", "add", "restart", "remove".
-func (r Resume) openArg() (string, bool) {
-	switch r.Step {
-	case "home", "add", "restart", "remove", "stop", "start", "new-code":
-		return r.Step, true
-	case "db":
-		return "database:" + r.Conn, true
-	case "remove-db":
-		return "remove-database:" + r.Conn, true
-	case "edit-server", "rotate":
-		return r.Step + ":" + r.Conn, true
-	}
-	return "", false
-}
-
-// OpenAt is the change an -open argument names.
-func OpenAt(at string) (*Resume, error) {
-	step, conn, _ := strings.Cut(at, ":")
-	switch step {
-	case "home", "add", "restart", "remove", "stop", "start", "new-code":
-		return &Resume{Step: step}, nil
-	case "edit-server", "rotate":
-		if conn != "" {
-			return &Resume{Step: step, Conn: conn}, nil
-		}
-	case "database", "remove-database":
-		if conn != "" {
-			if step == "database" {
-				return &Resume{Step: "db", Conn: conn}, nil
-			}
-			return &Resume{Step: "remove-db", Conn: conn}, nil
-		}
-	}
-	return nil, fmt.Errorf("-open %q: expected home, database:<name>, remove-database:<name>, edit-server:<name>, rotate:<name>, add, restart, stop, start, remove or new-code", at)
-}
 
 func clean(d configure.Draft) configure.Draft {
 	d.AdminUser, d.AdminPassword, d.LoginPassword = "", "", ""
@@ -202,6 +174,12 @@ func (m *Model) resume(r Resume) tea.Cmd {
 	case "new-code":
 		m.scr = scrHome
 		m.toNewCode()
+		return nil
+	case "uninstall":
+		// Cancel ends the app: nothing is touched.
+		m.uninstalling, m.dropLogins = true, true
+		m.scr, m.rmFocus = scrRemove, 0
+		m.focusRemove()
 		return nil
 	}
 	m.draft = r.Draft

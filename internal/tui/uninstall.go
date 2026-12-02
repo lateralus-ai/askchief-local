@@ -10,15 +10,24 @@ import (
 )
 
 // bridgeLogins are the databases whose SQL Server login is the bridge's
-// own: the ones the setup created, and the Windows sign-in's.
+// own (configure.OwnLogin): the ones the setup created, and the Windows
+// sign-in's.
 func (m *Model) bridgeLogins() []configure.Summary {
 	var out []configure.Summary
 	for _, c := range m.be.Connections() {
-		if (c.CreatedLogin && c.Auth == "sql") || c.Auth == "windows" {
+		if c.CreatedLogin || c.Auth == "windows" {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// loginName is the login a database signs in with.
+func loginName(c configure.Summary) string {
+	if c.Auth == "windows" || c.Login == "" {
+		return configure.WindowsServiceAccount
+	}
+	return c.Login
 }
 
 // uninstallFields are the administrator's sign-in, shown when the logins
@@ -113,11 +122,7 @@ func (m *Model) viewUninstall() string {
 		b.WriteString("        " + sDim.Render("The setup made none: the logins it uses are left alone.") + "\n")
 	default:
 		for _, c := range logins {
-			login := c.Login
-			if c.Auth == "windows" || login == "" {
-				login = `NT SERVICE\askchief-bridge`
-			}
-			b.WriteString("        " + sDim.Render(fmt.Sprintf("%s on %s, with its permissions", login, c.Server)) + "\n")
+			b.WriteString("        " + sDim.Render(fmt.Sprintf("%s on %s, with its permissions", loginName(c), c.Server)) + "\n")
 		}
 		who := "Sign in to the SQL Server as an administrator"
 		if m.windows {

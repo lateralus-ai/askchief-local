@@ -325,18 +325,25 @@ func (m *Model) viewRemove() string {
 		}
 		b.WriteString(line + "\n")
 	}
-	for _, c := range m.createdLogins() {
-		b.WriteString(fmt.Sprintf("    • drop the SQL login %q it created on %s  ", c.Login, c.Server) + sDim.Render("(needs the SQL admin login once)") + "\n")
+	for _, c := range m.bridgeLogins() {
+		what := "it created"
+		if c.Auth == "windows" {
+			what = "of its Windows sign-in"
+		}
+		b.WriteString(fmt.Sprintf("    • drop the SQL login \"%s\" %s on %s  ", loginName(c), what, c.Server) + sDim.Render("(needs the SQL admin login once)") + "\n")
 	}
 	for _, c := range m.be.Connections() {
-		if !(c.CreatedLogin && c.Auth == "sql") {
+		if !c.CreatedLogin && c.Auth != "windows" {
 			b.WriteString("    " + sDim.Render(fmt.Sprintf("· the login %q on %s is left alone: the setup didn't create it", c.Login, c.Server)) + "\n")
 		}
 	}
 	b.WriteString("    • delete its settings from this server\n")
 	b.WriteString("    • tell Ask Chief to revoke it\n\n")
 	i := 0
-	if len(m.createdLogins()) > 0 {
+	if len(m.bridgeLogins()) > 0 {
+		if m.windows {
+			b.WriteString(indent(wrap("Leave the login empty to use your Windows account.", m.textWidth()-4), 2) + "\n")
+		}
 		b.WriteString(field("Admin login", m.rmAdminUser.View(), m.rmFocus == 0) + "\n")
 		b.WriteString(field("Password", m.rmAdminPass.View(), m.rmFocus == 1) + "\n\n")
 		i = 2

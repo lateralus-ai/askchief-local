@@ -12,12 +12,10 @@ package catalog
 
 import (
 	"crypto/ed25519"
-	"embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
 	"sort"
 	"strings"
 )
@@ -252,20 +250,6 @@ func parse(b []byte, strict bool) (*Catalog, error) {
 		}
 	}
 	return &c, nil
-}
-
-//go:embed bundled/*.json
-var bundled embed.FS
-
-// Bundled is the catalog built into the binary for a bridge type: a generic
-// example, used only before the bridge is enrolled (no token to ask the
-// relay with).
-func Bundled(bridgeType string) (*Catalog, error) {
-	b, err := bundled.ReadFile(path.Join("bundled", bridgeType+".json"))
-	if err != nil {
-		return nil, fmt.Errorf("no built-in catalog for %q", bridgeType)
-	}
-	return Parse(b)
 }
 
 // Match is a detected product.

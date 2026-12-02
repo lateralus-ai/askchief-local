@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,24 +22,15 @@ import (
 )
 
 type memCreds struct {
-	mu                sync.Mutex
-	enrollment, token string
-	id                string
-	enrolledToken     string // the token enrollment gave (a rotation may follow at once)
-	enrolled, rotated chan struct{}
+	mu      sync.Mutex
+	token   string
+	rotated chan struct{}
 }
 
-func (m *memCreds) Current() (string, string) {
+func (m *memCreds) Token() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.enrollment, m.token
-}
-func (m *memCreds) Enrolled(id, tok string) error {
-	m.mu.Lock()
-	m.id, m.token, m.enrollment, m.enrolledToken = id, tok, "", tok
-	m.mu.Unlock()
-	close(m.enrolled)
-	return nil
+	return m.token
 }
 func (m *memCreds) Rotated(tok string) error {
 	m.mu.Lock()
@@ -123,11 +116,11 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func TestEnrollConnectServe(t *testing.T) {
+func TestConnectServe(t *testing.T) {
 	relay := &fakeRelay{t: t, got: make(chan map[string]any, 16)}
 	srv := httptest.NewServer(relay)
 	defer srv.Close()
-	creds := &memCreds{enrollment: "enr-1", enrolled: make(chan struct{}), rotated: make(chan struct{})}
+	creds := &memCreds{token: "tok-1", rotated: make(chan struct{})}
 	c := &Client{
 		RelayURL: srv.URL, Version: "test", Credentials: creds,
 		Server:  mcp.NewServer("test", []db.Source{src{}}),
@@ -139,13 +132,6 @@ func TestEnrollConnectServe(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = c.Run(ctx); close(done) }()
 
-	<-creds.enrolled
-	creds.mu.Lock()
-	enrolled := creds.enrolledToken
-	creds.mu.Unlock()
-	if enrolled != "tok-1" {
-		t.Fatalf("token from enrollment %q", enrolled)
-	}
 	seen := map[string]map[string]any{}
 	for len(seen) < 4 {
 		select {
@@ -162,12 +148,6 @@ func TestEnrollConnectServe(t *testing.T) {
 	hb := seen["heartbeat"]["params"].(map[string]any)
 	if hb["machine"] != "OFFICE-SRV" {
 		t.Fatalf("heartbeat machine %v", hb["machine"])
-	}
-	relay.mu.Lock()
-	enrolledOn := relay.machine
-	relay.mu.Unlock()
-	if enrolledOn != "OFFICE-SRV" {
-		t.Fatalf("enrollment machine %q", enrolledOn)
 	}
 	conn := hb["connections"].([]any)[0].(map[string]any)
 	if conn["name"] != "erp" || conn["grants_digest"] != "digest1" {
@@ -188,7 +168,7 @@ func TestEnrollConnectServe(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("token not rotated")
 	}
-	if _, tok := creds.Current(); tok != "tok-2" {
+	if tok := creds.Token(); tok != "tok-2" {
 		t.Fatalf("rotated token %q", tok)
 	}
 	cancel()
@@ -199,12 +179,32 @@ func TestRejectedEnrollment(t *testing.T) {
 	relay := &fakeRelay{t: t, got: make(chan map[string]any, 1)}
 	srv := httptest.NewServer(relay)
 	defer srv.Close()
-	c := &Client{RelayURL: srv.URL, Version: "t", Server: mcp.NewServer("t", nil),
-		Credentials: &memCreds{enrollment: "wrong"}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	c.defaults()
-	_, _, err := c.enroll(context.Background(), "wrong")
-	if err == nil || !isRejected(err) {
+	if _, err := Enroll(context.Background(), srv.URL, "t", "wrong"); err == nil || !isRejected(err) {
 		t.Fatalf("err %v, want rejected", err)
+	}
+}
+
+// A bridge with no token never asks the relay anything: it enrolls only
+// through the setup, with a typed setup code.
+func TestNoTokenNeverReachesTheRelay(t *testing.T) {
+	var asked sync.Mutex
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Lock()
+		n++
+		asked.Unlock()
+	}))
+	defer srv.Close()
+	c := &Client{RelayURL: srv.URL, Version: "t", Server: mcp.NewServer("t", nil),
+		Credentials: &memCreds{}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	c.defaults()
+	if err := c.once(context.Background()); !isRejected(err) || !strings.Contains(err.Error(), "setup code") {
+		t.Fatalf("err %v, want rejected", err)
+	}
+	asked.Lock()
+	defer asked.Unlock()
+	if n != 0 {
+		t.Fatalf("the relay was asked %d times", n)
 	}
 }
 
@@ -243,6 +243,13 @@ func TestEnrollStandalone(t *testing.T) {
 	e, err := Enroll(context.Background(), srv.URL, "test", " enr-1 ")
 	if err != nil || e.BridgeID != "br_1" || e.Token != "tok-1" || e.Name != "Office server" || e.OrgName != "Delia Shipping" {
 		t.Fatalf("Enroll = %+v %v", e, err)
+	}
+	host, _ := os.Hostname()
+	relay.mu.Lock()
+	enrolledOn := relay.machine
+	relay.mu.Unlock()
+	if enrolledOn != host {
+		t.Fatalf("enrollment machine %q, want %q", enrolledOn, host)
 	}
 	if _, err := Enroll(context.Background(), srv.URL, "test", "enr-1"); !errors.Is(err, ErrRejected) {
 		t.Fatalf("a used enrollment token: %v", err)
@@ -302,7 +309,7 @@ func TestHeartbeatCarriesExtraAndNotifyReachesTheRelay(t *testing.T) {
 	relay := &fakeRelay{t: t, got: make(chan map[string]any, 64)}
 	srv := httptest.NewServer(relay)
 	defer srv.Close()
-	creds := &memCreds{token: "tok-1", enrolled: make(chan struct{}), rotated: make(chan struct{})}
+	creds := &memCreds{token: "tok-1", rotated: make(chan struct{})}
 	c := &Client{
 		RelayURL: srv.URL, Version: "v1", Credentials: creds,
 		Server: mcp.NewServer("v1", []db.Source{src{}}),

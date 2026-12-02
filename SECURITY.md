@@ -43,9 +43,9 @@ accepts no connections.
 - The configuration screen listens on 127.0.0.1 only, behind a one-time link,
   and refuses requests from other hosts or web pages.
 - The bridge's own credential is a token issued for this bridge alone. The
-  download carries a one-time enrollment token, exchanged on first connection
-  for the permanent token, so a copy of the downloaded file can't be used
-  afterwards. Ask Chief can rotate the token (the bridge saves the new one) or
+  setup exchanges the one-time setup code from Ask Chief's Connectors page
+  (typed into the setup, or `configure -code`) for the permanent token, so a
+  setup code can't be used twice; nothing in a download is a credential. Ask Chief can rotate the token (the bridge saves the new one) or
   revoke the bridge.
 
 **What a compromised Ask Chief relay could do.** Send read-only queries on the

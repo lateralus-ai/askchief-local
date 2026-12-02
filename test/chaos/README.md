@@ -16,13 +16,15 @@ with the bridge's and the relay's logs beside it.
 - **mssql**: SQL Server 2022 (`MSSQL_TAG` to change), with `init.sql`'s
   `chaosdb`: 50 vessels and 200,000 work orders with Greek text, and the
   login the bridge uses, allowed to read both tables.
-- **fakerelay**: a stand-in for Ask Chief's relay (enrollment, the tunnel,
+- **fakerelay**: a stand-in for Ask Chief's relay (the tunnel,
   token rotation), with a control API the runner drives: forward a tool
   call, rotate the token, drop the tunnel, report heartbeats.
 - **toxiproxy**: between the bridge and both of them, to add latency, loss,
   resets and outages.
-- **bridge**: the bridge built from this tree, in Toxiproxy's network, with
-  its debug endpoint (`ASKCHIEF_BRIDGE_DEBUG_ADDR`: expvar with goroutines
+- **bridge**: the bridge built from this tree, in Toxiproxy's network,
+  configured by `config.json` (copied into its volume once): the token the
+  fake relay starts with, as if enrolled with a setup code, and the
+  database; with its debug endpoint (`ASKCHIEF_BRIDGE_DEBUG_ADDR`: expvar with goroutines
   and memory, and pprof) on port 6060.
 
 ## Scenarios

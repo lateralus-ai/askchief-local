@@ -80,17 +80,30 @@ func (f *fake) CheckAdmin(_ context.Context, name, user, pass string) error {
 	f.adminChecks = append(f.adminChecks, name+":"+user+":"+pass)
 	return f.adminErr
 }
-func (f *fake) DropLogin(_ context.Context, name, user, pass string) error {
-	if f.dropErr != nil {
-		return f.dropErr
+func (f *fake) RemoveLogins(_ context.Context, user, pass string) []configure.LoginRemoval {
+	var out []configure.LoginRemoval
+	for _, c := range f.conns {
+		if !c.CreatedLogin && c.Auth != "windows" {
+			continue
+		}
+		r, _ := f.Removal(c.Name)
+		if f.dropErr != nil {
+			out = append(out, configure.LoginRemoval{Removal: r, Err: f.dropErr})
+			continue
+		}
+		f.dropped = append(f.dropped, c.Name+":"+user+":"+pass)
+		out = append(out, configure.LoginRemoval{Removal: r})
 	}
-	f.dropped = append(f.dropped, name+":"+user+":"+pass)
-	return nil
+	return out
 }
 func (f *fake) Removal(name string) (*configure.Removal, error) {
 	for _, c := range f.conns {
 		if c.Name == name {
-			r := &configure.Removal{Name: c.Name, Server: c.Server, Database: c.Database, Login: c.Login, User: c.Login,
+			login := c.Login
+			if c.Auth == "windows" {
+				login = configure.WindowsServiceAccount
+			}
+			r := &configure.Removal{Name: c.Name, Server: c.Server, Database: c.Database, Login: login, User: login,
 				Granted: c.Objects, DropUser: c.CreatedLogin || c.Auth == "windows"}
 			if f.sharedLogin {
 				r.Shared = true

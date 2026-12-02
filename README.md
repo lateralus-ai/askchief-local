@@ -162,8 +162,9 @@ secrets: its name, organization, link to Ask Chief, version and databases;
 `ProgramData\AskChief\Public\status.json`,
 `/var/lib/askchief-bridge/public/status.json`). From an ordinary window
 each change asks for an administrator and the administrator window opens
-right at it (`configure -open database:<name>`, `add`, `restart`,
-`remove`; nothing is written for it beside the service's files); after the service's
+right at it (the change is handed over in a file in your own profile,
+`configure -resume <file>`, which the administrator window reads and
+deletes; nothing is written beside the service's files); after the service's
 settings change, the service restarts to take them. It never asks for a
 setup code again, and never runs a second bridge in a window beside the
 service (`askchief-bridge run` refuses while the service runs on the same
@@ -205,13 +206,16 @@ service or in a window, offline with the reason, or "not yet" with what
 starts it: add a database, then install it with `i` if the setup was closed
 before that step), and the databases it reads (`+ Add a database`). Changing one shows only the differences before you confirm.
 **Remove the bridge from this server** (`r` on Home) lists what it will do
-(stop and uninstall the service, drop the SQL logins the setup created,
+(stop and uninstall the service, remove the bridge's own SQL logins: the
+ones the setup created and the Windows sign-in's `NT SERVICE\askchief-bridge`,
 delete its settings, tell Ask Chief to revoke it), asks you to type the
 bridge's name, and then does it; the next run starts again at the setup
-code. Objects a newer catalog proposes
-appear marked **new**, never ticked for you. `askchief-bridge uninstall
---database` drops the login (and its user) the setup created, after showing
-exactly that and asking for `yes`. For scripted installs,
+code. Its logins are removed database by database as **Remove this
+database** does (the grants revoked, the user dropped), and a login several
+databases share is dropped with the last of them; a login a DBA made is
+left alone. Windows' uninstall screen and `askchief-bridge uninstall
+--database` remove them the same way. Objects a newer catalog proposes
+appear marked **new**, never ticked for you. For scripted installs,
 `askchief-bridge configure -selection file.json -code CODE` applies the same
 choices unattended (administrator passwords come only from environment
 variables). How products are recognised: [docs/catalog.md](docs/catalog.md).
@@ -253,9 +257,7 @@ running it.
 The program sits in a folder the service's account may change, so that it can
 update itself (see [Updates](#updates)). For the same reason that copy never
 runs as an administrator: run the commands below (install, configure,
-uninstall, status) with the program you downloaded. Versions without
-automatic updates were in `C:\Program Files\AskChief\Bridge` and
-`/usr/local/bin`; `askchief-bridge install` moves them.
+uninstall, status) with the program you downloaded.
 
 With **Windows authentication** the setup grants the tables to the login
 `NT SERVICE\askchief-bridge`, the service's own account, which exists only
@@ -272,10 +274,12 @@ Other commands:
 - `askchief-bridge configure -config <the service's configuration>` as an
   administrator, then `askchief-bridge install`: change what Ask Chief may read.
 - `askchief-bridge uninstall [--keep-config] [--database]` as an administrator:
-  removes the service, its program, files and account; `--database` first drops
-  the SQL Server login and user the setup created (signing in with Windows
-  authentication, or the login in `ASKCHIEF_ADMIN_USER` /
-  `ASKCHIEF_ADMIN_PASSWORD`, asked for when not set).
+  removes the service, its program, files and account; `--database` first
+  removes the bridge's own SQL Server logins as **Remove the bridge** does
+  (the setup's and the Windows sign-in's; a shared login with the last
+  database using it), signing in with `ASKCHIEF_ADMIN_USER` /
+  `ASKCHIEF_ADMIN_PASSWORD`, else asked once per server (Windows: your
+  Windows account). If one can't be removed, nothing is uninstalled.
 - `askchief-bridge run`: run in the foreground, without installing (testing).
 - `askchief-bridge status`: is the installed bridge connected?
 
@@ -378,6 +382,13 @@ choose **More info → Run anyway**.
 `go test ./...` runs the unit tests (what CI runs). The service end to end,
 installation and automatic updates included, is run by hand on a throwaway
 machine: [docs/integration-tests.md](docs/integration-tests.md).
+
+## Contributing
+
+Every compatibility shim (code kept only for installs made by an older
+version) says in a comment which version it can be dropped after:
+`// Compatibility: drop after v0.7.0. <which installs need it, and why>`.
+A shim with no version stays forever; one past its version is deleted.
 
 ## Security
 

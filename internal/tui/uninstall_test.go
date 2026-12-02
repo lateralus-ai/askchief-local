@@ -7,9 +7,13 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 )
 
+// uninstallApp is the app as Windows' Apps opens it (uninstall
+// --interactive): resumed at the uninstall step.
 func uninstallApp(f *fake) *Model {
-	return newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Windows: true, Service: "Windows service",
-		ServiceInstalled: true, Elevated: true, Uninstall: true})
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Windows: true, Service: "Windows service",
+		ServiceInstalled: true, Elevated: true, Resume: &Resume{Step: "uninstall"}})
+	m.Init()
+	return m
 }
 
 func bridgeConns() *fake {
@@ -67,4 +71,27 @@ func TestUninstallCancelled(t *testing.T) {
 	if len(f.dropped) != 0 || f.revoked || f.forgot {
 		t.Fatal("touched something")
 	}
+}
+
+// "Remove the bridge" on Home and Windows' uninstall screen remove the same
+// logins the same way (Backend.RemoveLogins): the setup's and the Windows
+// sign-in's, never a DBA's; on Windows the administrator may be this
+// Windows account (the login left empty).
+func TestRemoveTheBridgeDropsTheWindowsSignInsLoginToo(t *testing.T) {
+	f := bridgeConns()
+	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Windows: true, Service: "Windows service", ServiceInstalled: true})
+	press(t, m, "r")
+	see(t, m, `drop the SQL login "askchief" it created on OFFICE\SQLEXPRESS`,
+		`drop the SQL login "NT SERVICE\askchief-bridge" of its Windows sign-in on DB-03`,
+		`the login "dba_made" on DB-02 is left alone`, "Leave the login empty to use your Windows account")
+	m.rmAdminUser.SetValue("")
+	m.rmFocus = 2
+	m.focusRemove()
+	press(t, m, "GCP Test", "enter")
+	run(m, uninstallMsg{f.UninstallService()})
+	on(t, m, scrRemoved)
+	if strings.Join(f.dropped, ",") != "BDEMO::,WIN::" || strings.Join(f.adminChecks, ",") != "BDEMO::,WIN::" {
+		t.Fatalf("dropped %v checked %v", f.dropped, f.adminChecks)
+	}
+	see(t, m, `✓ dropped the login "askchief"`, `✓ dropped the login "NT SERVICE\askchief-bridge" on DB-03`, `left the login "dba_made"`)
 }

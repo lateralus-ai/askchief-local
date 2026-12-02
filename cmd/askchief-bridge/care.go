@@ -34,11 +34,21 @@ func runtimeKind(service bool, getenv func(string) string, exists func(string) b
 		return update.RuntimeWindowsService
 	case runtime.GOOS == "linux" && getenv("INVOCATION_ID") != "" && own:
 		return update.RuntimeSystemd
-	case getenv("ASKCHIEF_BRIDGE_RUNTIME") == update.RuntimeDocker || exists("/.dockerenv"):
+	case inContainer(getenv, exists):
 		return update.RuntimeDocker
 	}
 	return update.RuntimeForeground
 }
+
+// inContainer reports whether the bridge runs in a container: the image
+// says so (ASKCHIEF_BRIDGE_RUNTIME=docker), or Docker's marker file is
+// there. A container has no service to install and never updates itself.
+func inContainer(getenv func(string) string, exists func(string) bool) bool {
+	return getenv("ASKCHIEF_BRIDGE_RUNTIME") == update.RuntimeDocker || exists("/.dockerenv")
+}
+
+// fileExists is exists for this machine.
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func sameFile(a, b string) bool {
 	if ra, err := filepath.EvalSymlinks(a); err == nil {
@@ -56,8 +66,7 @@ func sameFile(a, b string) bool {
 
 func detectRuntime(service bool) string {
 	exe, _ := os.Executable()
-	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
-	return runtimeKind(service, os.Getenv, exists, exe, install.System().BinaryPath())
+	return runtimeKind(service, os.Getenv, fileExists, exe, install.System().BinaryPath())
 }
 
 // errRestart ends a run on purpose so the service manager starts the bridge

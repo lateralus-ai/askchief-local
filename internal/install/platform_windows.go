@@ -29,13 +29,6 @@ func UserConfigPath() string {
 	return filepath.Join(base, "AskChief", "Bridge", "config.json")
 }
 
-func programFiles() string {
-	if p := os.Getenv("ProgramFiles"); p != "" {
-		return p
-	}
-	return `C:\Program Files`
-}
-
 func programData() string {
 	if p := os.Getenv("ProgramData"); p != "" {
 		return p
@@ -53,14 +46,10 @@ func (windowsPlatform) Name() string { return "Windows" }
 func (windowsPlatform) Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
 // BinaryPath is inside the configuration's folder (bin\), which the service's
-// account may change: it replaces its own binary on updates. (Versions
-// without automatic updates kept it under Program Files; installing removes
-// that folder, legacyBinaryDir.)
+// account may change: it replaces its own binary on updates.
 func (windowsPlatform) BinaryPath() string {
 	return filepath.Join(programData(), "AskChief", "Bridge", "bin", "askchief-bridge.exe")
 }
-
-func legacyBinaryDir() string { return filepath.Join(programFiles(), "AskChief", "Bridge") }
 
 func (windowsPlatform) ConfigPath() string {
 	return filepath.Join(programData(), "AskChief", "Bridge", "config.json")
@@ -78,11 +67,7 @@ func (w windowsPlatform) PlaceBinary() (bool, error) {
 	if err := secureFolder(filepath.Dir(w.ConfigPath()), err == nil && st != ""); err != nil {
 		return false, err
 	}
-	changed, err := placeBinary(w.BinaryPath())
-	if err == nil {
-		removeAll(legacyBinaryDir()) //nolint:errcheck // an older install's, best effort
-	}
-	return changed, err
+	return placeBinary(w.BinaryPath())
 }
 
 func (windowsPlatform) PrepareAccount() error { return nil }
@@ -161,7 +146,6 @@ func (windowsPlatform) RemoveService() error { return winsvc.Uninstall() }
 // is the installed program, its folder is deleted by a short-lived cmd.exe
 // once this process has exited.
 func (w windowsPlatform) RemoveFiles(keepConfig bool) error {
-	removeAll(legacyBinaryDir()) //nolint:errcheck
 	// The Apps entry and the public status go with the program.
 	UnregisterUninstall()                       //nolint:errcheck
 	removeAll(filepath.Dir(PublicStatusPath())) //nolint:errcheck

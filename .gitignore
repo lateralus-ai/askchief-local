@@ -2,4 +2,4 @@
 /askchief-bridge.exe
 /dist/
 config.json
-!examples/config.json
+!test/chaos/config.json
