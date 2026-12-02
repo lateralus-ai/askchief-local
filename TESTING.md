@@ -11,6 +11,7 @@ by hand, before a release or after a change to the code it covers:
 | `make sqlserver` | against SQL Server 2022: every query the guard accepts runs as sysadmin in a transaction and must change nothing (`FUZZTIME=60s`); grant scripts over odd names in two collations leave exactly the selection; files in another database end to end | Go, Docker | 3 min |
 | `make matrix` | `TestCompatibility` (setup's steps, then the bridge as its login: Greek text, column grants, the row cap, a refused write, the self-check) on SQL Server 2017, 2019 and 2022 × default and Greek_CI_AS × encryption true, false and disable | Go, Docker | 15 min |
 | `make chaos` | the chaos harness (`test/chaos/README.md`): network faults, restarts, token and password rotation, load; the bridge must recover by itself | Docker | 10 min |
+| `make compat-old` | `TestCompatibility` on SQL Server 2012, 2014 and 2016 Express (Windows Server 2016 VMs on GCP, `PROJECT=… ZONE=…`), as installed and with Windows' TLS 1.1 and 1.2 off; its own network, IAP only, everything deleted after (`scripts/compat-gcp.sh`) | gcloud, Docker | 1 h, ~$1 |
 | `make soak` | random chaos scenarios for `SOAK=2h`, failing on goroutine or memory growth | Docker | as set |
 
 Fuzzing writes a failing input under the package's `testdata/fuzz`; commit
