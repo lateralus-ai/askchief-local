@@ -58,6 +58,10 @@ type fake struct {
 	adminChecks     []string
 	revokeErr       error
 	revoked, forgot bool
+	// linkErr: what asking Ask Chief about the bridge meets (CheckLink);
+	// inspectErr: what Inspect meets; enrollErr: what Enroll meets.
+	linkErr, inspectErr, enrollErr error
+	linkChecks                     int
 }
 
 func (f *fake) UninstallService() error {
@@ -125,9 +129,16 @@ func (f *fake) ForgetLocal() error { f.forgot = true; return nil }
 
 func (f *fake) LocalServers(context.Context) []string { return f.local }
 func (f *fake) Status() Status                        { return f.status }
+func (f *fake) CheckLink(context.Context) error {
+	f.linkChecks++
+	return f.linkErr
+}
 
 func (f *fake) Enroll(_ context.Context, code string) (*relay.Enrollment, error) {
 	f.codes = append(f.codes, code)
+	if f.enrollErr != nil {
+		return nil, f.enrollErr
+	}
 	if code != "ACB-GOOD" {
 		return nil, errors.New("the setup code was refused")
 	}
@@ -159,6 +170,9 @@ func deliaDBs() []configure.DatabaseChoice {
 
 func (f *fake) Inspect(_ context.Context, d configure.Draft) (*configure.Inspection, error) {
 	f.inspected = append(f.inspected, d)
+	if f.inspectErr != nil {
+		return nil, f.inspectErr
+	}
 	if f.sqlErr != nil && d.AdminUser != "" {
 		return nil, f.sqlErr
 	}
@@ -858,7 +872,7 @@ func TestRemoveStopsWhenTheAdministratorPromptIsDeclined(t *testing.T) {
 // Never installed (setup only), and Ask Chief out of reach: removed here,
 // and told to revoke it in Ask Chief.
 func TestRemoveANeverInstalledBridgeOffline(t *testing.T) {
-	f := &fake{revokeErr: errors.New("no such host")}
+	f := &fake{revokeErr: fmt.Errorf("%w: no such host", relay.ErrUnreachable)}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "GCP Test", Service: "Windows service"})
 	press(t, m, "r")
 	see(t, m, "delete its settings", "tell Ask Chief to revoke it")
@@ -866,7 +880,7 @@ func TestRemoveANeverInstalledBridgeOffline(t *testing.T) {
 		t.Fatal("nothing installed and no login: no service or admin login")
 	}
 	press(t, m, "GCP Test", "enter")
-	see(t, m, "couldn't reach Ask Chief (no such host): revoke it in Ask Chief", "✓ deleted its settings")
+	see(t, m, "couldn't reach Ask Chief (can't reach Ask Chief: no such host): revoke it in Ask Chief", "✓ deleted its settings")
 	if f.uninstalled || !f.forgot {
 		t.Fatalf("uninstalled %v forgot %v", f.uninstalled, f.forgot)
 	}
