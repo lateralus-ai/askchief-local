@@ -21,16 +21,14 @@ func homeAt(t *testing.T, height int) (*Model, []string) {
 // From 30 lines: the big mark, the names beside its middle.
 func TestHomeShowsTheBigMark(t *testing.T) {
 	_, lines := homeAt(t, 30)
-	got := strings.Join(lines[:12], "\n")
+	got := strings.Join(lines[:10], "\n")
 	want := strings.Join([]string{
-		`   ████████████████`,
-		``,
 		`         ▄▄▄▄`,
 		`        ▄████▄`,
-		`       ▄██▀▀██▄        Ask Chief bridge`,
-		`       ██▀  ▀██        GCP Test`,
-		`      ███    ███       Lateralus`,
-		`     ▄██  ▄▄  ██▄`,
+		`       ▄██▀▀██▄`,
+		`       ██▀  ▀██        Ask Chief bridge`,
+		`      ███    ███       GCP Test`,
+		`     ▄██  ▄▄  ██▄      Lateralus`,
 		`    ▄██▀▄████▄▀██▄`,
 		`    █████▀  ▀█████`,
 		`   ████▀      ▀████`,
@@ -44,13 +42,12 @@ func TestHomeShowsTheBigMark(t *testing.T) {
 // From 20 to 29 lines: the small mark.
 func TestHomeShowsTheSmallMark(t *testing.T) {
 	_, lines := homeAt(t, 29)
-	got := strings.Join(lines[:6], "\n")
+	got := strings.Join(lines[:5], "\n")
 	want := strings.Join([]string{
-		`   ________`,
-		`      /\       Ask Chief bridge`,
-		`     /  \      GCP Test`,
-		`    / /\ \     Lateralus`,
-		`   / /  \ \`,
+		`      /\`,
+		`     /  \      Ask Chief bridge`,
+		`    / /\ \     GCP Test`,
+		`   / /  \ \    Lateralus`,
 		`  /_/    \_\`,
 	}, "\n")
 	if got != want {

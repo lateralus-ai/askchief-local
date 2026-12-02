@@ -3,9 +3,8 @@ package tui
 import "strings"
 
 // logo is the Ask Chief mark in plain characters (any console's font draws
-// them): the bar above, then the A whose crossbar is a chevron pointing up.
+// them): the A whose crossbar is a chevron pointing up.
 var logo = []string{
-	` ________ `,
 	`    /\    `,
 	`   /  \   `,
 	`  / /\ \  `,
@@ -14,10 +13,8 @@ var logo = []string{
 }
 
 // bigLogo is the mark drawn from the logo itself (half blocks, in every
-// Windows console font): the bar, then the A with its up-chevron.
+// Windows console font): the A with its up-chevron.
 var bigLogo = []string{
-	" ████████████████",
-	"",
 	"       ▄▄▄▄",
 	"      ▄████▄",
 	"     ▄██▀▀██▄",
@@ -56,12 +53,12 @@ func (m *Model) logoHeader() string {
 			title = append(title, sDim.Render(m.orgName))
 		}
 	}
-	art, top := logo, 1
+	art := logo
 	if m.height == 0 || m.height >= bigLogoHeight {
-		// The big one, the names beside its middle.
 		art = bigLogo
-		top = (len(bigLogo) - (len(title) - 1)) / 2
 	}
+	// The names beside the mark's middle.
+	top := (len(art) - (len(title) - 1)) / 2
 	width := 0
 	for _, l := range art {
 		width = max(width, len([]rune(l)))
