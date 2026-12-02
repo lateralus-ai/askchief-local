@@ -1,14 +1,10 @@
 package catalog
 
 import (
-	"context"
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -71,12 +67,17 @@ func TestParseChecks(t *testing.T) {
 		`{"type":"mssql","products":[]}`,
 		`{"version":"1","type":"mssql","products":[{"id":"x","name":"X","fingerprint":["A"],"min_match":2}]}`,
 		`{"version":"1","type":"mssql","products":[{"id":"x","name":"X","fingerprint":["A"],"min_match":1,"objects":[{"name":"A","columns":["a"],"exclude_columns":[{"name":"b","reason":"r"}]}]}]}`,
-		`{"version":"1","type":"mssql","surprise":true,"products":[]}`,
 	}
 	for _, b := range bad {
 		if _, err := Parse([]byte(b)); err == nil {
 			t.Errorf("accepted %s", b)
 		}
+	}
+	// Signing is strict: a mistyped (unknown) field never ships, though a
+	// bridge reading one ignores it (TestACatalogFromANewerAskChiefStillDetects).
+	_, seed := testKey(t)
+	if _, err := Sign("test", seed, []byte(`{"version":"1","type":"mssql","surprise":true,"products":[]}`)); err == nil {
+		t.Error("signed a catalog with an unknown field")
 	}
 }
 
@@ -128,27 +129,6 @@ func TestBuiltinKeyIsWellFormed(t *testing.T) {
 		if !ok || err != nil || len(b) != ed25519.PublicKeySize {
 			t.Errorf("trusted key %q is malformed", k)
 		}
-	}
-}
-
-func TestLoadFallsBackToBuiltIn(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer tok" || r.URL.Query().Get("type") != "mssql" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		json.NewEncoder(w).Encode(Envelope{KeyID: "nope", Payload: "", Signature: ""})
-	}))
-	defer srv.Close()
-	c, src, err := Load(context.Background(), srv.Client(), srv.URL, "tok", "mssql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(src, "built-in (relay:") || c.Version != "builtin-example-1" {
-		t.Errorf("an unverifiable catalog falls back to the built-in one: %s %s", src, c.Version)
-	}
-	if _, src, _ := Load(context.Background(), srv.Client(), srv.URL, "", "mssql"); src != "built-in" {
-		t.Errorf("no token yet: %s", src)
 	}
 }
 

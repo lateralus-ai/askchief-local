@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
@@ -61,6 +62,11 @@ type Backend interface {
 	// Status is whether the running bridge is online with Ask Chief, and if
 	// not, why (from its status file).
 	Status() Status
+	// CheckLink asks Ask Chief whether it still accepts this bridge (the
+	// catalog's fetch, which the setup needs anyway): catalog.ErrRevoked
+	// when it was revoked. Home calls it when it opens, so a revoked bridge
+	// is said even when its service isn't running.
+	CheckLink(ctx context.Context) error
 
 	// Removing the bridge from this server ("Remove the bridge"):
 	// UninstallService stops and uninstalls the service (as an
@@ -207,6 +213,14 @@ func (l *Live) SelfRevoke(ctx context.Context) error {
 		return nil
 	}
 	return relay.SelfRevoke(ctx, l.Cfg.RelayURL, l.Version, l.Cfg.BridgeToken)
+}
+
+func (l *Live) CheckLink(ctx context.Context) error {
+	if l.Public != nil || l.Cfg.BridgeToken == "" {
+		return nil // this window can't read the token: the service's status says
+	}
+	_, _, err := l.Session.Catalog(ctx)
+	return err
 }
 
 func (l *Live) ForgetLocal() error {
@@ -445,3 +459,37 @@ func (f execFunc) Run() error          { return f() }
 func (f execFunc) SetStdin(io.Reader)  {}
 func (f execFunc) SetStdout(io.Writer) {}
 func (f execFunc) SetStderr(io.Writer) {}
+
+// revocationWatch is the backend as the app uses it: every call that reaches Ask
+// Chief (the catalog, through Databases, Inspect, Apply and CheckLink)
+// notes a revoked bridge, so the app says so wherever it was found out.
+type revocationWatch struct {
+	Backend
+	revoked *atomic.Bool
+}
+
+func (w revocationWatch) note(err error) error {
+	if revoked(err) {
+		w.revoked.Store(true)
+	}
+	return err
+}
+
+func (w revocationWatch) CheckLink(ctx context.Context) error {
+	return w.note(w.Backend.CheckLink(ctx))
+}
+
+func (w revocationWatch) Databases(ctx context.Context, d configure.Draft) ([]configure.DatabaseChoice, error) {
+	out, err := w.Backend.Databases(ctx, d)
+	return out, w.note(err)
+}
+
+func (w revocationWatch) Inspect(ctx context.Context, d configure.Draft) (*configure.Inspection, error) {
+	out, err := w.Backend.Inspect(ctx, d)
+	return out, w.note(err)
+}
+
+func (w revocationWatch) Apply(ctx context.Context, d configure.Draft, choices []configure.Choice) (*configure.Result, error) {
+	out, err := w.Backend.Apply(ctx, d, choices)
+	return out, w.note(err)
+}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -122,10 +123,15 @@ const (
 
 // Model is the app's state.
 type Model struct {
-	be      Backend
-	ctx     context.Context
-	windows bool
-	scr     screen
+	be Backend
+	// revoked: a call to Ask Chief found this bridge revoked (Backend
+	// calls run off the app's loop, hence atomic); revokedSaid: the app
+	// went to Home to say so.
+	revoked     atomic.Bool
+	revokedSaid bool
+	ctx         context.Context
+	windows     bool
+	scr         screen
 	// onBtn is the chosen button at the bottom of the screen, from 1; 0
 	// while the screen itself has the cursor.
 	onBtn             int
@@ -257,11 +263,12 @@ type Model struct {
 // Home once the bridge is enrolled.
 func New(ctx context.Context, o Options) *Model {
 	host, _ := os.Hostname()
-	m := &Model{be: o.Backend, ctx: ctx, windows: o.Windows, enrolled: o.Enrolled, hostname: host,
+	m := &Model{ctx: ctx, windows: o.Windows, enrolled: o.Enrolled, hostname: host,
 		bridgeName: o.BridgeName, orgName: o.OrgName, finish: o.Finish, restartService: o.RestartService, stopService: o.StopService, startService: o.StartService,
 		serviceConfig: o.ServiceConfig, serviceState: o.ServiceState, locked: o.Locked,
 		service: o.Service, elevation: o.Elevation, serviceInstalled: o.ServiceInstalled,
 		elevated: o.Elevated, canElevate: o.CanElevate, startResume: o.Resume}
+	m.be = revocationWatch{Backend: o.Backend, revoked: &m.revoked}
 	m.code = input("ACB-XXXX-XXXX-XXXX-XXXX-XXXX", false)
 	m.code.CharLimit = 64
 	m.code.SetValue(o.Code)
@@ -321,11 +328,42 @@ func (m *Model) Init() tea.Cmd {
 		return tea.Batch(textinput.Blink, m.enroll())
 	}
 	if m.scr == scrHome {
+		cmds := []tea.Cmd{textinput.Blink, m.checkLink()}
 		if scan := m.homeScan(); scan != nil {
-			return tea.Batch(textinput.Blink, scan)
+			cmds = append(cmds, scan)
 		}
+		return tea.Batch(cmds...)
 	}
 	return textinput.Blink
+}
+
+// linkCheckedMsg: Home asked Ask Chief whether it still accepts this bridge
+// (a revoked one is noted by the backend's watch).
+type linkCheckedMsg struct{}
+
+func (m *Model) checkLink() tea.Cmd {
+	return func() tea.Msg {
+		_ = m.be.CheckLink(m.ctx)
+		return linkCheckedMsg{}
+	}
+}
+
+// sayRevoked: once a call found the bridge revoked, the app goes to Home,
+// which says so plainly and offers to remove it and set it up again; it
+// stays there to be removed. Removing it already, nothing moves.
+func (m *Model) sayRevoked() {
+	if !m.revoked.Load() || m.revokedSaid {
+		return
+	}
+	switch m.scr {
+	case scrCode, scrRemove, scrRemoved:
+		return
+	}
+	m.revokedSaid = true
+	m.busy, m.notice, m.errRaw = "", "", ""
+	m.scr, m.homeCursor = scrHome, 0
+	m.err = revokedText
+	m.errFor = m.err
 }
 
 // Async results.
@@ -398,6 +436,7 @@ func (m *Model) enroll() tea.Cmd {
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	before, btns, said := m.scr, buttonLabels(m.buttons()), m.err+"\x00"+m.notice
 	next, cmd := m.update(msg)
+	m.sayRevoked()
 	if m.scr != before || buttonLabels(m.buttons()) != btns {
 		// Other buttons: the cursor goes to the screen, or to the first
 		// button when there is nothing else to choose or fill in.
@@ -451,7 +490,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case enrolledMsg:
 		m.busy = ""
 		if msg.err != nil {
-			m.err = msg.err.Error()
+			m.err = enrollText(msg.err)
 			return m, nil
 		}
 		m.enrolled = true
@@ -1036,8 +1075,10 @@ func (m *Model) removeRest(done []string) tea.Cmd {
 		if m.uninstalling && !m.dropLogins && len(conns) > 0 {
 			done = append(done, "· left the SQL Server logins and permissions as they are")
 		}
-		if err := m.be.SelfRevoke(m.ctx); err != nil {
+		if err := m.be.SelfRevoke(m.ctx); errors.Is(err, relay.ErrUnreachable) {
 			done = append(done, "! couldn't reach Ask Chief ("+err.Error()+"): revoke it in Ask Chief, Connectors → Organization → Bridges")
+		} else if err != nil {
+			done = append(done, "! Ask Chief didn't confirm revoking it ("+err.Error()+"): revoke it in Ask Chief, Connectors → Organization → Bridges")
 		} else {
 			done = append(done, "✓ Ask Chief revoked it")
 		}

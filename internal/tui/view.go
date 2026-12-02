@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/lateralus-ai/askchief-local/internal/catalog"
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 )
 
@@ -490,6 +491,9 @@ func (m *Model) viewHome() string {
 		return b.String()
 	}
 	st := m.be.Status()
+	if m.revoked.Load() {
+		st.Revoked = true // Ask Chief said so, whatever the status file says
+	}
 	if st.Revoked {
 		b.WriteString(field("Registered", sErr.Render("✗ revoked in Ask Chief"), false) + "\n")
 	} else {
@@ -777,7 +781,21 @@ func (m *Model) viewDetected() string {
 	} else {
 		b.WriteString("  This isn't a system Ask Chief knows. Nothing is suggested; choose the tables yourself.")
 	}
+	if note := m.catalogNote(); note != "" {
+		b.WriteString("\n\n" + note)
+	}
 	return b.String()
+}
+
+// catalogNote says, never silently, that Ask Chief's list of known systems
+// couldn't be fetched and only the built-in example was checked; "" when it
+// was fetched.
+func (m *Model) catalogNote() string {
+	if m.insp == nil || !catalog.FellBack(m.insp.CatalogSource) {
+		return ""
+	}
+	why := strings.TrimSuffix(strings.TrimPrefix(m.insp.CatalogSource, "built-in ("), ")")
+	return indent(sErr.Render(wrap("Ask Chief couldn't be reached for its list of known systems ("+why+"), so only the example built into the bridge was checked. Go back (Esc) and try again once this server reaches relay.askchief.ai.", m.textWidth()-4)), 2)
 }
 
 func (m *Model) viewModules() string {
@@ -791,6 +809,9 @@ func (m *Model) viewModules() string {
 	intro := fmt.Sprintf("%s has %s. Ask Chief knows what %d of them hold and suggests the ones it needs; nothing else is shared unless you tick it.",
 		m.draft.Database, countOf(all, "table"), known)
 	b.WriteString(indent(wrap(intro, m.textWidth()-4), 2) + "\n\n")
+	if note := m.catalogNote(); note != "" {
+		b.WriteString(note + "\n\n")
+	}
 	mods := m.modules()
 	nameW := 0
 	for _, mod := range mods {

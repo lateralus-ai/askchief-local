@@ -20,10 +20,21 @@ Authorization: Bearer <bridge token>
 `200` with the envelope below; `401` for an unknown or revoked token; `404` for
 a bridge type with no catalog. The bridge verifies the signature with an
 ed25519 public key built into the binary (`internal/catalog.TrustedKeys`) and
-refuses anything else. When the relay can't be reached (or the bridge isn't
-enrolled yet), the copy built into the binary is used: a generic example only
-(`internal/catalog/bundled/mssql.json`). For offline installs a signed file can
-be given: `askchief-bridge configure --catalog signed.json`.
+refuses anything else. A `401`/`403` means the bridge was revoked (or set up
+again with a new code elsewhere): the setup says so and goes to Home, which
+offers to remove it and set it up again. Any other answer that isn't a valid
+catalog (`404`, `5xx`, a body that doesn't read or verify) is shown as an
+error, never replaced by the built-in example. Only when the relay can't be
+reached at all (or the bridge isn't enrolled yet) is the copy built into the
+binary used, a generic example only (`internal/catalog/bundled/mssql.json`),
+and the screens say so and why. For offline installs a signed file can be
+given: `askchief-bridge configure --catalog signed.json`.
+
+Catalogs are forward compatible: a bridge ignores fields it doesn't know (a
+field added after it was built), so a newer catalog never breaks an older
+bridge. `catalog-sign` is strict instead and refuses a field the signer
+doesn't know, so a mistyped field never ships. See
+[failure-matrix.md](failure-matrix.md).
 
 ## Envelope
 

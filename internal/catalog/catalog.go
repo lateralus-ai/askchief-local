@@ -198,7 +198,7 @@ func Sign(keyID string, seed []byte, payload []byte) (Envelope, error) {
 	if len(seed) != ed25519.SeedSize {
 		return Envelope{}, errors.New("the signing key must be a 32-byte ed25519 seed")
 	}
-	if _, err := Parse(payload); err != nil {
+	if _, err := parse(payload, true); err != nil {
 		return Envelope{}, err
 	}
 	sig := ed25519.Sign(ed25519.NewKeyFromSeed(seed), payload)
@@ -209,11 +209,18 @@ func Sign(keyID string, seed []byte, payload []byte) (Envelope, error) {
 	}, nil
 }
 
-// Parse reads a catalog's JSON and checks it.
-func Parse(b []byte) (*Catalog, error) {
+// Parse reads a catalog's JSON and checks it. Fields this bridge doesn't
+// know are ignored: a catalog written for newer bridges (a field added since
+// this one was built) still detects what this bridge understands of it.
+// Signing (Sign) is strict instead, so a mistyped field never ships.
+func Parse(b []byte) (*Catalog, error) { return parse(b, false) }
+
+func parse(b []byte, strict bool) (*Catalog, error) {
 	var c Catalog
 	dec := json.NewDecoder(strings.NewReader(string(b)))
-	dec.DisallowUnknownFields()
+	if strict {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(&c); err != nil {
 		return nil, fmt.Errorf("catalog: %w", err)
 	}

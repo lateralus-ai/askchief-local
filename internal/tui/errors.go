@@ -1,10 +1,31 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 
+	"github.com/lateralus-ai/askchief-local/internal/catalog"
 	"github.com/lateralus-ai/askchief-local/internal/configure"
+	"github.com/lateralus-ai/askchief-local/internal/relay"
 )
+
+// revokedText is what a revoked bridge says, wherever it is found out.
+const revokedText = "Ask Chief has revoked this bridge (or it was set up again with a new code elsewhere), so nothing more can be set up with it here. " +
+	"Remove it from this server (r), then set it up again with a new code from Ask Chief's Connectors page."
+
+// revoked: err is Ask Chief refusing this bridge's token.
+func revoked(err error) bool { return err != nil && errors.Is(err, catalog.ErrRevoked) }
+
+// enrollText says why a setup code didn't enroll.
+func enrollText(err error) string {
+	switch {
+	case errors.Is(err, relay.ErrRejected):
+		return "Ask Chief didn't accept this setup code: it may be mistyped, already used, expired or cancelled. Make a new one on Ask Chief's Connectors page."
+	case errors.Is(err, relay.ErrUnreachable):
+		return "Can't reach Ask Chief from this server: check its internet access (HTTPS to relay.askchief.ai), and its proxy (HTTPS_PROXY) if it uses one."
+	}
+	return err.Error()
+}
 
 // Driver errors read as what happened and what to do; the driver's own
 // words are kept for the details line.
@@ -40,6 +61,9 @@ func readable(err error, d configure.Draft, database string) (text, raw string) 
 		return "", ""
 	}
 	raw = err.Error()
+	if revoked(err) {
+		return revokedText, raw
+	}
 	s := strings.ToLower(raw)
 	server := d.Server
 	if server == "" {

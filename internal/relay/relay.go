@@ -112,6 +112,45 @@ func (c *Client) state(connected bool, err error) {
 // enrollment token already used.
 var ErrRejected = errors.New("the relay rejected this bridge's credential")
 
+// ErrUnreachable means the relay never answered (no network, DNS, TLS, a
+// proxy, a timeout).
+var ErrUnreachable = errors.New("can't reach Ask Chief")
+
+// The close codes the relay ends a tunnel with (askchief-agents relay/).
+const (
+	// CloseReplaced: another connection of this bridge (the same token)
+	// took its place.
+	CloseReplaced = 4000
+	// CloseRevoked: the bridge was revoked in Ask Chief (or revoked itself).
+	CloseRevoked = 4001
+	// CloseReenrolled: the bridge was set up again with a new code, which
+	// replaced this copy's token.
+	CloseReenrolled = 4002
+	// CloseUnauthorized: the token stopped being valid while connecting.
+	CloseUnauthorized = 4401
+)
+
+// closed says in plain words why the relay closed the tunnel; a revoked or
+// replaced token is ErrRejected (the status file then says revoked, and the
+// bridge stops hammering the relay).
+func closed(err error) error {
+	var ce *websocket.CloseError
+	if !errors.As(err, &ce) {
+		return err
+	}
+	switch ce.Code {
+	case CloseReplaced:
+		return fmt.Errorf("another copy of this bridge connected to Ask Chief with the same credential and replaced this one (close %d)", ce.Code)
+	case CloseRevoked:
+		return fmt.Errorf("%w: the bridge was revoked in Ask Chief (close %d)", ErrRejected, ce.Code)
+	case CloseReenrolled:
+		return fmt.Errorf("%w: the bridge was set up again with a new code, which replaced this copy's credential (close %d)", ErrRejected, ce.Code)
+	case CloseUnauthorized:
+		return fmt.Errorf("%w: the relay no longer accepts this bridge's token (close %d)", ErrRejected, ce.Code)
+	}
+	return err
+}
+
 func (c *Client) defaults() {
 	if c.Log == nil {
 		c.Log = slog.Default()
@@ -239,7 +278,7 @@ func (c *Client) enrollFull(ctx context.Context, enrollment string) (*Enrollment
 	req.Header.Set("X-Bridge-Version", c.Version)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("enrolling: %w", err)
+		return nil, fmt.Errorf("enrolling: %w: %w", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
@@ -248,7 +287,7 @@ func (c *Client) enrollFull(ctx context.Context, enrollment string) (*Enrollment
 		return nil, fmt.Errorf("%w: the setup code was refused (%d): it may be mistyped, already used or expired; generate a new one on Ask Chief's Connectors page", ErrRejected, resp.StatusCode)
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("enrolling: relay answered %d", resp.StatusCode)
+		return nil, fmt.Errorf("Ask Chief couldn't take the setup code just now (the relay answered %d): try again in a minute", resp.StatusCode)
 	}
 	var out Enrollment
 	if err := json.Unmarshal(raw, &out); err != nil || out.Token == "" || out.BridgeID == "" {
@@ -271,7 +310,7 @@ func SelfRevoke(ctx context.Context, relayURL, version, token string) error {
 	req.Header.Set("X-Bridge-Version", version)
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("telling Ask Chief: %w", err)
+		return fmt.Errorf("telling Ask Chief: %w: %w", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16)) //nolint:errcheck
@@ -310,7 +349,10 @@ func (c *Client) serve(ctx context.Context, token string) error {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			return fmt.Errorf("%w (%d): revoked, or rotated without this bridge saving the new token", ErrRejected, resp.StatusCode)
 		}
-		return fmt.Errorf("connecting: %w", err)
+		if resp != nil {
+			return fmt.Errorf("connecting: the relay answered %s", resp.Status)
+		}
+		return fmt.Errorf("connecting: %w: %w", ErrUnreachable, err)
 	}
 	defer conn.Close()
 	c.Log.Info("connected to the relay")
@@ -347,7 +389,7 @@ func (c *Client) serve(ctx context.Context, token string) error {
 	for {
 		typ, msg, err := conn.ReadMessage()
 		if err != nil {
-			return err
+			return closed(err)
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(ReadDeadline))
 		if typ != websocket.TextMessage {

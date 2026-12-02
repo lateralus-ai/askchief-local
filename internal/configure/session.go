@@ -151,7 +151,9 @@ type inspection struct {
 	others map[string]*otherDB
 }
 
-// Catalog loads the detection catalog once per session.
+// Catalog loads the detection catalog once per session. The built-in example
+// used while the relay can't be reached is not kept: the next call tries the
+// relay again. An error (ErrRevoked among them) is never kept either.
 func (s *Session) Catalog(ctx context.Context) (*catalog.Catalog, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,7 +168,9 @@ func (s *Session) Catalog(ctx context.Context) (*catalog.Catalog, string, error)
 	if err != nil {
 		return nil, "", err
 	}
-	s.cat, s.catalogSource = c, src
+	if !catalog.FellBack(src) {
+		s.cat, s.catalogSource = c, src
+	}
 	return c, src, nil
 }
 
@@ -650,7 +654,12 @@ func (s *Session) Databases(ctx context.Context, d Draft) ([]DatabaseChoice, err
 	if err != nil {
 		return nil, &ListError{Server: d.Server, Err: err}
 	}
-	cat, _, cerr := s.Catalog(ctx) // without a catalog, nothing is recognised
+	cat, _, cerr := s.Catalog(ctx) // without a catalog, nothing is recognised here (Inspect says why)
+	if errors.Is(cerr, catalog.ErrRevoked) {
+		// A revoked bridge sets nothing up: said at once, not as a list
+		// where nothing is recognised.
+		return nil, cerr
+	}
 	var out []DatabaseChoice
 	for _, x := range dbs {
 		ch := DatabaseChoice{Name: x.Name, System: x.System, Unread: x.Unread}
