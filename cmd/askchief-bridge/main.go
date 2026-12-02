@@ -23,6 +23,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -50,6 +51,7 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/secret"
 	"github.com/lateralus-ai/askchief-local/internal/status"
 	"github.com/lateralus-ai/askchief-local/internal/tui"
+	"github.com/lateralus-ai/askchief-local/internal/update"
 	"github.com/lateralus-ai/askchief-local/internal/winsvc"
 )
 
@@ -86,6 +88,10 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+	if p := install.System(); serviceCopyElevated(p.Elevated(), p.BinaryPath()) {
+		fmt.Fprintln(os.Stderr, "error: "+errServiceCopy)
+		os.Exit(1)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	cmd, args := "", []string(nil)
@@ -479,6 +485,65 @@ func loadConfig(path, relayURL string) (cfg *config.Config, fresh bool, err erro
 }
 
 func run(ctx context.Context, path string, log *slog.Logger) error {
+	return runAs(ctx, path, log, detectRuntime(winsvc.IsService()))
+}
+
+// runAs runs the bridge, started as kind (update.Runtime*).
+func runAs(ctx context.Context, path string, log *slog.Logger, kind string) error {
+	if kind != update.RuntimeWindowsService { // the service logs to this file already
+		if f, err := winsvc.OpenLog(logFile(path)); err == nil {
+			defer f.Close()
+			log = slog.New(slog.NewTextHandler(io.MultiWriter(os.Stderr, f), nil))
+		}
+	}
+	// A crash loop: report it, and wait longer before each next try.
+	runsPath := update.RunsPathFor(path)
+	crashes := update.MarkStart(runsPath, time.Now())
+	clean := func() { update.MarkClean(runsPath) }
+	if kind != update.RuntimeForeground {
+		waitBackoff(ctx, log, crashes)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var server *mcp.Server
+	updater := &update.Updater{
+		Current:    version,
+		Runtime:    kind,
+		BinaryPath: install.System().BinaryPath(),
+		StatePath:  update.StatePathFor(path),
+		Key:        update.PublicKey(),
+		Log:        log,
+		Drain: func() {
+			if server != nil {
+				server.DrainFor(2 * time.Minute)
+			}
+		},
+		Undrain: func() {
+			if server != nil {
+				server.Undrain()
+			}
+		},
+		Restart: func(reason string) {
+			clean()
+			cancel(errRestart{reason})
+		},
+	}
+	// Before anything else: a new version that keeps failing goes back.
+	if err := updater.Start(); err != nil {
+		clean()
+		return err
+	}
+	err := serve(ctx, path, log, kind, updater, &server, crashes)
+	if cause := context.Cause(ctx); errors.As(cause, new(errRestart)) {
+		return cause // the service manager starts the bridge again
+	}
+	if err == nil || errors.Is(err, context.Canceled) {
+		clean() // stopped on purpose
+	}
+	return err
+}
+
+func serve(ctx context.Context, path string, log *slog.Logger, kind string, updater *update.Updater, server **mcp.Server, crashes int) error {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return err
@@ -507,16 +572,21 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 		mssql = append(mssql, src)
 	}
 	serveDebug(log)
-	log.Info("starting", "version", version, "relay", cfg.RelayURL, "connections", len(sources))
+	log.Info("starting", "version", version, "relay", cfg.RelayURL, "connections", len(sources), "runtime", kind)
 	creds := &fileCredentials{path: path, cfg: cfg}
 	statusPath := status.PathFor(path)
 	go maintain(ctx, log, cfg, mssql, creds)
+	srv := mcp.NewServer(version, sources)
+	*server = srv
+	updater.ProbationFor, updater.StableFor = cfg.UpdateProbation(), cfg.UpdateStable()
+	go updater.Watch(ctx, cfg.UpdateCheck())
 	client := &relay.Client{
-		RelayURL:    cfg.RelayURL,
-		Version:     version,
-		Server:      mcp.NewServer(version, sources),
-		Credentials: creds,
-		Log:         log,
+		RelayURL:       cfg.RelayURL,
+		HeartbeatEvery: cfg.Heartbeat(),
+		Version:        version,
+		Server:         srv,
+		Credentials:    creds,
+		Log:            log,
 		State: func(connected bool, err error) {
 			st := status.State{Connected: connected, Version: version, At: time.Now().UTC()}
 			if err != nil {
@@ -525,7 +595,56 @@ func run(ctx context.Context, path string, log *slog.Logger) error {
 			if werr := status.Write(statusPath, st); werr != nil {
 				log.Warn("writing the status file failed", "err", werr)
 			}
+			updater.Link(connected && err == nil)
 		},
+		Extra: func() map[string]any {
+			return map[string]any{
+				"runtime":    kind,
+				"platform":   runtime.GOOS + "/" + runtime.GOARCH,
+				"timezone":   timezone(time.Now()),
+				"update":     updater.Report(),
+				"crash_loop": update.CrashLoop(crashes),
+			}
+		},
+	}
+	srv.OnDesiredVersion = func(params json.RawMessage) {
+		o, err := offerFrom(params)
+		if err != nil {
+			log.Warn("an unreadable desired version", "err", err)
+			return
+		}
+		go updater.Offer(ctx, o)
+	}
+	srv.OnRestart = func() {
+		if !update.SelfUpdates(kind) {
+			log.Info("Ask Chief asked for a restart; ignored: not running as an installed service", "runtime", kind)
+			return
+		}
+		log.Info("Ask Chief asked for a restart")
+		go func() {
+			srv.DrainFor(time.Minute)
+			updater.Restart("asked by Ask Chief")
+		}()
+	}
+	srv.OnDiagnostics = func(params json.RawMessage) {
+		var req diagnosticsRequest
+		if err := json.Unmarshal(params, &req); err != nil {
+			log.Warn("an unreadable diagnostics request", "err", err)
+			return
+		}
+		go func() {
+			log.Info("Ask Chief asked for this bridge's logs", "request", req.RequestID)
+			header := fmt.Sprintf("askchief-bridge %s · %s · %s/%s · %s · update %v · crashes in the last %s: %d · connections: %d",
+				version, kind, runtime.GOOS, runtime.GOARCH, time.Now().UTC().Format(time.RFC3339),
+				updater.Report(), update.CrashWindow, crashes, len(sources))
+			report, err := diagnosticsReport(req, logFile(path), header, creds.secrets())
+			if err == nil {
+				err = client.Notify("bridge/diagnostics_report", report)
+			}
+			if err != nil {
+				log.Warn("sending the logs failed", "err", err)
+			}
+		}()
 	}
 	return client.Run(ctx)
 }
@@ -602,6 +721,23 @@ type fileCredentials struct {
 	mu   sync.Mutex
 	path string
 	cfg  *config.Config
+}
+
+// secrets are the credentials the logs must never show: the bridge's own and
+// the connections' passwords.
+func (f *fileCredentials) secrets() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := []string{f.cfg.BridgeToken, f.cfg.EnrollmentToken}
+	for i := range f.cfg.Connections {
+		if pw, err := f.cfg.Connections[i].Secret(); err == nil {
+			out = append(out, pw)
+		}
+		if next, err := f.cfg.Connections[i].NextSecret(); err == nil {
+			out = append(out, next) // a rotation under way
+		}
+	}
+	return out
 }
 
 func (f *fileCredentials) Current() (string, string) {

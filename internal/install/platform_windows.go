@@ -52,9 +52,15 @@ func (windowsPlatform) Name() string { return "Windows" }
 
 func (windowsPlatform) Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
+// BinaryPath is inside the configuration's folder (bin\), which the service's
+// account may change: it replaces its own binary on updates. (Versions
+// without automatic updates kept it under Program Files; installing removes
+// that folder, legacyBinaryDir.)
 func (windowsPlatform) BinaryPath() string {
-	return filepath.Join(programFiles(), "AskChief", "Bridge", "askchief-bridge.exe")
+	return filepath.Join(programData(), "AskChief", "Bridge", "bin", "askchief-bridge.exe")
 }
+
+func legacyBinaryDir() string { return filepath.Join(programFiles(), "AskChief", "Bridge") }
 
 func (windowsPlatform) ConfigPath() string {
 	return filepath.Join(programData(), "AskChief", "Bridge", "config.json")
@@ -64,24 +70,51 @@ func (windowsPlatform) Installed() bool { st, err := winsvc.State(); return err 
 
 func (windowsPlatform) Running() bool { st, _ := winsvc.State(); return st == "running" }
 
-func (w windowsPlatform) PlaceBinary() (bool, error) { return placeBinary(w.BinaryPath()) }
+func (w windowsPlatform) PlaceBinary() (bool, error) {
+	// Its folder secured first (owner and access; the service's account,
+	// which may not exist yet, is granted later by SecureData): the binary is
+	// never written into a folder someone else made or may change.
+	st, err := winsvc.State() // the service's account exists with the service
+	if err := secureFolder(filepath.Dir(w.ConfigPath()), err == nil && st != ""); err != nil {
+		return false, err
+	}
+	changed, err := placeBinary(w.BinaryPath())
+	if err == nil {
+		removeAll(legacyBinaryDir()) //nolint:errcheck // an older install's, best effort
+	}
+	return changed, err
+}
 
 func (windowsPlatform) PrepareAccount() error { return nil }
 
-func (w windowsPlatform) RegisterService() error {
-	return winsvc.Install(w.BinaryPath(), w.ConfigPath())
+func (w windowsPlatform) RegisterService(restart time.Duration) error {
+	return winsvc.Install(w.BinaryPath(), w.ConfigPath(), restart)
 }
 
 // SecureData gives the folder to SYSTEM, Administrators and the service's
 // account alone (no inherited access), and resets what is in it to inherit
 // that.
 func (w windowsPlatform) SecureData() error {
-	dir := filepath.Dir(w.ConfigPath())
+	return secureFolder(filepath.Dir(w.ConfigPath()), true)
+}
+
+// secureFolder gives dir and all in it to SYSTEM and Administrators (owner
+// and full control), and the service's account Modify when withService.
+func secureFolder(dir string, withService bool) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if out, err := exec.Command("icacls", dir, "/inheritance:r", "/grant:r",
-		"*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", winsvc.Account+":(OI)(CI)M").CombinedOutput(); err != nil {
+	grants := []string{"*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"}
+	if withService {
+		grants = append(grants, winsvc.Account+":(OI)(CI)M")
+	}
+	args := append([]string{dir, "/inheritance:r", "/grant:r"}, grants...)
+	if out, err := exec.Command("icacls", args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	// Administrators own all of it (a folder made before by someone else
+	// keeps its owner otherwise).
+	if out, err := exec.Command("icacls", dir, "/setowner", "*S-1-5-32-544", "/T", "/C", "/Q").CombinedOutput(); err != nil {
 		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
 	}
 	entries, _ := os.ReadDir(dir)
@@ -128,19 +161,20 @@ func (windowsPlatform) RemoveService() error { return winsvc.Uninstall() }
 // is the installed program, its folder is deleted by a short-lived cmd.exe
 // once this process has exited.
 func (w windowsPlatform) RemoveFiles(keepConfig bool) error {
+	removeAll(legacyBinaryDir()) //nolint:errcheck
+	// The binary's folder is inside the configuration's: without keepConfig
+	// the whole folder goes.
+	target := filepath.Dir(w.BinaryPath())
 	if !keepConfig {
-		if err := removeAll(filepath.Dir(w.ConfigPath())); err != nil {
-			return err
-		}
+		target = filepath.Dir(w.ConfigPath())
 	}
-	bin := filepath.Dir(w.BinaryPath())
 	self, _ := os.Executable()
 	if strings.EqualFold(filepath.Clean(self), filepath.Clean(w.BinaryPath())) {
-		cmd := exec.Command("cmd.exe", "/C", "ping -n 4 127.0.0.1 >nul & rmdir /S /Q \""+bin+"\"")
+		cmd := exec.Command("cmd.exe", "/C", "ping -n 4 127.0.0.1 >nul & rmdir /S /Q \""+target+"\"")
 		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS}
 		return cmd.Start()
 	}
-	return removeAll(bin)
+	return removeAll(target)
 }
 
 func (windowsPlatform) RemoveAccount() error { return nil }

@@ -13,6 +13,8 @@ RUN mkdir /config-dir
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /askchief-bridge /askchief-bridge
+# A container never replaces its own binary: updates are a new image.
+ENV ASKCHIEF_BRIDGE_RUNTIME=docker
 # The configuration lives in a volume, owned by the image's user (a named
 # volume starts with this ownership): the bridge saves its token there.
 COPY --from=build --chown=65532:65532 /config-dir /config

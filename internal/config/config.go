@@ -38,6 +38,66 @@ type Config struct {
 	OrgName    string `json:"org_name,omitempty"`
 	// Connections are the local databases this bridge may read.
 	Connections []Connection `json:"connections"`
+	// Timings change the bridge's waits (unset: the defaults below). Only
+	// tests set them, to run in seconds what takes minutes.
+	Timings *Timings `json:"timings,omitempty"`
+}
+
+// Timings are the bridge's waits, in seconds; 0 is the default.
+type Timings struct {
+	// HeartbeatSeconds: how often the bridge reports to the relay (30).
+	HeartbeatSeconds int `json:"heartbeat_seconds,omitempty"`
+	// UpdateProbationSeconds: how long a new version has to connect and
+	// stay connected before it is rolled back (300).
+	UpdateProbationSeconds int `json:"update_probation_seconds,omitempty"`
+	// UpdateStableSeconds: how long it must stay connected to be healthy (60).
+	UpdateStableSeconds int `json:"update_stable_seconds,omitempty"`
+	// UpdateCheckSeconds: how often a probation and a waiting update are
+	// looked at (30).
+	UpdateCheckSeconds int `json:"update_check_seconds,omitempty"`
+	// ServiceRestartSeconds: how long the service manager waits before
+	// starting the bridge again (0: systemd 10 s; Windows 10, 30, 60 s).
+	// Read when the service is installed.
+	ServiceRestartSeconds int `json:"service_restart_seconds,omitempty"`
+}
+
+func seconds(n int, def time.Duration) time.Duration {
+	if n <= 0 {
+		return def
+	}
+	return time.Duration(n) * time.Second
+}
+
+func (c *Config) timings() Timings {
+	if c == nil || c.Timings == nil {
+		return Timings{}
+	}
+	return *c.Timings
+}
+
+// Heartbeat is how often the bridge reports to the relay.
+func (c *Config) Heartbeat() time.Duration {
+	return seconds(c.timings().HeartbeatSeconds, 30*time.Second)
+}
+
+// UpdateProbation is how long a new version has to prove itself.
+func (c *Config) UpdateProbation() time.Duration {
+	return seconds(c.timings().UpdateProbationSeconds, 5*time.Minute)
+}
+
+// UpdateStable is how long a new version must stay connected to be healthy.
+func (c *Config) UpdateStable() time.Duration {
+	return seconds(c.timings().UpdateStableSeconds, time.Minute)
+}
+
+// UpdateCheck is how often the updater looks at a probation or a waiting update.
+func (c *Config) UpdateCheck() time.Duration {
+	return seconds(c.timings().UpdateCheckSeconds, 30*time.Second)
+}
+
+// ServiceRestart is the service manager's wait before a restart (0: its defaults).
+func (c *Config) ServiceRestart() time.Duration {
+	return seconds(c.timings().ServiceRestartSeconds, 0)
 }
 
 // Connection is one local database.

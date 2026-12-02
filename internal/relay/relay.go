@@ -71,6 +71,35 @@ type Client struct {
 	Machine string
 
 	established atomic.Bool // the current attempt reached the relay
+
+	// Extra, if set, adds to each heartbeat's params (how the bridge runs,
+	// its update state, a crash loop).
+	Extra func() map[string]any
+
+	sendMu sync.Mutex
+	send   func([]byte) error
+}
+
+// ErrNotConnected is Notify's error while there is no connection.
+var ErrNotConnected = errors.New("not connected to the relay")
+
+// Notify sends the relay a notification (a JSON-RPC message without an id)
+// on the current connection.
+func (c *Client) Notify(method string, params any) error {
+	b, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+	if err != nil {
+		return err
+	}
+	if len(b) > MaxFrameBytes {
+		return fmt.Errorf("%s is larger than a frame", method)
+	}
+	c.sendMu.Lock()
+	send := c.send
+	c.sendMu.Unlock()
+	if send == nil {
+		return ErrNotConnected
+	}
+	return send(b)
 }
 
 func (c *Client) state(connected bool, err error) {
@@ -303,6 +332,15 @@ func (c *Client) serve(ctx context.Context, token string) error {
 		return conn.WriteMessage(websocket.TextMessage, b)
 	}
 
+	c.sendMu.Lock()
+	c.send = send
+	c.sendMu.Unlock()
+	defer func() {
+		c.sendMu.Lock()
+		c.send = nil
+		c.sendMu.Unlock()
+	}()
+
 	go c.keepAlive(ctx, conn, send)
 
 	sem := make(chan struct{}, MaxConcurrentCall)
@@ -419,9 +457,16 @@ func (c *Client) heartbeat(ctx context.Context, send func([]byte) error, cache *
 		}
 		conns = append(conns, entry)
 	}
+	params := map[string]any{"version": c.Version, "machine": c.Machine, "connections": conns}
+	if c.Extra != nil {
+		for k, v := range c.Extra() {
+			if k != "version" && k != "machine" && k != "connections" {
+				params[k] = v
+			}
+		}
+	}
 	b, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "method": "bridge/heartbeat",
-		"params": map[string]any{"version": c.Version, "machine": c.Machine, "connections": conns},
+		"jsonrpc": "2.0", "method": "bridge/heartbeat", "params": params,
 	})
 	if err := send(b); err != nil {
 		c.Log.Warn("sending a heartbeat failed", "err", err)

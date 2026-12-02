@@ -29,7 +29,9 @@ func IsService() bool {
 // at exe with its configuration file, started automatically (delayed, so the
 // network is up), restarted on failure, running as NT SERVICE\askchief-bridge.
 // It also registers the service as an Event Log source.
-func Install(exe, configPath string) error {
+// restart is the wait before each restart after a failure (0: 10, 30, then
+// 60 seconds).
+func Install(exe, configPath string, restart time.Duration) error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("connecting to the service manager (run as an administrator): %w", err)
@@ -65,12 +67,15 @@ func Install(exe, configPath string) error {
 		}
 	}
 	defer s.Close()
-	restart := []mgr.RecoveryAction{
-		{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 30 * time.Second},
-		{Type: mgr.ServiceRestart, Delay: 60 * time.Second},
+	delays := []time.Duration{10 * time.Second, 30 * time.Second, 60 * time.Second}
+	if restart > 0 {
+		delays = []time.Duration{restart, restart, restart}
 	}
-	if err := s.SetRecoveryActions(restart, uint32((24 * time.Hour).Seconds())); err != nil {
+	var actions []mgr.RecoveryAction
+	for _, d := range delays {
+		actions = append(actions, mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: d})
+	}
+	if err := s.SetRecoveryActions(actions, uint32((24 * time.Hour).Seconds())); err != nil {
 		return fmt.Errorf("setting the restart on failure: %w", err)
 	}
 	// Exiting with an error (not only crashing) counts as a failure.

@@ -269,7 +269,7 @@ func leftovers() []string {
 	if runtime.GOOS == "windows" {
 		return []string{filepath.Join(os.Getenv("ProgramFiles"), "AskChief", "Bridge"), filepath.Join(os.Getenv("ProgramData"), "AskChief", "Bridge")}
 	}
-	return []string{"/usr/local/bin/askchief-bridge", "/etc/askchief-bridge", "/etc/systemd/system/askchief-bridge.service"}
+	return []string{"/usr/local/bin/askchief-bridge", "/var/lib/askchief-bridge", "/etc/askchief-bridge", "/etc/systemd/system/askchief-bridge.service"}
 }
 
 func write(t *testing.T, path string, v any) {

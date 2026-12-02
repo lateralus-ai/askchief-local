@@ -310,6 +310,13 @@ func (m *Model) viewHome() string {
 		b.WriteString(field("Registered", sOK.Render("✓ with Ask Chief"), false) + "\n")
 	}
 	b.WriteString(field("Running", m.runningLine(st), false) + "\n")
+	if st.Version != "" || st.Update != "" {
+		line := st.Version
+		if st.Update != "" {
+			line = strings.TrimPrefix(line+" · "+sWarn.Render(st.Update), " · ")
+		}
+		b.WriteString(field("Version", line, false) + "\n")
+	}
 	b.WriteString("\n  " + sTitle.Render("Databases this bridge reads") + "\n")
 	conns := m.be.Connections()
 	if len(conns) == 0 {

@@ -5,6 +5,7 @@ package winsvc
 import (
 	"context"
 	"log/slog"
+	"time"
 )
 
 // IsService reports whether the process was started by the Windows service
@@ -15,7 +16,7 @@ func IsService() bool { return false }
 func Run(func(ctx context.Context, log *slog.Logger) error, string) error { return ErrUnsupported }
 
 // Install is only for Windows.
-func Install(string, string) error { return ErrUnsupported }
+func Install(string, string, time.Duration) error { return ErrUnsupported }
 
 // Uninstall is only for Windows.
 func Uninstall() error { return ErrUnsupported }

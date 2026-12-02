@@ -35,9 +35,9 @@ func (f *fake) step(s string) error {
 	f.steps = append(f.steps, s)
 	return nil
 }
-func (f *fake) PlaceBinary() (bool, error) { return true, f.step("binary") }
-func (f *fake) PrepareAccount() error      { return f.step("account") }
-func (f *fake) RegisterService() error     { f.installed = true; return f.step("register") }
+func (f *fake) PlaceBinary() (bool, error)          { return true, f.step("binary") }
+func (f *fake) PrepareAccount() error               { return f.step("account") }
+func (f *fake) RegisterService(time.Duration) error { f.installed = true; return f.step("register") }
 func (f *fake) SecureData() error {
 	os.MkdirAll(filepath.Dir(f.ConfigPath()), 0o700) //nolint:errcheck
 	return f.step("secure")

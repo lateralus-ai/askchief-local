@@ -3,6 +3,12 @@
 # attestations for both, and a keyless Sigstore signature of the image
 # (see README, "Verifying what you install").
 #
+# SHA256SUMS.sig is SHA256SUMS signed with the release key (the secret
+# BRIDGE_RELEASE_SIGNING_KEY, a base64 ed25519 seed): installed bridges update
+# themselves only to releases it signs, checked with the public key built into
+# them (internal/update/release_key.go). Without the secret the release is
+# published "unsigned-updates": no .sig, and no bridge updates to it by itself.
+#
 # A pull request that changes this workflow or the Dockerfile runs it as a dry
 # run: everything is built, nothing is published, attested or signed.
 name: Release
@@ -42,6 +48,8 @@ jobs:
   binaries:
     needs: test
     runs-on: ubuntu-latest
+    outputs:
+      unsigned: ${{ steps.sign.outputs.unsigned }}
     permissions:
       contents: read
       id-token: write
@@ -68,6 +76,29 @@ jobs:
             go build -trimpath -ldflags "-s -w -X main.version=${version}" -o "$out" ./cmd/askchief-bridge
           done
           (cd dist && sha256sum askchief-bridge-* > SHA256SUMS && cat SHA256SUMS)
+      - name: sign SHA256SUMS for automatic updates
+        id: sign
+        if: env.PUBLISH == 'true'
+        env:
+          BRIDGE_RELEASE_SIGNING_KEY: ${{ secrets.BRIDGE_RELEASE_SIGNING_KEY }}
+          REF_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          if [ -z "$BRIDGE_RELEASE_SIGNING_KEY" ]; then
+            echo "::warning::BRIDGE_RELEASE_SIGNING_KEY is not set: this release is unsigned-updates (no bridge updates to it by itself)"
+            echo "unsigned=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          go run ./cmd/release-sign -version "$REF_NAME" dist/SHA256SUMS > /dev/null
+          # The signature must verify with the key built into these binaries,
+          # or the bridges they replace could not take the next release.
+          if ! out=$(go run ./cmd/release-sign -verify -version "$REF_NAME" dist/SHA256SUMS 2>&1); then
+            case "$out" in
+              *"none built in"*) echo "::warning::no release public key is built in (internal/update/release_key.go): these binaries will not update themselves" ;;
+              *) echo "$out"; exit 1 ;;
+            esac
+          fi
+          echo "unsigned=false" >> "$GITHUB_OUTPUT"
       - name: attest the binaries
         if: env.PUBLISH == 'true'
         uses: actions/attest-build-provenance@v2
@@ -156,7 +187,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
           DIGEST: ${{ needs.image.outputs.digest }}
+          UNSIGNED: ${{ needs.binaries.outputs.unsigned }}
         run: |
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Image: \`${IMAGE}@${DIGEST}\` (also \`${IMAGE}:${TAG}\`).
+          notes="Image: \`${IMAGE}@${DIGEST}\` (also \`${IMAGE}:${TAG}\`).
 
           Verify before installing: see the README, \"Verifying what you install\"."
+          if [ "$UNSIGNED" != "false" ]; then
+            notes="$notes
+
+          unsigned-updates: SHA256SUMS is not signed with the release key, so no installed bridge updates to this release by itself."
+          fi
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "$notes"
