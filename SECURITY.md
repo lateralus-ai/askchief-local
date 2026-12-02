@@ -67,11 +67,7 @@ so that it can replace itself with a verified release. That account can
 therefore change its own program, as it can its configuration; nothing else
 on the server can. That copy never runs as an administrator (it refuses to),
 so the account cannot gain an administrator's rights through it: the
-administrator's commands are the downloaded release's. Windows' Apps entry
-runs another copy, in `C:\Program Files\AskChief\Bridge`, which only
-administrators may change: it is written only by an administrator's run of
-the program (never copied from the service's), and the entry's registry key
-gives the service's account no access. The setup and every command that
+administrator's commands are the downloaded release's. The setup and every command that
 changes the machine run as an administrator (root): the program asks for it
 when it starts. A bridge in a window or in Docker never replaces itself.
 

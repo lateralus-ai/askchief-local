@@ -54,7 +54,6 @@ func (f *fake) Stop() error                 { f.running = false; return f.step("
 func (f *fake) RemoveService() error        { f.installed = false; return f.step("remove-service") }
 func (f *fake) RemoveFiles(keep bool) error { return f.step("remove-files") }
 func (f *fake) RemoveAccount() error        { return f.step("remove-account") }
-func (f *fake) RegisterApp(v string) error  { return f.step("app:" + v) }
 
 // setUp leaves the setup's configuration where the service reads it, as
 // the setup does.
@@ -73,13 +72,11 @@ var quick = Options{Wait: 2 * time.Second, Poll: 10 * time.Millisecond}
 func TestInstallRunsTheSetupsConfigurationAsAService(t *testing.T) {
 	f := &fake{dir: t.TempDir(), elevated: true}
 	setUp(t, f)
-	o := quick
-	o.Version = "v9.9.9"
 	var out bytes.Buffer
-	if err := Install(context.Background(), f, o, &out); err != nil {
+	if err := Install(context.Background(), f, quick, &out); err != nil {
 		t.Fatal(err, out.String())
 	}
-	want := "binary account register secure app:v9.9.9 start"
+	want := "binary account register secure start"
 	if got := strings.Join(f.steps, " "); got != want {
 		t.Fatalf("steps %q, want %q", got, want)
 	}
@@ -126,10 +123,6 @@ func TestAServiceThatDoesNotConnectIsReported(t *testing.T) {
 	err := Install(context.Background(), f, quick, &bytes.Buffer{})
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("error %v", err)
-	}
-	// Registered before it started: removable from Apps all the same.
-	if !strings.Contains(strings.Join(f.steps, " "), "app:") {
-		t.Fatalf("steps %v", f.steps)
 	}
 }
 

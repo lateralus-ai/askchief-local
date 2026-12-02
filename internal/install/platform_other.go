@@ -14,7 +14,7 @@ import (
 func System() Platform { return otherPlatform{} }
 
 // Elevate is for Windows and Linux.
-func Elevate(...string) (int, error) { return 0, errUnsupported }
+func Elevate(bool, ...string) (int, error) { return 0, errUnsupported }
 
 var errUnsupported = &unsupported{}
 
@@ -46,7 +46,6 @@ func (otherPlatform) Stop() error                         { return errUnsupporte
 func (otherPlatform) RemoveService() error                { return errUnsupported }
 func (otherPlatform) RemoveFiles(bool) error              { return errUnsupported }
 func (otherPlatform) RemoveAccount() error                { return errUnsupported }
-func (otherPlatform) RegisterApp(string) error            { return nil }
 
 // OwnWindow is false here.
 func OwnWindow() bool { return false }

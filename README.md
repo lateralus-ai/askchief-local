@@ -187,22 +187,10 @@ Server and prints its SQL for a DBA; the administrator's sign-in is
 unreachable: it says so and goes on). A rename on Ask Chief's Connectors page
 reaches the running bridge (`bridge/identity`), and Home shows the new name.
 
-**Uninstalling on Windows:** the bridge is in **Settings → Apps** (and
-Programs and Features) as *Ask Chief bridge* by Lateralus. Uninstall asks
-for an administrator, then opens the bridge's own screen: what goes (the
-service, the program and its settings, its Apps entry; Ask Chief revokes the
-bridge), with **Also remove the bridge's SQL Server logins and permissions**
-ticked unless you untick it. The entry runs a copy of the program in
-`C:\Program Files\AskChief\Bridge`, which only administrators may change
-(never the service's own copy, see [Updates](#updates)). Every
-administrator's run of the program (the setup, `configure`, `install`,
-`restart`) refreshes that copy to itself and writes the entry again; the
-service never touches either, so the copy is the version of the last
-administrator's run, which is enough to uninstall any later one. Installs
-made by v0.5.6 to v0.6.3 have an entry that can't uninstall (it runs the
-service's copy, which refuses to run as an administrator): it is fixed the
-next time an administrator runs the setup (`askchief-bridge`) or any of
-those commands; until then, uninstall with `askchief-bridge uninstall`.
+**Uninstalling:** open the program you downloaded (or download it again)
+and choose **Remove the bridge** on Home, or run `askchief-bridge uninstall`
+(add `--database` to remove its SQL Server logins too). The bridge is not
+listed in Windows' Settings → Apps.
 
 Run it again any time: it opens on **Home**: the bridge, its organization,
 whether it is registered with Ask Chief, whether it is running (online as a
@@ -217,8 +205,8 @@ bridge's name, and then does it; the next run starts again at the setup
 code. Its logins are removed database by database as **Remove this
 database** does (the grants revoked, the user dropped), and a login several
 databases share is dropped with the last of them; a login a DBA made is
-left alone. Windows' uninstall screen and `askchief-bridge uninstall
---database` remove them the same way. Objects a newer catalog proposes
+left alone. `askchief-bridge uninstall --database` removes them the same
+way. Objects a newer catalog proposes
 appear marked **new**, never ticked for you. For scripted installs,
 `askchief-bridge configure -selection file.json -code CODE` applies the same
 choices unattended (administrator passwords come only from environment
@@ -244,8 +232,8 @@ running it.
    DPAPI for the machine).
 2. **Install it as a service** on the setup's last screen, *Run the bridge*
    (or **just run it in this window** for now). It copies the program to its
-   place, registers and starts the service, lists it in Windows' Apps and
-   waits until it is connected. Or install later (`askchief-bridge install`).
+   place, registers and starts the service and waits until it is
+   connected. Or install later (`askchief-bridge install`).
 
 | | Windows | Linux |
 |---|---|---|
@@ -258,7 +246,7 @@ running it.
 The program sits in a folder the service's account may change, so that it can
 update itself (see [Updates](#updates)). For the same reason that copy never
 runs as an administrator: run the commands below with the program you
-downloaded (or, on Windows, the copy in `C:\Program Files\AskChief\Bridge`).
+downloaded.
 They ask for an administrator when started without one; for a script, run
 them from an administrator's terminal (or as root): the UAC prompt opens a
 window of its own, without the terminal's environment variables, and `sudo`

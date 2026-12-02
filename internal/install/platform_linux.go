@@ -205,9 +205,6 @@ func (linuxPlatform) PrepareConfig() error {
 	return os.Chmod(dir, 0o700)
 }
 
-// RegisterApp: Linux has no list of apps to be removed from (Windows' Apps).
-func (linuxPlatform) RegisterApp(string) error { return nil }
-
 func (l linuxPlatform) Start() error { return l.run("systemctl", "restart", "askchief-bridge") }
 func (l linuxPlatform) Stop() error  { return l.run("systemctl", "stop", "askchief-bridge") }
 
@@ -238,8 +235,9 @@ func (l linuxPlatform) RemoveAccount() error {
 
 // Elevate runs `sudo <this program> <args>` in this terminal and waits for
 // it, returning its exit code. The ASKCHIEF_* variables set here go along
-// (sudo drops the environment otherwise). No sudo: ErrNoSudo.
-func Elevate(args ...string) (int, error) {
+// (sudo drops the environment otherwise). No sudo: ErrNoSudo. It always
+// waits: sudo shares this terminal.
+func Elevate(_ bool, args ...string) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return 0, err

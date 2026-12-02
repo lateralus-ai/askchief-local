@@ -131,8 +131,8 @@ type LoginRemoval struct {
 // login, if shared, then stays too) and the others go on. Databases with
 // another login are left as they are.
 //
-// It is the one way the bridge's logins are removed: "Remove the bridge",
-// Windows' uninstall screen and `uninstall --database`.
+// It is the one way the bridge's logins are removed: "Remove the bridge"
+// and `uninstall --database`.
 func (s *Session) RemoveLogins(ctx context.Context, admin func(server string) (user, pass string)) []LoginRemoval {
 	var names []string
 	s.mu.Lock()
