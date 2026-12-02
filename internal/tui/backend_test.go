@@ -1,12 +1,16 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
@@ -41,13 +45,43 @@ func TestLiveStatusReadsTheBridgesStatusFile(t *testing.T) {
 	}
 }
 
-// Continuing as administrator: the elevated run reads (and deletes) the
-// state; a run that never started leaves it, and that's a decline.
+// files lists every file under dir.
+func files(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error { //nolint:errcheck
+		if err == nil && !d.IsDir() {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
+}
+
+// resumeFile is the -resume argument's file, if any.
+func resumeFile(at []string) string {
+	for i, a := range at {
+		if a == "-resume" && i+1 < len(at) {
+			return at[i+1]
+		}
+	}
+	return ""
+}
+
+// Continuing as administrator: the setup's state waits in the user's own
+// folder (never beside the configuration: the service's can't be written
+// from an ordinary window); the elevated run reads and deletes it; a run
+// that never started leaves it, and that's a decline.
 func TestContinueElevatedHandsOverTheState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "askchief-bridge.json")
+	cfgDir, mine := t.TempDir(), t.TempDir()
+	path := filepath.Join(cfgDir, "config.json")
 	r := Resume{Step: "inspect", Draft: configure.Draft{Server: "S", Database: "BDEMO", Auth: "windows"}}
 	var got *Resume
-	l := &Live{Path: path, Relaunch: func(file string) error {
+	l := &Live{Path: path, HandoffDir: mine, Relaunch: func(at []string) error {
+		file := resumeFile(at)
+		if !strings.HasPrefix(file, mine) {
+			t.Fatalf("handed over at %q, not in the user's folder", file)
+		}
 		var err error
 		got, err = ReadResume(file)
 		return err
@@ -58,12 +92,12 @@ func TestContinueElevatedHandsOverTheState(t *testing.T) {
 	if got == nil || got.Draft.Database != "BDEMO" {
 		t.Fatalf("resumed %+v", got)
 	}
-	l.Relaunch = func(string) error { return nil } // sudo refused: nothing ran
+	l.Relaunch = func([]string) error { return nil } // sudo refused: nothing ran
 	if err := l.ContinueElevated(r); !errors.Is(err, ErrDeclined) {
 		t.Fatalf("err %v", err)
 	}
-	if _, err := os.Stat(ResumePath(path)); !os.IsNotExist(err) {
-		t.Fatal("the state was left behind")
+	if left := append(files(t, mine), files(t, cfgDir)...); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
 	}
 }
 
@@ -71,28 +105,88 @@ func TestContinueElevatedHandsOverTheState(t *testing.T) {
 // once. A started launch is success even though the state isn't read yet
 // (the new window reads it); only a declined prompt is a decline.
 func TestContinueElevatedDetachedEndsAtOnce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "askchief-bridge.json")
+	cfgDir, mine := t.TempDir(), t.TempDir()
 	r := Resume{Step: "inspect", Draft: configure.Draft{Server: "S", Database: "BDEMO", Auth: "windows"}}
-	started := 0
-	l := &Live{Path: path, RelaunchDetached: true, Relaunch: func(file string) error {
-		started++
+	var file string
+	l := &Live{Path: filepath.Join(cfgDir, "config.json"), HandoffDir: mine, RelaunchDetached: true, Relaunch: func(at []string) error {
+		file = resumeFile(at)
 		return nil // started; the new window hasn't read the state yet
 	}}
 	if err := l.ContinueElevated(r); err != nil {
 		t.Fatalf("started, but %v", err)
 	}
-	if started != 1 {
-		t.Fatalf("launched %d times", started)
-	}
-	if _, err := os.Stat(ResumePath(path)); err != nil {
+	if _, err := os.Stat(file); err != nil {
 		t.Fatal("the state the new window reads is gone")
 	}
-	l.Relaunch = func(string) error { return ErrDeclined }
+	os.Remove(file)
+	l.Relaunch = func([]string) error { return ErrDeclined }
 	if err := l.ContinueElevated(r); !errors.Is(err, ErrDeclined) {
 		t.Fatalf("err %v", err)
 	}
-	if _, err := os.Stat(ResumePath(path)); !os.IsNotExist(err) {
-		t.Fatal("a declined launch left the state behind")
+	if left := append(files(t, mine), files(t, cfgDir)...); len(left) != 0 {
+		t.Fatalf("a declined launch left %v", left)
+	}
+}
+
+// A change chosen on Home goes to the administrator window as arguments:
+// nothing is written anywhere (the service's folder, read-only from an
+// ordinary window, included).
+func TestAChangeOnHomeIsHandedOverAsArguments(t *testing.T) {
+	cfgDir, mine := t.TempDir(), t.TempDir()
+	var got [][]string
+	l := &Live{Path: filepath.Join(cfgDir, "config.json"), HandoffDir: mine, RelaunchDetached: true,
+		Relaunch: func(at []string) error { got = append(got, at); return nil }}
+	for _, r := range []Resume{{Step: "home"}, {Step: "db", Conn: "BDEMO"}, {Step: "add"}, {Step: "restart"}, {Step: "remove"}} {
+		if err := l.ContinueElevated(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := "-open home|-open database:BDEMO|-open add|-open restart|-open remove"
+	var have []string
+	for _, at := range got {
+		have = append(have, strings.Join(at, " "))
+	}
+	if strings.Join(have, "|") != want {
+		t.Fatalf("arguments %v", have)
+	}
+	if left := append(files(t, mine), files(t, cfgDir)...); len(left) != 0 {
+		t.Fatalf("wrote %v", left)
+	}
+	// And the administrator window reads them back.
+	for _, at := range []string{"home", "database:BDEMO", "add", "restart", "remove"} {
+		r, err := OpenAt(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back, _ := r.openArg(); back != at {
+			t.Fatalf("%q came back as %q", at, back)
+		}
+	}
+	if _, err := OpenAt("database:"); err == nil {
+		t.Fatal("a database with no name was taken")
+	}
+}
+
+// An ordinary window that can't read the service's configuration shows what
+// the service publishes for everyone: the same Home as an administrator's.
+func TestHomeReadsThePublicStatus(t *testing.T) {
+	pub := &status.Public{State: status.State{Connected: true, Version: "v0.5.5", At: time.Now().UTC()},
+		Bridge: "GCP Test", Organization: "Lateralus",
+		Databases: []status.PublicDatabase{{Name: "BDEMO", Server: `localhost\SQLEXPRESS`, Database: "BDEMO", Product: "Benefit ERP", Tables: 87}}}
+	l := &Live{Path: filepath.Join(t.TempDir(), "config.json"), Public: pub}
+	m := New(context.Background(), Options{Backend: l, Enrolled: true, BridgeName: pub.Bridge, OrgName: pub.Organization,
+		Windows: true, ServiceInstalled: true, ServiceConfig: true, ServiceState: func() string { return "running" },
+		CanElevate: true, RestartService: func() error { return nil }})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	v := m.View()
+	for _, want := range []string{"GCP Test", "Lateralus", "✓ running", "● online as a service", "v0.5.5",
+		"BDEMO", "Benefit ERP", "87 tables", "+ Add a database", "[ Restart the service ]"} {
+		if !strings.Contains(v, want) {
+			t.Fatalf("Home lacks %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "need an administrator") || strings.Contains(v, "This bridge") {
+		t.Fatalf("Home says less than it can:\n%s", v)
 	}
 }
 

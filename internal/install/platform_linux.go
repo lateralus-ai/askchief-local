@@ -273,3 +273,25 @@ func StartElevated(args ...string) error {
 
 // OwnWindow is false on Linux: sudo runs in the same terminal.
 func OwnWindow() bool { return false }
+
+// PublicStatusPath is the status file everyone on the server may read (no
+// secrets).
+func PublicStatusPath() string { return filepath.Join(linuxState, "public", "status.json") }
+
+// PreparePublic makes the public status folder, readable by everyone and
+// written by the service's account.
+func PreparePublic() error {
+	dir := filepath.Dir(PublicStatusPath())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return err
+	}
+	if u, err := user.Lookup(linuxUser); err == nil {
+		uid, _ := strconv.Atoi(u.Uid)
+		gid, _ := strconv.Atoi(u.Gid)
+		return os.Chown(dir, uid, gid)
+	}
+	return nil
+}

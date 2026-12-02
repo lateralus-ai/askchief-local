@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -190,6 +191,37 @@ func restartService(p install.Platform) error {
 	return nil
 }
 
+// publicOf is what anyone on the server may read about the bridge: its
+// names, its link to Ask Chief and its databases (no secrets).
+func publicOf(cfg *config.Config, st status.State) status.Public {
+	p := status.Public{State: st, Bridge: cfg.BridgeName, Organization: cfg.OrgName, Databases: []status.PublicDatabase{}}
+	for _, c := range cfg.Connections {
+		d := status.PublicDatabase{Name: c.Name, Server: c.Server, Database: c.Database}
+		if c.Selection != nil {
+			d.Product, d.Tables = c.Selection.ProductName, len(c.Selection.Objects)
+		}
+		p.Databases = append(p.Databases, d)
+	}
+	return p
+}
+
+// writePublic makes the public status folder (as an administrator) and
+// writes the public status from cfg and the bridge's own status file.
+func writePublic(log *slog.Logger, cfg *config.Config, statusPath string) {
+	path := install.PublicStatusPath()
+	if path == "" {
+		return
+	}
+	if err := install.PreparePublic(); err != nil {
+		log.Warn("making the public status folder failed", "err", err)
+		return
+	}
+	st, _ := status.Read(statusPath)
+	if err := status.WritePublic(path, publicOf(cfg, st)); err != nil {
+		log.Warn("writing the public status failed", "err", err)
+	}
+}
+
 // servedByService refuses to run the bridge by hand (in a window) on the
 // configuration the installed service runs: the two would take each other's
 // place on the relay over and over.
@@ -236,6 +268,12 @@ func installCmd(args []string) error {
 		}
 	}
 	err := install.Install(context.Background(), p, install.Options{FromSetup: *from}, os.Stdout)
+	if err == nil {
+		// Where the service tells everyone on the server how it is.
+		if perr := install.PreparePublic(); perr != nil && install.PublicStatusPath() != "" {
+			fmt.Println("The public status folder couldn't be made:", perr)
+		}
+	}
 	pauseIfOwnWindow()
 	return err
 }
@@ -328,8 +366,17 @@ func configureCmd(args []string, log *slog.Logger) error {
 	code := fs.String("code", "", "the bridge's one-time setup code, from Ask Chief's Connectors page (asked for when there is no configuration yet)")
 	relayURL := fs.String("relay", "", "the relay's address (default "+config.DefaultRelayURL+")")
 	resumeFile := fs.String("resume", "", "continue a setup started in an ordinary window (the setup passes it when it continues as administrator)")
+	open := fs.String("open", "", "open the setup at a change chosen on Home in an ordinary window: home, database:<name>, add, restart or remove")
 	fs.Parse(args) //nolint:errcheck
 	var resume *tui.Resume
+	if *open != "" {
+		r, err := tui.OpenAt(*open)
+		if err != nil {
+			return err
+		}
+		resume = r
+		defer pauseIfOwnWindow()
+	}
 	if *resumeFile != "" {
 		r, err := tui.ReadResume(*resumeFile)
 		if err != nil {
@@ -357,6 +404,19 @@ func configureCmd(args []string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	var public *status.Public
+	if locked {
+		// What the service tells everyone on the server (no secrets): Home
+		// shows it as it would from the service's own files.
+		if pub, err := status.ReadPublic(install.PublicStatusPath()); err == nil {
+			public, locked = &pub, false
+			cfg.BridgeName, cfg.OrgName, cfg.BridgeToken = pub.Bridge, pub.Organization, "public"
+		}
+	} else if serviceConfig && p.Elevated() {
+		// An administrator here: the public status folder made (an older
+		// install has none) and written at once from these settings.
+		writePublic(log, cfg, status.PathFor(*path))
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	s := &configure.Session{Path: *path, Cfg: cfg, Log: log}
@@ -367,7 +427,7 @@ func configureCmd(args []string, log *slog.Logger) error {
 		}
 		s.UseCatalog(c, "file "+*catalogFile)
 	}
-	live := &tui.Live{Path: *path, Cfg: cfg, Session: s, Version: version}
+	live := &tui.Live{Path: *path, Cfg: cfg, Session: s, Version: version, Public: public}
 	if *selection != "" {
 		// Unattended: enroll with the code first (when given), then apply.
 		if strings.TrimSpace(*code) != "" {
@@ -417,8 +477,8 @@ func configureCmd(args []string, log *slog.Logger) error {
 		// "Continue as administrator": this setup again, elevated, resuming
 		// where this one stands.
 		opts.CanElevate = true
-		live.Relaunch = func(file string) error {
-			args := []string{"configure", "-config", *path, "-resume", file}
+		live.Relaunch = func(at []string) error {
+			args := append([]string{"configure", "-config", *path}, at...)
 			if *catalogFile != "" {
 				args = append(args, "-catalog", *catalogFile)
 			}
@@ -441,9 +501,13 @@ func configureCmd(args []string, log *slog.Logger) error {
 		opts.Finish = "The bridge starts now and keeps running here."
 	}
 	app := tui.New(ctx, opts)
-	// Inline, not the alternate screen: the last screen (what was set up)
-	// stays in the terminal after the app ends.
-	_, err = tea.NewProgram(app, tea.WithContext(ctx)).Run()
+	// The alternate screen: every frame replaces the last one whole (a
+	// Windows console drew an inline frame twice); what was set up is
+	// printed once the app ends, so it stays in the terminal.
+	_, err = tea.NewProgram(app, tui.ProgramOptions(tea.WithContext(ctx))...).Run()
+	if summary := app.Summary(); summary != "" {
+		fmt.Println(summary)
+	}
 	if errors.Is(err, tea.ErrProgramKilled) || errors.Is(err, context.Canceled) {
 		return nil
 	}
@@ -656,6 +720,7 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 	log.Info("starting", "version", version, "relay", cfg.RelayURL, "connections", len(sources), "runtime", kind)
 	creds := &fileCredentials{path: path, cfg: cfg}
 	statusPath := status.PathFor(path)
+	var publicFailed atomic.Bool
 	go maintain(ctx, log, cfg, mssql, creds)
 	srv := mcp.NewServer(version, sources)
 	*server = srv
@@ -675,6 +740,14 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 			}
 			if werr := status.Write(statusPath, st); werr != nil {
 				log.Warn("writing the status file failed", "err", werr)
+			}
+			if public := install.PublicStatusPath(); public != "" && kind != update.RuntimeForeground && kind != update.RuntimeDocker {
+				// The service: what anyone on the server may read (Home in an
+				// ordinary window). Its folder is made at install; until
+				// then (an older install), this fails quietly.
+				if werr := status.WritePublic(public, publicOf(cfg, st)); werr != nil && !publicFailed.Swap(true) {
+					log.Info("the public status can't be written yet", "err", werr)
+				}
 			}
 			updater.Link(connected && err == nil)
 		},

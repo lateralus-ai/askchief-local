@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -42,6 +43,32 @@ type ResumeJob struct {
 }
 
 type elevatedMsg struct{ err error }
+
+// openArg is the -open argument for a change chosen on Home (no state to
+// hand over): "home", "database:<name>", "add", "restart", "remove".
+func (r Resume) openArg() (string, bool) {
+	switch r.Step {
+	case "home", "add", "restart", "remove":
+		return r.Step, true
+	case "db":
+		return "database:" + r.Conn, true
+	}
+	return "", false
+}
+
+// OpenAt is the change an -open argument names.
+func OpenAt(at string) (*Resume, error) {
+	step, conn, _ := strings.Cut(at, ":")
+	switch step {
+	case "home", "add", "restart", "remove":
+		return &Resume{Step: step}, nil
+	case "database":
+		if conn != "" {
+			return &Resume{Step: "db", Conn: conn}, nil
+		}
+	}
+	return nil, fmt.Errorf("-open %q: expected home, database:<name>, add, restart or remove", at)
+}
 
 func clean(d configure.Draft) configure.Draft {
 	d.AdminUser, d.AdminPassword, d.LoginPassword = "", "", ""
@@ -103,8 +130,10 @@ func (m *Model) handleElevated(msg elevatedMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case errors.Is(msg.err, ErrDeclined):
 		m.err = "Nothing was changed: the administrator prompt was declined."
+	case m.windows:
+		m.err = "Windows didn't let the setup start as administrator: " + msg.err.Error()
 	default:
-		m.err = "It couldn't be started as administrator: " + msg.err.Error()
+		m.err = "The setup couldn't start as administrator: " + msg.err.Error()
 	}
 	return m, nil
 }
