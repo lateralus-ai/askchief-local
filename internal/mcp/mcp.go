@@ -41,6 +41,10 @@ type Server struct {
 	writes  atomic.Bool
 	// OnRotateToken is called with a new bridge token the relay sent.
 	OnRotateToken func(token string) error
+	// OnIdentity is called with the bridge's name and its organization's as
+	// Ask Chief has them now (bridge/identity: on connecting, and after a
+	// rename on the Connectors page).
+	OnIdentity func(name, organization string)
 	// Uploader sends fetch_file's chunks (nil: a default one); UploadTo
 	// overrides UploadPrefixes (tests); MaxFileBytes caps a file (0: the
 	// default).
@@ -192,6 +196,14 @@ func (s *Server) notification(m message) {
 		}
 		if json.Unmarshal(m.Params, &p) == nil && p.Token != "" && s.OnRotateToken != nil {
 			_ = s.OnRotateToken(p.Token)
+		}
+	case "bridge/identity":
+		var p struct {
+			Name         string `json:"name"`
+			Organization string `json:"organization"`
+		}
+		if json.Unmarshal(m.Params, &p) == nil && strings.TrimSpace(p.Name) != "" && s.OnIdentity != nil {
+			s.OnIdentity(strings.TrimSpace(p.Name), strings.TrimSpace(p.Organization))
 		}
 	case "bridge/set_writes":
 		var p struct {

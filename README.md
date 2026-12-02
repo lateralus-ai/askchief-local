@@ -178,6 +178,21 @@ restarts without it. Sign in as the SQL Server's administrator to make the
 changes, or choose **Change nothing on the SQL Server (give me the SQL)**
 for a DBA.
 
+On a database's screen, **Edit the server** moves it to another server
+(`host`, `host\instance` or `host,port`) under the same name, so what Ask
+Chief has assigned to it stays; the sign-in is tried there again and its
+tables are kept. **Rotate the password now** (a login the setup made)
+restarts the service, which rotates it as it does every 30 days. Home has
+**Stop the service** / **Start the service** beside **Restart the service**.
+
+Without a desktop: `askchief-bridge configure -config <file> -remove <name>`
+removes one database the same way (`-sql-only` changes nothing on the SQL
+Server and prints its SQL for a DBA; the administrator's sign-in is
+`ASKCHIEF_ADMIN_USER` / `ASKCHIEF_ADMIN_PASSWORD`, or asked for).
+`askchief-bridge uninstall` revokes the bridge on Ask Chief first (Ask Chief
+unreachable: it says so and goes on). A rename on Ask Chief's Connectors page
+reaches the running bridge (`bridge/identity`), and Home shows the new name.
+
 **Uninstalling on Windows:** the bridge is in **Settings → Apps** (and
 Programs and Features) as *Ask Chief bridge* by Lateralus. Uninstall opens
 the bridge's own screen: what goes (the service, the program and its

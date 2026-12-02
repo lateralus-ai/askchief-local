@@ -297,6 +297,12 @@ func uninstallCmd(args []string, log *slog.Logger) error {
 	if !p.Elevated() {
 		return errors.New("uninstalling needs an administrator: run it from an administrator's terminal (Windows) or with sudo (Linux)")
 	}
+	if !*keep {
+		// As "Remove the bridge" does: Ask Chief revokes it first.
+		if cfg, err := config.Load(p.ConfigPath()); err == nil {
+			revokeBeforeUninstall(cfg, relay.SelfRevoke, os.Stdout)
+		}
+	}
 	if *dropDB {
 		// The service first, so its login is no longer in use.
 		if p.Installed() && p.Running() {
@@ -309,6 +315,74 @@ func uninstallCmd(args []string, log *slog.Logger) error {
 		}
 	}
 	return install.Uninstall(p, *keep, os.Stdout)
+}
+
+// removeDatabaseCmd removes one database without the screen (a server with
+// no desktop): the same removal as "Remove this database". sqlOnly changes
+// nothing on the SQL Server and prints its SQL for a DBA.
+func removeDatabaseCmd(ctx context.Context, s *configure.Session, name string, sqlOnly bool,
+	admin func(server string) (user, password string), restart func() error, out io.Writer) error {
+	r, err := s.Removal(name)
+	if err != nil {
+		return err
+	}
+	if sqlOnly {
+		fmt.Fprintf(out, "-- For the DBA: what removing %s from the Ask Chief bridge takes on %s.\n", r.Database, r.Server)
+		fmt.Fprintln(out, strings.Join(r.Statements, "\n"))
+		if err := s.Forget(name); err != nil {
+			return err
+		}
+	} else {
+		user, pass := admin(r.Server)
+		if _, err := s.RemoveDatabase(ctx, name, user, pass); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Removed the bridge's access to %s on %s.\n", r.Database, r.Server)
+	}
+	fmt.Fprintf(out, "Ask Chief no longer reads %s.\n", r.Database)
+	if restart != nil {
+		if err := restart(); err != nil {
+			return fmt.Errorf("the settings are saved, but the service couldn't be restarted: %w (run askchief-bridge restart)", err)
+		}
+		fmt.Fprintln(out, "The service was restarted.")
+	}
+	return nil
+}
+
+// adminFromEnvOrAsk is the SQL Server administrator's sign-in for the
+// command line: ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD, else asked
+// for (Windows: none is this Windows account).
+func adminFromEnvOrAsk(server string) (string, string) {
+	user, pass := os.Getenv("ASKCHIEF_ADMIN_USER"), os.Getenv("ASKCHIEF_ADMIN_PASSWORD")
+	if user != "" || runtime.GOOS == "windows" {
+		return user, pass
+	}
+	in := bufio.NewReader(os.Stdin)
+	fmt.Printf("SQL Server administrator login on %s: ", server)
+	line, _ := in.ReadString('\n')
+	user = strings.TrimSpace(line)
+	if pass == "" {
+		fmt.Print("Password (shown as you type; or set ASKCHIEF_ADMIN_PASSWORD): ")
+		line, _ = in.ReadString('\n')
+		pass = strings.TrimRight(line, "\r\n")
+	}
+	return user, pass
+}
+
+// revokeBeforeUninstall tells Ask Chief to revoke the bridge before it is
+// removed (its credential then works nowhere); Ask Chief unreachable, it
+// says so and the uninstall goes on.
+func revokeBeforeUninstall(cfg *config.Config, revoke func(ctx context.Context, relayURL, version, token string) error, out io.Writer) {
+	if cfg.BridgeToken == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := revoke(ctx, cfg.RelayURL, version, cfg.BridgeToken); err != nil {
+		fmt.Fprintf(out, "Couldn't reach Ask Chief to revoke the bridge (%v): revoke it in Ask Chief, Connectors → Organization → Bridges.\n", err)
+		return
+	}
+	fmt.Fprintln(out, "Ask Chief revoked the bridge.")
 }
 
 // dropLogins drops, for each connection, the login the setup created (or
@@ -375,6 +449,8 @@ func configureCmd(args []string, log *slog.Logger) error {
 	relayURL := fs.String("relay", "", "the relay's address (default "+config.DefaultRelayURL+")")
 	resumeFile := fs.String("resume", "", "continue a setup started in an ordinary window (the setup passes it when it continues as administrator)")
 	uninstalling := fs.Bool("uninstall", false, "open on the uninstall screen (uninstall --interactive)")
+	removeDB := fs.String("remove", "", "remove this database from the bridge: its grants revoked, the login and user the setup made dropped (unless shared), the settings saved, the service restarted (signs in with ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD, or asks; Windows: empty is your Windows account)")
+	sqlOnly := fs.Bool("sql-only", false, "with -remove: change nothing on the SQL Server, print its SQL for a DBA")
 	open := fs.String("open", "", "open the setup at a change chosen on Home in an ordinary window: home, database:<name>, add, restart or remove")
 	fs.Parse(args) //nolint:errcheck
 	var resume *tui.Resume
@@ -440,6 +516,16 @@ func configureCmd(args []string, log *slog.Logger) error {
 		}
 		s.UseCatalog(c, "file "+*catalogFile)
 	}
+	if *removeDB != "" {
+		if locked {
+			return errors.New("removing a database needs an administrator: run it from an administrator's terminal (Windows) or with sudo (Linux)")
+		}
+		var restart func() error
+		if serviceConfig {
+			restart = func() error { return restartService(p) }
+		}
+		return removeDatabaseCmd(ctx, s, *removeDB, *sqlOnly, adminFromEnvOrAsk, restart, os.Stdout)
+	}
 	live := &tui.Live{Path: *path, Cfg: cfg, Session: s, Version: version, Public: public}
 	if *selection != "" {
 		// Unattended: enroll with the code first (when given), then apply.
@@ -486,6 +572,8 @@ func configureCmd(args []string, log *slog.Logger) error {
 			return "stopped"
 		}
 		opts.RestartService = func() error { return restartService(p) }
+		opts.StopService = p.Stop
+		opts.StartService = p.Start
 	}
 	if (opts.Service != "" || serviceConfig) && !opts.Elevated {
 		// "Continue as administrator": this setup again, elevated, resuming
@@ -743,6 +831,13 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 	var publicFailed atomic.Bool
 	go maintain(ctx, log, cfg, mssql, creds)
 	srv := mcp.NewServer(version, sources)
+	srv.OnIdentity = func(name, org string) {
+		if err := creds.Named(name, org); err != nil {
+			log.Warn("saving the bridge's name from Ask Chief failed", "err", err)
+		} else {
+			log.Info("the bridge's name in Ask Chief", "name", name, "organization", org)
+		}
+	}
 	*server = srv
 	updater.ProbationFor, updater.StableFor = cfg.UpdateProbation(), cfg.UpdateStable()
 	go updater.Watch(ctx, cfg.UpdateCheck())
@@ -765,7 +860,7 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 				// The service: what anyone on the server may read (Home in an
 				// ordinary window). Its folder is made at install; until
 				// then (an older install), this fails quietly.
-				if werr := status.WritePublic(public, publicOf(cfg, st)); werr != nil && !publicFailed.Swap(true) {
+				if werr := status.WritePublic(public, creds.public(st)); werr != nil && !publicFailed.Swap(true) {
 					log.Info("the public status can't be written yet", "err", werr)
 				}
 			}
@@ -925,6 +1020,30 @@ func (f *fileCredentials) Enrolled(id, token string) error {
 	defer f.mu.Unlock()
 	f.cfg.BridgeID, f.cfg.BridgeToken, f.cfg.EnrollmentToken = id, token, ""
 	return f.cfg.Save(f.path)
+}
+
+// Named keeps the bridge's name and its organization's as Ask Chief has them
+// (a rename on the Connectors page), so Home and the public status show
+// them; unchanged, nothing is written.
+func (f *fileCredentials) Named(name, org string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if name == f.cfg.BridgeName && (org == "" || org == f.cfg.OrgName) {
+		return nil
+	}
+	f.cfg.BridgeName = name
+	if org != "" {
+		f.cfg.OrgName = org
+	}
+	return f.cfg.Save(f.path)
+}
+
+// public is what anyone on the server may read, from the settings as they
+// are now (under the lock: a rename may be writing them).
+func (f *fileCredentials) public(st status.State) status.Public {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return publicOf(f.cfg, st)
 }
 
 func (f *fileCredentials) Rotated(token string) error {
