@@ -2,8 +2,10 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -350,8 +352,15 @@ type (
 	}
 	installMsg   struct{ err error }
 	uninstallMsg struct{ err error }
-	removedMsg   struct{ done []string }
-	loginMsg     struct {
+	// adminCheckedMsg: the administrator's sign-in before a removal, and
+	// the database it failed for.
+	adminCheckedMsg struct {
+		err  error
+		conn configure.Summary
+		user string
+	}
+	removedMsg struct{ done []string }
+	loginMsg   struct {
 		res *configure.Result
 		err error
 	}
@@ -538,6 +547,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.toElevate("Your Windows account can't list the databases on "+m.draft.Server+" from this window.", m.resumeHere(), scrSignin)
 				return m, nil
 			}
+			var listErr *configure.ListError
+			if !errors.As(msg.err, &listErr) {
+				// The sign-in itself failed: it stays on this step.
+				m.signinFailed(msg.err, m.draft, "master")
+				return m, nil
+			}
 			text, raw := readable(msg.err, m.draft, "")
 			m.toDatabase(nil, text)
 			m.dbListRaw = raw
@@ -552,6 +567,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.toElevate("Your Windows account can't open "+m.draft.Database+" from this window.", m.resumeHere(), scrSignin)
 				return m, nil
 			}
+			if m.scr == scrSignin {
+				m.signinFailed(msg.err, m.draft, "")
+				return m, nil
+			}
 			m.fail(msg.err, m.draft, "")
 			return m, nil
 		}
@@ -564,6 +583,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.scr = scrDetected
 		}
 		return m, nil
+	case adminCheckedMsg:
+		return m, m.adminChecked(msg)
 	case uninstallMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -912,18 +933,75 @@ func (m *Model) removeKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.err = ""
-		if m.serviceInstalled {
-			// The service first (its login is in use while it runs); the
-			// administrator prompt gets the terminal.
-			return m, tea.Exec(execFunc(m.be.UninstallService), func(err error) tea.Msg { return uninstallMsg{err} })
-		}
-		return m, m.removeRest(nil)
+		return m, m.removeGo(m.createdLogins())
 	}
 	f := fields[m.rmFocus]
 	var cmd tea.Cmd
 	*f, cmd = f.Update(k)
 	m.err = ""
 	return m, cmd
+}
+
+// removeGo removes the bridge, once the administrator's sign-in on the
+// servers of the logins to drop (logins) has been checked: a wrong password
+// stops it before anything is removed.
+func (m *Model) removeGo(logins []configure.Summary) tea.Cmd {
+	if len(logins) == 0 {
+		return m.removeStart()
+	}
+	user, pass := strings.TrimSpace(m.rmAdminUser.Value()), m.rmAdminPass.Value()
+	var servers []string
+	for _, c := range logins {
+		if !slices.ContainsFunc(servers, func(s string) bool { return strings.EqualFold(s, c.Server) }) {
+			servers = append(servers, c.Server)
+		}
+	}
+	m.busy, m.err = "Signing in to "+strings.Join(servers, " and ")+"…", ""
+	return func() tea.Msg {
+		for _, c := range logins {
+			if err := m.be.CheckAdmin(m.ctx, c.Name, user, pass); err != nil {
+				return adminCheckedMsg{err: err, conn: c, user: user}
+			}
+		}
+		return adminCheckedMsg{}
+	}
+}
+
+// removeStart starts removing the bridge: the service first (its login is
+// in use while it runs; the administrator prompt gets the terminal).
+func (m *Model) removeStart() tea.Cmd {
+	if m.serviceInstalled {
+		return tea.Exec(execFunc(m.be.UninstallService), func(err error) tea.Msg { return uninstallMsg{err} })
+	}
+	return m.removeRest(nil)
+}
+
+// adminChecked follows removeGo's sign-in: on, or the error with the cursor
+// back in the sign-in's fields and nothing removed.
+func (m *Model) adminChecked(msg adminCheckedMsg) tea.Cmd {
+	m.busy = ""
+	if msg.err == nil {
+		return m.removeStart()
+	}
+	d := configure.Draft{Server: msg.conn.Server, AdminUser: msg.user, Auth: "sql"}
+	if msg.user == "" {
+		d.Auth = "windows"
+	}
+	m.fail(msg.err, d, msg.conn.Database)
+	m.err = strings.TrimSpace(m.err + " Nothing was removed.")
+	m.errFor = m.err
+	m.onBtn = 0
+	at := 1 // the password (the login, for a Windows account)
+	if msg.user == "" {
+		at = 0
+	}
+	if m.uninstalling {
+		at++ // after the choice
+	}
+	m.rmFocus = at
+	m.focusRemove()
+	m.rmAdminPass.CursorEnd()
+	return nil
 }
 
 // removeRest drops the logins the setup created, tells Ask Chief, and
@@ -1262,7 +1340,7 @@ func (m *Model) afterServer() tea.Cmd {
 func (m *Model) listDatabases() tea.Cmd {
 	d := m.signinDraft()
 	m.draft = d
-	m.busy, m.err = "Listing the databases on "+d.Server+"…", ""
+	m.busy, m.err = "Signing in to "+d.Server+"…", ""
 	return func() tea.Msg {
 		dbs, err := m.be.Databases(m.ctx, d)
 		return dbListMsg{dbs, err, false}

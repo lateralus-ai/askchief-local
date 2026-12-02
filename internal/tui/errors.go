@@ -106,3 +106,16 @@ func (m *Model) fail(err error, d configure.Draft, database string) {
 	}
 	m.errFor = m.err
 }
+
+// signinFailed shows a sign-in that failed on the sign-in screen, which
+// stays: the cursor goes to the password, to try again (unless the server
+// only accepts Windows sign-in, which fail has chosen instead).
+func (m *Model) signinFailed(err error, d configure.Draft, database string) {
+	m.fail(err, d, database)
+	if m.scr != scrSignin || !m.signinOpen || m.signinOpts[m.signinOpt] == optWindows {
+		return
+	}
+	m.onBtn, m.signinFocus = 0, 2
+	m.focusSignin()
+	m.adminPass.CursorEnd()
+}

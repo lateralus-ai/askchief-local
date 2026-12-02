@@ -66,6 +66,9 @@ type Backend interface {
 	// UninstallService stops and uninstalls the service (as an
 	// administrator: UAC or sudo; declined, nothing is removed).
 	UninstallService() error
+	// CheckAdmin signs in as an administrator to a database's server, and
+	// changes nothing: the sign-in checked before anything is removed.
+	CheckAdmin(ctx context.Context, name, adminUser, adminPass string) error
 	// DropLogin drops the SQL Server login (and its user) the setup created
 	// for a database, signing in as an administrator.
 	DropLogin(ctx context.Context, name, adminUser, adminPass string) error
@@ -145,7 +148,9 @@ func (l *Live) UninstallService() error {
 	return l.Uninstall()
 }
 
-func (l *Live) DropLogin(ctx context.Context, name, adminUser, adminPass string) error {
+// openAdmin signs in as an administrator to the server of the database
+// name (adminUser empty: the Windows account running this).
+func (l *Live) openAdmin(ctx context.Context, name, adminUser, adminPass string) (*db.Admin, config.Connection, error) {
 	for _, c := range l.Cfg.Connections {
 		if c.Name != name {
 			continue
@@ -153,21 +158,37 @@ func (l *Live) DropLogin(ctx context.Context, name, adminUser, adminPass string)
 		admin := c
 		admin.Auth = "sql"
 		if strings.TrimSpace(adminUser) == "" {
-			admin.Auth = "windows" // the Windows account running this
+			admin.Auth = "windows"
 		}
 		a, err := db.OpenAdmin(ctx, admin, adminUser, adminPass)
 		if err != nil {
-			return fmt.Errorf("signing in as an administrator: %w", err)
+			return nil, c, fmt.Errorf("signing in as an administrator: %w", err)
 		}
-		defer a.Close()
-		login := c.User
-		if c.Auth == "windows" {
-			login = configure.WindowsServiceAccount
-		}
-		_, err = a.DropLogin(ctx, login)
+		return a, c, nil
+	}
+	return nil, config.Connection{}, fmt.Errorf("no database %q", name)
+}
+
+func (l *Live) CheckAdmin(ctx context.Context, name, adminUser, adminPass string) error {
+	a, _, err := l.openAdmin(ctx, name, adminUser, adminPass)
+	if err != nil {
 		return err
 	}
-	return fmt.Errorf("no database %q", name)
+	return a.Close()
+}
+
+func (l *Live) DropLogin(ctx context.Context, name, adminUser, adminPass string) error {
+	a, c, err := l.openAdmin(ctx, name, adminUser, adminPass)
+	if err != nil {
+		return err
+	}
+	defer a.Close()
+	login := c.User
+	if c.Auth == "windows" {
+		login = configure.WindowsServiceAccount
+	}
+	_, err = a.DropLogin(ctx, login)
+	return err
 }
 
 func (l *Live) Removal(name string) (*configure.Removal, error) { return l.Session.Removal(name) }

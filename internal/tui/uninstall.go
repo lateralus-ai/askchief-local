@@ -75,10 +75,11 @@ func (m *Model) uninstallKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.err = ""
-		if m.serviceInstalled {
-			return m, tea.Exec(execFunc(m.be.UninstallService), func(err error) tea.Msg { return uninstallMsg{err} })
+		var logins []configure.Summary
+		if len(fields) > 0 {
+			logins = m.bridgeLogins()
 		}
-		return m, m.removeRest(nil)
+		return m, m.removeGo(logins)
 	}
 	if m.rmFocus >= 1 && m.rmFocus <= last {
 		f := fields[m.rmFocus-1]

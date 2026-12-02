@@ -603,6 +603,20 @@ type DatabaseChoice struct {
 	Unread bool
 }
 
+// ListError: the sign-in worked, but the databases couldn't be listed (a
+// login without VIEW ANY DATABASE, ...). Any other error from Databases
+// means the sign-in itself failed.
+type ListError struct {
+	Server string
+	Err    error
+}
+
+func (e *ListError) Error() string {
+	return "listing the databases on " + e.Server + ": " + e.Err.Error()
+}
+
+func (e *ListError) Unwrap() error { return e.Err }
+
 // Databases lists the server's databases for the pick-list, signing in as
 // the draft would to list (an administrator, the DBA path's reading login,
 // or, with Windows authentication and no login, the account running the
@@ -634,7 +648,7 @@ func (s *Session) Databases(ctx context.Context, d Draft) ([]DatabaseChoice, err
 	defer a.Close()
 	dbs, err := a.Databases(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("listing the databases on %s: %w", d.Server, err)
+		return nil, &ListError{Server: d.Server, Err: err}
 	}
 	cat, _, cerr := s.Catalog(ctx) // without a catalog, nothing is recognised
 	var out []DatabaseChoice

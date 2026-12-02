@@ -441,7 +441,7 @@ func (m *Model) batchInspected(msg batchInspectMsg) {
 			m.toElevate("Your Windows account can't open "+msg.errDB+" from this window.", m.resumeHere(), scrSignin)
 			return
 		}
-		m.fail(msg.err, d, msg.errDB)
+		m.signinFailed(msg.err, d, msg.errDB)
 		return
 	}
 	for k, i := range msg.idx {
