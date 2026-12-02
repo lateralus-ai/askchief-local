@@ -93,7 +93,7 @@ func main() {
 			os.Exit(1)
 		}
 		if !p.Elevated() {
-			os.Exit(asAdministrator(os.Args[1:], install.Elevate, os.Stderr))
+			os.Exit(asAdministrator(os.Args[1:], install.OwnWindow(), install.Elevate, os.Stderr))
 		}
 	}
 	if serviceCopyElevated(p.Elevated(), p.BinaryPath()) {

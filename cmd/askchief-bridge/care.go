@@ -194,12 +194,15 @@ func adminCommand(cmd, goos string, container bool) bool {
 
 // asAdministrator runs this program again with args as an administrator
 // (elevate: a UAC prompt, its window of its own; sudo in this terminal) and
-// returns the exit code to end with.
-func asAdministrator(args []string, elevate func(args ...string) (int, error), out io.Writer) int {
-	if runtime.GOOS == "windows" {
+// returns the exit code to end with. Started in a window of its own (opened
+// from Explorer or the Apps entry), it hands over and ends, so that window
+// closes and only the administrator's stays; in a terminal it waits and ends
+// with the administrator run's exit code.
+func asAdministrator(args []string, ownWindow bool, elevate func(wait bool, args ...string) (int, error), out io.Writer) int {
+	if runtime.GOOS == "windows" && !ownWindow {
 		fmt.Fprintln(out, "This needs an administrator: it continues in the administrator window.")
 	}
-	code, err := elevate(args...)
+	code, err := elevate(!ownWindow, args...)
 	switch {
 	case errors.Is(err, install.ErrDeclined):
 		fmt.Fprintln(out, "Nothing was changed: the administrator prompt was declined.")

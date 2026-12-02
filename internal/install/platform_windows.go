@@ -161,10 +161,12 @@ func removeAll(path string) error {
 	return fmt.Errorf("deleting %s: %w", path, err)
 }
 
-// Elevate runs `<this program> <args>` as an administrator (a UAC prompt)
-// and waits for it, returning its exit code; ErrDeclined when the prompt was
-// declined. Its window shows its own output.
-func Elevate(args ...string) (int, error) {
+// Elevate runs `<this program> <args>` as an administrator (a UAC prompt);
+// ErrDeclined when the prompt was declined. Its window shows its own output.
+// With wait it waits for it and returns its exit code; without, it returns 0
+// once the prompt was accepted (a window of its own then closes at once,
+// leaving only the administrator's).
+func Elevate(wait bool, args ...string) (int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return 0, err
@@ -196,6 +198,9 @@ func Elevate(args ...string) (int, error) {
 		return 0, errors.New("no process to wait for")
 	}
 	defer windows.CloseHandle(info.hProcess)
+	if !wait {
+		return 0, nil
+	}
 	if _, err := windows.WaitForSingleObject(info.hProcess, windows.INFINITE); err != nil {
 		return 0, err
 	}

@@ -145,17 +145,33 @@ func TestWhichCommandsRunAsAnAdministrator(t *testing.T) {
 func TestStartingAgainAsAnAdministrator(t *testing.T) {
 	var got []string
 	var out strings.Builder
-	code := asAdministrator([]string{"uninstall", "--interactive"}, func(args ...string) (int, error) { got = args; return 3, nil }, &out)
-	if code != 3 || strings.Join(got, " ") != "uninstall --interactive" {
-		t.Fatalf("code %d args %v", code, got)
+	var waited bool
+	code := asAdministrator([]string{"uninstall", "--interactive"}, false, func(wait bool, args ...string) (int, error) { got, waited = args, wait; return 3, nil }, &out)
+	if code != 3 || !waited || strings.Join(got, " ") != "uninstall --interactive" {
+		t.Fatalf("code %d waited %v args %v", code, waited, got)
 	}
 	out.Reset()
-	if code := asAdministrator(nil, func(...string) (int, error) { return 0, install.ErrDeclined }, &out); code != 1 || !strings.Contains(out.String(), "declined") {
+	if code := asAdministrator(nil, false, func(bool, ...string) (int, error) { return 0, install.ErrDeclined }, &out); code != 1 || !strings.Contains(out.String(), "declined") {
 		t.Fatalf("declined: %d %q", code, out.String())
 	}
 	out.Reset()
-	if code := asAdministrator(nil, func(...string) (int, error) { return 0, install.ErrNoSudo }, &out); code != 1 || !strings.Contains(out.String(), "run it as root") {
+	if code := asAdministrator(nil, false, func(bool, ...string) (int, error) { return 0, install.ErrNoSudo }, &out); code != 1 || !strings.Contains(out.String(), "run it as root") {
 		t.Fatalf("no sudo: %d %q", code, out.String())
+	}
+}
+
+// Started in a window of its own (Explorer, the Apps entry), it hands over
+// without waiting, so that window closes and only the administrator's stays.
+func TestAWindowOfItsOwnClosesOnceHandedOver(t *testing.T) {
+	var out strings.Builder
+	waited := true
+	code := asAdministrator(nil, true, func(wait bool, _ ...string) (int, error) { waited = wait; return 0, nil }, &out)
+	if code != 0 || waited || strings.Contains(out.String(), "continues") {
+		t.Fatalf("code %d waited %v out %q", code, waited, out.String())
+	}
+	out.Reset()
+	if code := asAdministrator(nil, true, func(bool, ...string) (int, error) { return 0, install.ErrDeclined }, &out); code != 1 || !strings.Contains(out.String(), "declined") {
+		t.Fatalf("declined: %d %q", code, out.String())
 	}
 }
 

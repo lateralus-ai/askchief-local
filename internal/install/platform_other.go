@@ -14,7 +14,7 @@ import (
 func System() Platform { return otherPlatform{} }
 
 // Elevate is for Windows and Linux.
-func Elevate(...string) (int, error) { return 0, errUnsupported }
+func Elevate(bool, ...string) (int, error) { return 0, errUnsupported }
 
 var errUnsupported = &unsupported{}
 
