@@ -174,12 +174,12 @@ func TestConnectFailures(t *testing.T) {
 func TestARevokedBridgeBacksOffAndTellsTheStatus(t *testing.T) {
 	c := &Client{MaxBackoff: 5 * time.Minute}
 	rejected := connectOnce(t, 0, CloseRevoked, false)
-	if d := c.backoff(1, errors.Is(rejected, ErrRejected)); d < 2*time.Minute {
+	if d := c.backoff(1, waitsLongest(rejected)); d < 2*time.Minute {
 		t.Errorf("revoked: waits %v", d)
 	}
-	replaced := connectOnce(t, 0, CloseReplaced, false)
-	if d := c.backoff(1, errors.Is(replaced, ErrRejected)); d > 5*time.Second {
-		t.Errorf("replaced: waits %v", d)
+	dropped := connectOnce(t, 0, websocket.CloseGoingAway, false)
+	if d := c.backoff(1, waitsLongest(dropped)); d > 5*time.Second {
+		t.Errorf("a relay deploy: waits %v", d)
 	}
 }
 
@@ -207,14 +207,71 @@ func TestSelfRevokeFailures(t *testing.T) {
 	}
 }
 
-// GAP: two copies of one bridge (the same token: a copied configuration, a
-// container and a service) replace each other on every connect (4000), each
-// reconnecting within seconds, forever; neither is told plainly to stop.
+// Two copies of one bridge (the same token: a copied configuration, a
+// container and a service): the newest wins. The replaced copy (closed 4000)
+// says "another copy of this bridge is connected" to its status (Home, the
+// status command) and its log, is not taken for revoked, and waits the
+// longest backoff before trying again, so the two never flap.
 func TestTwoCopiesOfOneBridgeDoNotFlap(t *testing.T) {
-	t.Skip("GAP: after close 4000 the replaced copy reconnects within seconds and replaces the other in turn; which copy should win is a product decision (docs/failure-matrix.md)")
-	c := &Client{MaxBackoff: 5 * time.Minute}
 	replaced := connectOnce(t, 0, CloseReplaced, false)
-	if d := c.backoff(1, errors.Is(replaced, ErrRejected)); d < time.Minute {
+	if !errors.Is(replaced, ErrReplaced) || errors.Is(replaced, ErrRejected) {
+		t.Fatalf("%v", replaced)
+	}
+	c := &Client{MaxBackoff: 5 * time.Minute}
+	if d := c.backoff(1, waitsLongest(replaced)); d < 2*time.Minute {
 		t.Errorf("replaced: retries in %v", d)
 	}
+
+	// The whole loop: what the status file is told, and the wait logged.
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(CloseReplaced, "replaced"), time.Now().Add(time.Second)) //nolint:errcheck
+		conn.ReadMessage()                                                                                                              //nolint:errcheck
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var said []string
+	var waits []time.Duration
+	log := slog.New(&watchLog{fn: func(r slog.Record) {
+		if r.Message != "disconnected from the relay; reconnecting" {
+			return
+		}
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "in" {
+				waits = append(waits, a.Value.Duration())
+			}
+			return true
+		})
+		cancel()
+	}})
+	cl := &Client{RelayURL: srv.URL, Version: "t", Server: mcp.NewServer("t", nil), Credentials: &memCreds{token: "tok"}, Log: log,
+		HeartbeatEvery: time.Hour, PingEvery: time.Hour,
+		State: func(connected bool, err error) {
+			if !connected {
+				said = append(said, err.Error())
+			}
+		}}
+	if err := cl.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(said) != 1 || !strings.HasPrefix(said[0], "another copy of this bridge is connected") {
+		t.Errorf("status: %q", said)
+	}
+	if len(waits) != 1 || waits[0] < 2*time.Minute {
+		t.Errorf("waits %v", waits)
+	}
 }
+
+// watchLog hands each log record to fn.
+type watchLog struct{ fn func(slog.Record) }
+
+func (w *watchLog) Enabled(context.Context, slog.Level) bool      { return true }
+func (w *watchLog) Handle(_ context.Context, r slog.Record) error { w.fn(r); return nil }
+func (w *watchLog) WithAttrs([]slog.Attr) slog.Handler            { return w }
+func (w *watchLog) WithGroup(string) slog.Handler                 { return w }

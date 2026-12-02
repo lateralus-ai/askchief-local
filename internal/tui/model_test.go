@@ -62,6 +62,8 @@ type fake struct {
 	// inspectErr: what Inspect meets; enrollErr: what Enroll meets.
 	linkErr, inspectErr, enrollErr error
 	linkChecks                     int
+	// kept: the credentials KeepEnrollment saved.
+	kept []string
 }
 
 func (f *fake) UninstallService() error {
@@ -143,6 +145,13 @@ func (f *fake) Enroll(_ context.Context, code string) (*relay.Enrollment, error)
 		return nil, errors.New("the setup code was refused")
 	}
 	return &relay.Enrollment{BridgeID: "br_1", Token: "t", Name: "Office server", OrgName: "Delia Shipping"}, nil
+}
+func (f *fake) Reenroll(ctx context.Context, code string) (*relay.Enrollment, error) {
+	return f.Enroll(ctx, code)
+}
+func (f *fake) KeepEnrollment(e *relay.Enrollment) error {
+	f.kept = append(f.kept, e.Token)
+	return nil
 }
 func (f *fake) Connections() []configure.Summary { return f.conns }
 func (f *fake) Reachable(context.Context, string, int) error {
@@ -767,7 +776,7 @@ func TestHomeSaysWhetherTheBridgeRuns(t *testing.T) {
 		{"an update rolled back", Status{Online: true, Version: "v9.1.0", Update: "v9.2.0 was rolled back: v9.2.0 stopped 2 times after starting"}, bdemo, "systemd service", true,
 			[]string{"v9.1.0 · v9.2.0 was rolled back: v9.2.0 stopped 2 times after starting"}, nil},
 		{"revoked", Status{Revoked: true, Reason: "the relay rejected this bridge's credential (403)"}, bdemo, "Windows service", true,
-			[]string{"✗ revoked in Ask Chief", "✗ this bridge was revoked in Ask Chief: remove it (r) and set it up again with a new code"},
+			[]string{"✗ revoked in Ask Chief", "✗ this bridge was revoked in Ask Chief: enter a new setup code (n), or remove it (r)"},
 			[]string{"✓ with Ask Chief", "● offline"}},
 	}
 	for _, c := range cases {

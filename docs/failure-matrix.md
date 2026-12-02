@@ -8,12 +8,13 @@ The rules every row follows:
 
 - Errors read as what happened and what to do (`internal/tui/errors.go`); the
   driver's or relay's own words go on the details line.
-- Nothing degrades silently. A relay answer that isn't what was asked for is
-  shown as an error; the built-in example catalog is used only when Ask Chief
-  can't be reached at all, and the screen says so and why.
+- Nothing degrades silently. A relay answer that isn't what was asked for, or
+  no answer at all, is shown as an error; an enrolled bridge never uses the
+  built-in example catalog (only a bridge not enrolled yet, with no token to
+  ask with, does).
 - A revoked bridge says so plainly, wherever it is found out (Home, a
-  catalog fetch, the tunnel), and offers to remove it (`r`) and set it up
-  again with a new code.
+  catalog fetch, the tunnel), and offers a new setup code (`n`, keeping its
+  databases, logins and choices) or removing it (`r`).
 - What the relay sends is forward compatible: fields a bridge doesn't know
   (added after it was built) are ignored, never refused.
 
@@ -23,8 +24,8 @@ log (the Windows service's log file, or stderr / journald on Linux);
 public `status.json` an ordinary window's Home reads), which `askchief-bridge
 status` and Home show. Status: **covered** (a test existed), **added** (a
 test added with this matrix, behaviour already right), **fixed** (a test
-added and the behaviour fixed with it), **GAP** (a skipped test: the right
-behaviour needs a decision; see the end).
+added and the behaviour fixed with it). The gaps this matrix first found
+were decided and fixed (see the end).
 
 ## Setup code: `POST /bridges/enroll`
 
@@ -59,16 +60,16 @@ sent: the built-in fallback and errors are asked again next time.
 | Catalog with newer fields (any level) | as success | — | — | Fields it doesn't know are ignored; detection works | `catalog.TestACatalogFromANewerAskChiefStillDetects`, `TestCatalogFetchFailures/newer_catalog_fields` | fixed (whole catalog was refused: v0.6.0 broke detection for every older bridge) |
 | Envelope with newer fields | as success | — | — | Ignored | `catalog.TestCatalogFetchFailures/newer_envelope_fields` | added |
 | A mistyped field at signing | — | — | — | `catalog-sign` refuses it (strict), bridges don't | `catalog.TestParseChecks` | fixed |
-| 401 / 403: revoked, or set up again elsewhere | goes to Home: "Ask Chief has revoked this bridge … Remove it from this server (r), then set it up again with a new code…"; Registered "✗ revoked in Ask Chief" | — | — | Never the built-in example; never "This isn't a system Ask Chief knows" | `catalog.TestCatalogFetchFailures/401…`, `/403…`, `tui.TestARevokedBridgeFoundWhileAddingADatabaseIsSaidAtOnce`, `TestARevokedBridgeFoundWhileLookingForSystems`, `TestRevokedReadsPlainlyWherever`, `TestLiveCheckLinkAsksTheRelay` | fixed (the v0.6.0 report: fell back silently) |
+| 401 / 403: revoked, or set up again elsewhere | goes to Home: "Ask Chief has revoked this bridge … Enter a new setup code from Ask Chief's Connectors page (n) to connect it again with the same databases, or remove it from this server (r)."; Registered "✗ revoked in Ask Chief" | — | — | Never the built-in example; never "This isn't a system Ask Chief knows" | `catalog.TestCatalogFetchFailures/401…`, `/403…`, `tui.TestARevokedBridgeFoundWhileAddingADatabaseIsSaidAtOnce`, `TestARevokedBridgeFoundWhileLookingForSystems`, `TestRevokedReadsPlainlyWherever`, `TestLiveCheckLinkAsksTheRelay` | fixed (the v0.6.0 report: fell back silently) |
 | 401 / 403 when Home opens | Home says revoked at once | — | — | As above | `tui.TestARevokedBridgeIsSaidWhenHomeOpens` | fixed |
 | 404 (no catalog for the type) | "Ask Chief has no list of known systems for mssql bridges (404)" | — | — | Error, not the example | `catalog.TestCatalogFetchFailures/404…`, `tui.TestACatalogTheRelayRefusesIsSaid` | fixed |
 | 409, 410, 5xx (503: no signing key) | "Ask Chief couldn't send its list of known systems just now (…): try again in a minute" | — | — | Error, not the example; asked again next time | `catalog.TestCatalogFetchFailures/409`, `/410`, `/500`, `/503…`, `configure.TestTheSessionAsksAgainAfterFallingBack` | fixed |
 | Malformed body | "…couldn't be read: …" | — | — | Error | `catalog.TestCatalogFetchFailures/malformed_body` | fixed |
 | Badly signed, unknown key, unsigned | "…was refused: the catalog's signature does not verify…" | — | — | Error; never trusted | `catalog.TestCatalogFetchFailures/badly_signed`, `/unknown_signing_key`, `/unsigned`, `TestOpenRefuses` | fixed (was a silent fallback) |
 | Catalog for another bridge type | "the relay sent a catalog for "oracle"…" | — | — | Error | `catalog.TestCatalogFetchFailures/another_bridge_type` | added |
-| Network, DNS, TLS, timeout | the read goes on with the built-in example, and the screen says "Ask Chief couldn't be reached for its list of known systems (…), so only the example built into the bridge was checked" | — | — | The example, said; asked again next time | `catalog.TestCatalogFetchFailures/DNS`, `/connection_refused`, `/timeout`, `TestATLSFailureIsUnreachable`, `tui.TestTheBuiltInExampleIsNeverUsedSilently`, `configure.TestTheSessionAsksAgainAfterFallingBack` | fixed (was silent) |
+| Network, DNS, TLS, timeout | stays on the sign-in: "Can't reach Ask Chief from this server for its list of known systems: check its internet access (HTTPS to relay.askchief.ai), and its proxy (HTTPS_PROXY) if it uses one, then try again (Enter)."; the dialer's words on the details line | — | — | An error, never the built-in example; Enter tries again | `catalog.TestCatalogFetchFailures/DNS`, `/connection_refused`, `/timeout`, `TestATLSFailureIsUnreachable`, `tui.TestAskChiefOutOfReachIsSaidAndTriedAgain`, `configure.TestTheSessionAsksAgainAfterAskChiefWasOutOfReach` | fixed (was the example, said; before that silent) |
 | Unreachable or 5xx when Home opens | Home unchanged (its status line says the link) | — | — | Quiet | `tui.TestHomeIsQuietWhenAskChiefCantBeAsked` | added |
-| No token yet | the built-in example | — | — | Only before enrolling | `catalog.TestNoTokenYetIsTheBuiltInExample` | added |
+| No token yet | the built-in example | — | — | Only before enrolling (nothing to ask the relay with) | `catalog.TestNoTokenYetIsTheBuiltInExample` | added |
 | A signed file given (`--catalog`) | as success | — | — | Verified the same way | `catalog.TestSignAndOpen` | covered |
 
 ## Tunnel: `GET /bridges/connect` (websocket)
@@ -79,10 +80,10 @@ app reads what happened from the status file.
 | Failure | App (Home) | Log | Status | Expected | Test | Status |
 |---|---|---|---|---|---|---|
 | Success | "● online …" | "connected to the relay" | connected, refreshed with each heartbeat | Handshake, heartbeats | `relay.TestEnrollConnectServe`, `TestHeartbeatCarriesExtraAndNotifyReachesTheRelay`, `tui.TestHomeSaysWhetherTheBridgeRuns` | covered |
-| 401 / 403 at the handshake (an unaccepted websocket is HTTP 403) | "✗ revoked in Ask Chief", "remove it (r) and set it up again with a new code" | "…rejected this bridge's credential (403): revoked…" | rejected | Longest backoff, no hammering | `relay.TestConnectFailures/401…`, `/403…`, `TestBackoff`, `tui.TestHomeReadsEachRelayFailureFromTheStatusFile`, `TestLiveStatusReadsTheBridgesStatusFile` | covered |
+| 401 / 403 at the handshake (an unaccepted websocket is HTTP 403) | "✗ revoked in Ask Chief", "enter a new setup code (n), or remove it (r)" | "…rejected this bridge's credential (403): revoked…" | rejected | Longest backoff, no hammering | `relay.TestConnectFailures/401…`, `/403…`, `TestBackoff`, `tui.TestHomeReadsEachRelayFailureFromTheStatusFile`, `TestLiveStatusReadsTheBridgesStatusFile` | covered |
 | 404, 502, 503 at the handshake | "● offline: connecting: the relay answered 503 …" | same | that error | Retry with backoff | `relay.TestConnectFailures/404…`, `/502…`, `/503…` | fixed (was "bad handshake") |
 | Network, DNS, TLS, proxy, timeout | "● offline: connecting: can't reach Ask Chief: …" | same | that error | Retry with backoff | `relay.TestConnectFailures/unreachable`, `TestThroughAnHTTPSProxy` | fixed (said plainly) |
-| Closed 4000 (another copy of the bridge connected) | "● offline: another copy of this bridge connected … and replaced this one" | same | that error | Said plainly; see GAP 1 | `relay.TestConnectFailures/4000…`, `TestTwoCopiesOfOneBridgeDoNotFlap` | fixed (wording) / GAP 1 |
+| Closed 4000 (another copy of the bridge connected) | "● offline: another copy of this bridge is connected to Ask Chief with the same credential and replaced this one (close 4000): this copy tries again in a few minutes; stop the copy that shouldn't run", shown for as long as it waits | same | that error (not revoked) | The newest copy wins; the replaced one waits the longest backoff before trying again, so the two never flap | `relay.TestConnectFailures/4000…`, `TestTwoCopiesOfOneBridgeDoNotFlap`, `tui.TestHomeReadsEachRelayFailureFromTheStatusFile` | fixed (was a reconnect within seconds, replacing the other in turn, forever) |
 | Closed 4001 (revoked in Ask Chief, or revoked itself) | revoked, at once | "…: the bridge was revoked in Ask Chief (close 4001)" | rejected | Revoked at once (not after the next refused connect); longest backoff | `relay.TestConnectFailures/4001…`, `TestARevokedBridgeBacksOffAndTellsTheStatus`, `tui.TestHomeReadsEachRelayFailureFromTheStatusFile` | fixed (was "websocket: close 4001" and a reconnect within seconds) |
 | Closed 4002 (set up again with a new code) | revoked | "…set up again with a new code, which replaced this copy's credential (close 4002)" | rejected | As 4001 | `relay.TestConnectFailures/4002…` | fixed |
 | Closed 4401 (token no longer valid while connecting) | revoked | "…no longer accepts this bridge's token (close 4401)" | rejected | As 4001 | `relay.TestConnectFailures/4401…` | fixed |
@@ -156,44 +157,42 @@ Home's Version line and the heartbeat show.
 | Configuration missing | the setup code screen (fresh) | won't start: "no such file" | — | `main.TestAFreshInstallStartsAnUnsavedConfiguration`, `TestConfigurationStates` | covered |
 | Configuration unreadable (the service's, from an ordinary window) | Home from the public status; each change asks for an administrator | — | — | `tui.TestALockedHomeSaysWhatItCan`, `TestHomeReadsThePublicStatus` | covered |
 | Configuration unreadable (other) | ends with the error | won't start | Never taken as fresh | `main.TestConfigurationStates` | added |
-| Configuration corrupt | ends with the JSON decoder's words, the file named | won't start (crash-loop backoff) | Plain sentence and a way on | `main.TestConfigurationStates`, `TestACorruptConfigurationSaysWhatToDo` | GAP 3 |
-| Configuration with fields from a newer bridge (after a rollback) | refused | won't start | Read | `main.TestAConfigurationFromANewerBridgeIsRead` | GAP 2 |
-| Settings saved by the setup while the service runs, then a rename or token rotation from Ask Chief | — | saves its own copy over them | Neither loses the other's change | `main.TestTheServiceNeverOverwritesTheSetupsChanges` | GAP 4 |
+| Configuration corrupt | ends with "The bridge's settings at <path> can't be read: restore them, or remove the bridge and set it up again." and "Details: <the decoder's words>" (the window waits for Enter when started from Explorer) | won't start, logging the same (crash-loop backoff) | Plain sentence and a way on | `main.TestConfigurationStates`, `TestACorruptConfigurationSaysWhatToDo`, `config.TestACorruptFileIsUnreadable` | fixed (was the decoder's words) |
+| Configuration with fields from a newer bridge (after a rollback) | read | read | Read, and the fields kept when this version saves (at any level: a connection's, a selection's) | `main.TestAConfigurationFromANewerBridgeIsRead`, `config.TestFieldsFromANewerBridgeAreReadAndKept` | fixed (was refused: the bridge couldn't start) |
+| Settings saved by the setup while the service runs, then a rename or token rotation from Ask Chief (or a password rotation), and the setup saving again | — | — | Neither loses the other's change: each save, under a lock file both take (`.config.json.lock`; flock on Linux, LockFileEx on Windows), reads the file as it is and changes only what that writer changed | `main.TestTheServiceNeverOverwritesTheSetupsChanges`, `config.TestTwoWritersKeepEachOthersChanges`, `TestSavesAtOnceKeepEveryChange` | fixed (the service saved its own copy over the setup's) |
 | Status file missing | "not yet: …" | — | — | `tui.TestLiveStatusReadsTheBridgesStatusFile`, `status.TestWriteReadHealthy` | covered |
 | Status file corrupt | not online, not revoked | — | — | `tui.TestHomeReadsEachRelayFailureFromTheStatusFile` | added |
 | Status stale (no heartbeat for 90 s) | "● offline: last connected … ago: is the bridge running?" | — | — | `tui.TestHomeSaysWhetherTheBridgeRuns`, `status.TestWriteReadHealthy` | covered |
 | Service not installed | "not yet: install it as a service (i)" | — | — | `tui.TestHomeSaysWhetherTheBridgeRuns`, `TestHomeFinishesAnInterruptedInstall` | covered |
 | Service installed, run again by hand | — | refused | Only the service runs | `main.TestARunBesideTheRunningServiceIsRefused`, `TestTheServicesSettingsRestartItAndNeverRunHere` | covered |
 | Elevated or not | changes ask for an administrator; a declined prompt changes nothing | the service's copy never runs elevated | — | `tui.TestADeclinedPromptChangesNothing`, `TestTheseChangesAskForAnAdministrator`, `main.TestTheServiceCopyNeverRunsAsAnAdministrator` | covered |
-| Revoked, and a new code wanted | Home offers remove (r), then a fresh setup | — | See GAP 5 | `tui.TestARevokedBridgeTakesANewCodeKeepingItsDatabases` | GAP 5 |
+| Revoked, and a new code wanted | Home: "Enter a new setup code" (n) beside "Remove the bridge" (r). The code enrolls (nothing saved yet), then "Review what it will share" lists each database and what Ask Chief may read there; Connect saves the new credential (databases, logins, choices kept) and restarts the service; Cancel saves nothing | restarts with the new credential | The admin confirms what the new bridge shares before it connects | `tui.TestARevokedBridgeTakesANewCodeKeepingItsDatabases`, `TestANewCodeCancelledSavesNothing`, `TestLiveReenrollKeepsTheDatabases` | fixed (was remove, then a fresh setup signing in to each SQL Server again) |
 | Crash loop | Home: the crash loop in the heartbeat | waits longer before each start | — | `update.TestThreeUncleanEndsInTenMinutesAreACrashLoop` | covered |
 
-## Open gaps (decisions)
+## The gaps, decided
 
-1. **Two copies of one bridge flap** (close 4000). A copied configuration, or
-   a container beside the service, connect with one token; each replaces the
-   other within seconds, forever. Recommended: after a 4000, wait the longest
-   backoff and write "another copy of this bridge is connected" to the status
-   file (Home shows it); Ask Chief shows both machines. Which copy should win
-   is the decision.
-2. **A configuration from a newer bridge stops an older one.**
-   `config.Load` refuses unknown fields, so an updater rollback after a newer
-   version saved a new field leaves the bridge unable to start. Recommended:
-   read leniently and keep unknown fields on save (a raw map beside the
-   struct). The decision: losing typo detection in hand-edited
-   configurations.
-3. **A corrupt configuration ends with the decoder's words.** Recommended:
-   "The bridge's settings at … can't be read (…). Restore them from a backup,
-   or remove the bridge and set it up again with a new code." Whether the app
-   should offer to start over (and what happens to the SQL logins the old
-   settings named) is the decision.
-4. **The service overwrites the setup's saved changes.** `fileCredentials`
-   saves the service's in-memory settings when Ask Chief renames the bridge or
-   rotates its token; a database the setup saved meanwhile, before the
-   service restarts, is lost. Recommended: re-read the file and change only
-   the field (under a lock file shared with the setup).
-5. **A revoked bridge can only be removed, then set up from scratch.**
-   Recommended: on a revoked Home, "Enter a new setup code" that enrolls as a
-   new bridge and keeps the databases, logins and choices (the service
-   restarted). The decision: whether a new bridge in Ask Chief should inherit
-   what the old one was allowed to read without a fresh review.
+The gaps this matrix first found (skipped tests), as decided and fixed:
+
+1. **Two copies of one bridge** (close 4000): the newest wins. The replaced
+   copy says "another copy of this bridge is connected" (status file, log,
+   Home, `askchief-bridge status`) and waits the longest reconnect backoff
+   before trying again, so the two swap at most every few minutes, never in
+   a tight loop.
+2. **A configuration from a newer bridge** is read leniently: unknown fields
+   are ignored, and kept when this version saves, so a rollback never loses
+   a newer bridge's settings. (A mistyped field in a hand-edited file is no
+   longer refused; `Validate` still refuses what the bridge can't run with.)
+3. **A corrupt configuration** says "The bridge's settings at <path> can't
+   be read: restore them, or remove the bridge and set it up again.", the
+   decoder's words on a details line, in the terminal app, the CLI and the
+   service's log.
+4. **The service never overwrites the setup's saves** (nor the setup the
+   service's): every save re-reads the file under a lock both take, and
+   changes only the fields that writer changed (a three-way merge: the
+   connections and granted objects item by item, by name).
+5. **A revoked bridge takes a new setup code** on Home, keeping its
+   databases, logins and table choices, after the admin reviews what it will
+   share. Removing it stays on offer.
+6. **No built-in example catalog for an enrolled bridge**: Ask Chief out of
+   reach is an error ("Can't reach Ask Chief …"), and Enter tries again.
+   Before enrollment (no token) the example is still what there is.

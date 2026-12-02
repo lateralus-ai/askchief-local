@@ -112,6 +112,12 @@ func (c *Client) state(connected bool, err error) {
 // enrollment token already used.
 var ErrRejected = errors.New("the relay rejected this bridge's credential")
 
+// ErrReplaced means another copy of this bridge (the same credential: a
+// copied configuration, a container beside the service) connected and the
+// relay closed this one: the newest copy wins, and this one waits the
+// longest backoff before trying again, so the two never flap.
+var ErrReplaced = errors.New("another copy of this bridge is connected")
+
 // ErrUnreachable means the relay never answered (no network, DNS, TLS, a
 // proxy, a timeout).
 var ErrUnreachable = errors.New("can't reach Ask Chief")
@@ -132,7 +138,7 @@ const (
 
 // closed says in plain words why the relay closed the tunnel; a revoked or
 // replaced token is ErrRejected (the status file then says revoked, and the
-// bridge stops hammering the relay).
+// bridge stops hammering the relay); another copy connected is ErrReplaced.
 func closed(err error) error {
 	var ce *websocket.CloseError
 	if !errors.As(err, &ce) {
@@ -140,7 +146,7 @@ func closed(err error) error {
 	}
 	switch ce.Code {
 	case CloseReplaced:
-		return fmt.Errorf("another copy of this bridge connected to Ask Chief with the same credential and replaced this one (close %d)", ce.Code)
+		return fmt.Errorf("%w to Ask Chief with the same credential and replaced this one (close %d): this copy tries again in a few minutes; stop the copy that shouldn't run", ErrReplaced, ce.Code)
 	case CloseRevoked:
 		return fmt.Errorf("%w: the bridge was revoked in Ask Chief (close %d)", ErrRejected, ce.Code)
 	case CloseReenrolled:
@@ -197,7 +203,7 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		attempt = nextAttempt(attempt, c.established.Load())
 		c.state(false, err)
-		wait := c.backoff(attempt, errors.Is(err, ErrRejected))
+		wait := c.backoff(attempt, waitsLongest(err))
 		c.Log.Warn("disconnected from the relay; reconnecting", "err", err, "in", wait.Round(time.Second))
 		select {
 		case <-ctx.Done():
@@ -219,10 +225,17 @@ func nextAttempt(attempt int, established bool) int {
 	return attempt + 1
 }
 
-func (c *Client) backoff(attempt int, rejected bool) time.Duration {
+// waitsLongest: after err the bridge waits the longest backoff: revoked (it
+// should not hammer the relay), or replaced by another copy of itself (which
+// would otherwise replace the other in turn within seconds, forever).
+func waitsLongest(err error) bool {
+	return errors.Is(err, ErrRejected) || errors.Is(err, ErrReplaced)
+}
+
+func (c *Client) backoff(attempt int, longest bool) time.Duration {
 	d := time.Second << min(attempt, 9)
-	if rejected {
-		d = c.MaxBackoff // a revoked bridge should not hammer the relay
+	if longest {
+		d = c.MaxBackoff
 	}
 	if d > c.MaxBackoff {
 		d = c.MaxBackoff

@@ -48,7 +48,7 @@ type elevatedMsg struct{ err error }
 // hand over): "home", "database:<name>", "add", "restart", "remove".
 func (r Resume) openArg() (string, bool) {
 	switch r.Step {
-	case "home", "add", "restart", "remove", "stop", "start":
+	case "home", "add", "restart", "remove", "stop", "start", "new-code":
 		return r.Step, true
 	case "db":
 		return "database:" + r.Conn, true
@@ -64,7 +64,7 @@ func (r Resume) openArg() (string, bool) {
 func OpenAt(at string) (*Resume, error) {
 	step, conn, _ := strings.Cut(at, ":")
 	switch step {
-	case "home", "add", "restart", "remove", "stop", "start":
+	case "home", "add", "restart", "remove", "stop", "start", "new-code":
 		return &Resume{Step: step}, nil
 	case "edit-server", "rotate":
 		if conn != "" {
@@ -78,7 +78,7 @@ func OpenAt(at string) (*Resume, error) {
 			return &Resume{Step: "remove-db", Conn: conn}, nil
 		}
 	}
-	return nil, fmt.Errorf("-open %q: expected home, database:<name>, remove-database:<name>, edit-server:<name>, rotate:<name>, add, restart, stop, start or remove", at)
+	return nil, fmt.Errorf("-open %q: expected home, database:<name>, remove-database:<name>, edit-server:<name>, rotate:<name>, add, restart, stop, start, remove or new-code", at)
 }
 
 func clean(d configure.Draft) configure.Draft {
@@ -198,6 +198,10 @@ func (m *Model) resume(r Resume) tea.Cmd {
 	case "remove":
 		m.scr = scrHome
 		m.toRemove()
+		return nil
+	case "new-code":
+		m.scr = scrHome
+		m.toNewCode()
 		return nil
 	}
 	m.draft = r.Draft

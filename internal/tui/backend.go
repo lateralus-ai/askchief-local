@@ -32,6 +32,11 @@ import (
 type Backend interface {
 	// Enroll exchanges a setup code for the bridge's credential and saves it.
 	Enroll(ctx context.Context, code string) (*relay.Enrollment, error)
+	// Reenroll exchanges a new setup code for a revoked bridge's new
+	// credential, and saves nothing; KeepEnrollment saves it as this
+	// bridge's (its databases, logins and choices kept as they are).
+	Reenroll(ctx context.Context, code string) (*relay.Enrollment, error)
+	KeepEnrollment(e *relay.Enrollment) error
 	Connections() []configure.Summary
 	// Reachable checks that the database server answers on the network.
 	Reachable(ctx context.Context, server string, port int) error
@@ -228,7 +233,7 @@ func (l *Live) ForgetLocal() error {
 	l.Cfg.BridgeName, l.Cfg.OrgName = "", ""
 	l.Cfg.Connections = nil
 	var first error
-	for _, p := range []string{l.Path, status.PathFor(l.Path), update.StatePathFor(l.Path), update.RunsPathFor(l.Path), filepath.Join(filepath.Dir(l.Path), "install-result.json")} {
+	for _, p := range []string{l.Path, status.PathFor(l.Path), update.StatePathFor(l.Path), update.RunsPathFor(l.Path), filepath.Join(filepath.Dir(l.Path), "install-result.json"), config.LockPath(l.Path)} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
 			first = err
 		}
@@ -264,6 +269,10 @@ func StatusAt(cfgPath string) (Status, bool) {
 	return linkOf(st), true
 }
 
+// replacedFor is how long a bridge replaced by another copy of itself says
+// so: the longest wait before it tries again, and a heartbeat's freshness.
+const replacedFor = 5*time.Minute + status.FreshFor
+
 func linkOf(st status.State) Status {
 	ok, why := status.Healthy(st, time.Now())
 	switch {
@@ -272,6 +281,10 @@ func linkOf(st status.State) Status {
 	case ok:
 		return Status{Online: true, Version: st.Version}
 	case !st.Connected && st.Error != "" && time.Since(st.At) <= status.FreshFor:
+		return Status{Unreachable: true, Reason: st.Error, Version: st.Version}
+	case !st.Connected && strings.HasPrefix(st.Error, relay.ErrReplaced.Error()) && time.Since(st.At) <= replacedFor:
+		// Replaced by another copy of itself, it waits minutes before
+		// trying again: said all that while, not "is it running?".
 		return Status{Unreachable: true, Reason: st.Error, Version: st.Version}
 	default:
 		return Status{Reason: why, Version: st.Version}
@@ -294,19 +307,41 @@ func (l *Live) Enroll(ctx context.Context, code string) (*relay.Enrollment, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := l.KeepEnrollment(e); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func (l *Live) Reenroll(ctx context.Context, code string) (*relay.Enrollment, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, fmt.Errorf("enter the setup code")
+	}
+	return relay.Enroll(ctx, l.Cfg.RelayURL, l.Version, code)
+}
+
+// KeepEnrollment saves e as this bridge's credential. The status the
+// running bridge last wrote (revoked, for a bridge set up again) is
+// cleared: it is no longer this bridge's.
+func (l *Live) KeepEnrollment(e *relay.Enrollment) error {
+	revoked := l.Cfg.BridgeToken != "" && l.Cfg.BridgeToken != e.Token
 	l.Cfg.EnrollmentToken = ""
 	l.Cfg.BridgeID, l.Cfg.BridgeToken = e.BridgeID, e.Token
 	l.Cfg.BridgeName, l.Cfg.OrgName = e.Name, e.OrgName
 	if err := os.MkdirAll(filepath.Dir(l.Path), 0o700); err != nil {
-		return nil, err
+		return err
 	}
 	if err := l.Cfg.Save(l.Path); err != nil {
-		return nil, fmt.Errorf("saving the bridge's credential: %w", err)
+		return fmt.Errorf("saving the bridge's credential: %w", err)
+	}
+	if revoked {
+		os.Remove(status.PathFor(l.Path)) //nolint:errcheck // the running bridge writes it again
 	}
 	if l.Enrolled != nil {
 		l.Enrolled()
 	}
-	return e, nil
+	return nil
 }
 
 func (l *Live) Connections() []configure.Summary {

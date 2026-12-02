@@ -195,7 +195,8 @@ func Install(ctx context.Context, p Platform, o Options, out io.Writer) (err err
 		if err := os.Remove(o.FromSetup); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("removing the setup's copy %s: %w", o.FromSetup, err)
 		}
-		os.Remove(status.PathFor(o.FromSetup)) //nolint:errcheck // a foreground run's status, if any
+		os.Remove(status.PathFor(o.FromSetup))  //nolint:errcheck // a foreground run's status, if any
+		os.Remove(config.LockPath(o.FromSetup)) //nolint:errcheck
 		fmt.Fprintf(out, "Moved the configuration to %s\n", p.ConfigPath())
 	}
 	if err := p.Start(); err != nil {

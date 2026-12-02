@@ -106,7 +106,12 @@ func main() {
 	var err error
 	switch cmd {
 	case "":
-		err = setupCmd(log)
+		if err = setupCmd(log); err != nil && install.OwnWindow() {
+			// Started from Explorer: the window would close on the error.
+			fmt.Fprintln(os.Stderr, "error:", err)
+			pauseIfOwnWindow()
+			os.Exit(1)
+		}
 	case "run":
 		err = runCmd(args, log)
 	case "configure":
@@ -451,7 +456,7 @@ func configureCmd(args []string, log *slog.Logger) error {
 	uninstalling := fs.Bool("uninstall", false, "open on the uninstall screen (uninstall --interactive)")
 	removeDB := fs.String("remove", "", "remove this database from the bridge: its grants revoked, the login and user the setup made dropped (unless shared), the settings saved, the service restarted (signs in with ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD, or asks; Windows: empty is your Windows account)")
 	sqlOnly := fs.Bool("sql-only", false, "with -remove: change nothing on the SQL Server, print its SQL for a DBA")
-	open := fs.String("open", "", "open the setup at a change chosen on Home in an ordinary window: home, database:<name>, add, restart or remove")
+	open := fs.String("open", "", "open the setup at a change chosen on Home in an ordinary window: home, database:<name>, add, restart, remove or new-code")
 	fs.Parse(args) //nolint:errcheck
 	var resume *tui.Resume
 	if *open != "" {
@@ -480,7 +485,8 @@ func configureCmd(args []string, log *slog.Logger) error {
 	serviceConfig := *path == serviceConfigPath() && p.Installed()
 	cfg, fresh, err := loadConfig(*path, *relayURL)
 	locked := false
-	if err != nil && serviceConfig && !p.Elevated() {
+	var unreadable *config.UnreadableError
+	if err != nil && serviceConfig && !p.Elevated() && !errors.As(err, &unreadable) {
 		// The service's configuration, not readable from an ordinary window:
 		// Home shows the service's state, and each change asks for an
 		// administrator.

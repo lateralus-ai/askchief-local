@@ -11,7 +11,12 @@ import (
 
 // revokedText is what a revoked bridge says, wherever it is found out.
 const revokedText = "Ask Chief has revoked this bridge (or it was set up again with a new code elsewhere), so nothing more can be set up with it here. " +
-	"Remove it from this server (r), then set it up again with a new code from Ask Chief's Connectors page."
+	"Enter a new setup code from Ask Chief's Connectors page (n) to connect it again with the same databases, or remove it from this server (r)."
+
+// catalogUnreachableText: Ask Chief's list of known systems couldn't be
+// fetched (no answer at all). The setup never goes on without it: it says
+// so, and Enter tries again.
+const catalogUnreachableText = "Can't reach Ask Chief from this server for its list of known systems: check its internet access (HTTPS to relay.askchief.ai), and its proxy (HTTPS_PROXY) if it uses one, then try again (Enter)."
 
 // revoked: err is Ask Chief refusing this bridge's token.
 func revoked(err error) bool { return err != nil && errors.Is(err, catalog.ErrRevoked) }
@@ -63,6 +68,11 @@ func readable(err error, d configure.Draft, database string) (text, raw string) 
 	raw = err.Error()
 	if revoked(err) {
 		return revokedText, raw
+	}
+	if errors.Is(err, catalog.ErrUnreachable) {
+		// Before the SQL Server's own network words: it's Ask Chief that
+		// is out of reach, not the server.
+		return catalogUnreachableText, raw
 	}
 	s := strings.ToLower(raw)
 	server := d.Server

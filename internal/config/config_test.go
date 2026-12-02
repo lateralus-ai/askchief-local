@@ -67,7 +67,6 @@ func TestInvalid(t *testing.T) {
 		"bad type":       strings.Replace(valid, `"mssql"`, `"oracle"`, 1),
 		"bad name":       strings.Replace(valid, `"erp"`, `"e r p"`, 1),
 		"no server":      strings.Replace(valid, `"server": "db",`, "", 1),
-		"unknown field":  strings.Replace(valid, `"enrollment_token"`, `"extra": 1, "enrollment_token"`, 1),
 		"duplicate name": strings.Replace(valid, `}]`, `}, {"name": "erp", "type": "mssql", "server": "d", "database": "D", "user": "u"}]`, 1),
 	} {
 		if _, err := Load(write(t, body)); err == nil {

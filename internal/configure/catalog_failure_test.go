@@ -25,20 +25,19 @@ func (f *flaky) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f.next.RoundTrip(r)
 }
 
-// The built-in example the session used while Ask Chief couldn't be reached
-// is not kept: the next look asks the relay again, which here says the
-// bridge was revoked (the failure matrix's "catalog, unreachable then
-// revoked").
-func TestTheSessionAsksAgainAfterFallingBack(t *testing.T) {
+// An enrolled bridge that can't reach Ask Chief gets an error, never the
+// built-in example, and the error isn't kept: the next look asks the relay
+// again, which here says the bridge was revoked (the failure matrix's
+// "catalog, unreachable then revoked").
+func TestTheSessionAsksAgainAfterAskChiefWasOutOfReach(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
 	s := &Session{Cfg: &config.Config{RelayURL: srv.URL, BridgeToken: "tok"},
 		HTTP: &http.Client{Transport: &flaky{n: 1, next: srv.Client().Transport}}}
-	_, src, err := s.Catalog(context.Background())
-	if err != nil || !catalog.FellBack(src) {
-		t.Fatalf("unreachable: %q %v", src, err)
+	if c, _, err := s.Catalog(context.Background()); c != nil || !errors.Is(err, catalog.ErrUnreachable) {
+		t.Fatalf("unreachable: %v %v", c, err)
 	}
 	if _, _, err := s.Catalog(context.Background()); !errors.Is(err, catalog.ErrRevoked) {
 		t.Fatalf("asked again: %v", err)

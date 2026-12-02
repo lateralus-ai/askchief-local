@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,39 +51,48 @@ func TestADesiredVersionWithNewerFieldsIsRead(t *testing.T) {
 	}
 }
 
-// GAP: the configuration is read strictly (unknown fields refused), so a
-// configuration saved by a newer bridge (a field added since) stops an older
-// one: after an update's rollback, the rolled-back bridge can't start.
+// A configuration saved by a newer bridge (a field added since) is read by
+// an older one, after an update's rollback, and the field is kept when the
+// older one saves (here: Ask Chief renames the bridge).
 func TestAConfigurationFromANewerBridgeIsRead(t *testing.T) {
-	t.Skip("GAP: config.Load refuses unknown fields; a rollback after a newer version saved a new field leaves the bridge unable to start (docs/failure-matrix.md)")
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte(`{"relay_url":"https://relay.example","bridge_token":"tok","connections":[],"added_in_v9":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadConfig(path, ""); err != nil {
+	cfg, _, err := loadConfig(path, "")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if err := (&fileCredentials{path: path, cfg: cfg}).Named("Office server", ""); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if !strings.Contains(string(b), `"added_in_v9": true`) || !strings.Contains(string(b), "Office server") {
+		t.Fatalf("%s", b)
 	}
 }
 
-// GAP: a corrupt configuration ends the setup with the JSON decoder's words;
-// it should say plainly that the settings can't be read and what to do.
+// A corrupt configuration says plainly that the settings can't be read and
+// what to do, the decoder's words on a details line: the setup app and
+// configure (which print it), and the service's log (serve's error).
 func TestACorruptConfigurationSaysWhatToDo(t *testing.T) {
-	t.Skip("GAP: a corrupt config.json ends configure with the decoder's error, not a plain sentence and a way on (docs/failure-matrix.md)")
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte(`{"relay_url":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := loadConfig(path, "")
-	if err == nil || !strings.Contains(err.Error(), "can't be read") {
-		t.Fatalf("%v", err)
+	want := "The bridge's settings at " + path + " can't be read: restore them, or remove the bridge and set it up again.\nDetails: unexpected end of JSON input"
+	if _, _, err := loadConfig(path, ""); err == nil || err.Error() != want {
+		t.Fatalf("setup: %v", err)
+	}
+	if err := serve(context.Background(), path, quietLog(), "", nil, nil, 0); err == nil || err.Error() != want {
+		t.Fatalf("service: %v", err)
 	}
 }
 
-// GAP: the running service saves its own copy of the settings when Ask Chief
-// renames the bridge or rotates its token; a database the setup saved in the
-// meantime (before the service restarts) is lost.
+// The running service saves when Ask Chief renames the bridge or rotates its
+// token; a database the setup saved in the meantime (before the service
+// restarts) stays, and the setup saving again keeps the service's token.
 func TestTheServiceNeverOverwritesTheSetupsChanges(t *testing.T) {
-	t.Skip("GAP: fileCredentials.Named/Rotated save the service's in-memory settings over the file; a database the setup app saved meanwhile is dropped (docs/failure-matrix.md)")
 	path := filepath.Join(t.TempDir(), "config.json")
 	cfg := &config.Config{RelayURL: "https://relay.example", BridgeToken: "tok", Connections: []config.Connection{}}
 	if err := cfg.Save(path); err != nil {
@@ -108,4 +120,21 @@ func TestTheServiceNeverOverwritesTheSetupsChanges(t *testing.T) {
 	if len(after.Connections) != 1 || after.BridgeName != "Office server" {
 		t.Fatal(errors.New("the setup's database was lost"))
 	}
+	// Ask Chief rotates the token; the setup then changes its database.
+	if err := creds.Rotated("tok2"); err != nil {
+		t.Fatal(err)
+	}
+	setup.Connections[0].Server = "s2"
+	if err := setup.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	after, err = config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.BridgeToken != "tok2" || after.BridgeName != "Office server" || len(after.Connections) != 1 || after.Connections[0].Server != "s2" {
+		t.Fatalf("%+v", after)
+	}
 }
+
+func quietLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

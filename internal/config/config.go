@@ -7,6 +7,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +42,12 @@ type Config struct {
 	// Timings change the bridge's waits (unset: the defaults below). Only
 	// tests set them, to run in seconds what takes minutes.
 	Timings *Timings `json:"timings,omitempty"`
+
+	// read is the file as Load read it (from); base is its fields this
+	// version knows, as it would write them. Save changes in the file only
+	// what was changed here since (see Save).
+	read, base []byte
+	from       string
 }
 
 // Timings are the bridge's waits, in seconds; 0 is the default.
@@ -136,18 +143,24 @@ type Connection struct {
 	TrustServerCertificate bool `json:"trust_server_certificate,omitempty"`
 }
 
-// Load reads and checks the configuration file at path.
+// Load reads and checks the configuration file at path. Fields this
+// version doesn't know (saved by a newer bridge, before an update was rolled
+// back) are ignored, and kept when it saves (Save). A file that isn't
+// readable JSON is an *UnreadableError.
 func Load(path string) (*Config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	var c Config
-	dec := json.NewDecoder(strings.NewReader(string(b)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, &UnreadableError{Path: path, Err: err}
+	}
+	base, err := json.Marshal(&c)
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	c.read, c.base, c.from = b, base, path
 	if c.RelayURL == "" {
 		c.RelayURL = DefaultRelayURL
 	}
@@ -156,6 +169,20 @@ func Load(path string) (*Config, error) {
 	}
 	return &c, nil
 }
+
+// UnreadableError is a configuration file that isn't readable JSON
+// (corrupted, truncated, hand-edited wrong): said plainly, with what to do,
+// the decoder's own words on a details line.
+type UnreadableError struct {
+	Path string
+	Err  error
+}
+
+func (e *UnreadableError) Error() string {
+	return fmt.Sprintf("The bridge's settings at %s can't be read: restore them, or remove the bridge and set it up again.\nDetails: %v", e.Path, e.Err)
+}
+
+func (e *UnreadableError) Unwrap() error { return e.Err }
 
 // Validate checks the configuration is complete and consistent.
 func (c *Config) Validate() error {
@@ -208,12 +235,47 @@ func validName(s string) bool {
 
 // Save writes the configuration to path atomically, readable by its owner
 // only (0600 on Linux; on Windows the installer protects the file).
+//
+// The setup app and the running service both save the one file, so a save
+// never undoes the other's: under a lock both take (a lock file beside it),
+// Save reads the file as it is now and changes in it only what was changed
+// in c since it was loaded or last saved (a new token, the bridge's name, a
+// database added or removed, a password rotated). Fields this version
+// doesn't know are kept. A configuration saved to another file than it was
+// read from (the setup's, moved to the service's) is written whole, with
+// the unknown fields it was read with.
 func (c *Config) Save(path string) error {
-	b, err := json.MarshalIndent(c, "", "  ")
+	dir := filepath.Dir(path)
+	unlock, err := lockFile(path)
+	if err != nil {
+		return fmt.Errorf("locking %s: %w", path, err)
+	}
+	defer unlock()
+	mine, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
+	out := mine
+	if c.base != nil {
+		now := c.read
+		if c.from == path {
+			disk, err := os.ReadFile(path)
+			switch {
+			case err == nil && json.Valid(disk):
+				now = disk
+			case err != nil && !errors.Is(err, os.ErrNotExist):
+				return err
+			}
+		}
+		if out, err = merge3(c.base, mine, now); err != nil {
+			return err
+		}
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, out, "", "  "); err != nil {
+		return err
+	}
+	pretty.WriteByte('\n')
 	tmp, err := os.CreateTemp(dir, ".config-*.json")
 	if err != nil {
 		return err
@@ -223,7 +285,7 @@ func (c *Config) Save(path string) error {
 		tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(append(b, '\n')); err != nil {
+	if _, err := tmp.Write(pretty.Bytes()); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -234,7 +296,11 @@ func (c *Config) Save(path string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	c.read, c.base, c.from = out, mine, path
+	return nil
 }
 
 // Selection is the objects a connection's login was granted, as chosen on the
@@ -365,4 +431,10 @@ func (cfg *Config) ShareRotation(i int) ([]int, error) {
 		out = append(out, j)
 	}
 	return out, nil
+}
+
+// LockPath is the lock file beside the configuration at path, which the
+// setup app and the service take while saving it (Save).
+func LockPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".lock")
 }

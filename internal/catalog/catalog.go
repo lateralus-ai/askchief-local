@@ -6,7 +6,7 @@
 //
 // The catalog comes from Ask Chief's relay, signed with an ed25519 key whose
 // public half is built into the bridge; a copy built into the binary (a
-// generic example only) is used when the relay can't be reached. The catalog
+// generic example only) is used only before the bridge is enrolled. The catalog
 // only ever proposes: what is granted is what the customer ticks.
 package catalog
 
@@ -258,7 +258,8 @@ func parse(b []byte, strict bool) (*Catalog, error) {
 var bundled embed.FS
 
 // Bundled is the catalog built into the binary for a bridge type: a generic
-// example, used when the relay can't be reached.
+// example, used only before the bridge is enrolled (no token to ask the
+// relay with).
 func Bundled(bridgeType string) (*Catalog, error) {
 	b, err := bundled.ReadFile(path.Join("bundled", bridgeType+".json"))
 	if err != nil {

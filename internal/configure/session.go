@@ -151,9 +151,9 @@ type inspection struct {
 	others map[string]*otherDB
 }
 
-// Catalog loads the detection catalog once per session. The built-in example
-// used while the relay can't be reached is not kept: the next call tries the
-// relay again. An error (ErrRevoked among them) is never kept either.
+// Catalog loads the detection catalog once per session. An error (the relay
+// out of reach, ErrRevoked, ...) is never kept: the next call asks the relay
+// again.
 func (s *Session) Catalog(ctx context.Context) (*catalog.Catalog, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -168,9 +168,7 @@ func (s *Session) Catalog(ctx context.Context) (*catalog.Catalog, string, error)
 	if err != nil {
 		return nil, "", err
 	}
-	if !catalog.FellBack(src) {
-		s.cat, s.catalogSource = c, src
-	}
+	s.cat, s.catalogSource = c, src
 	return c, src, nil
 }
 
