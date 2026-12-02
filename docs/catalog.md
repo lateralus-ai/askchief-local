@@ -22,12 +22,16 @@ a bridge type with no catalog. The bridge verifies the signature with an
 ed25519 public key built into the binary (`internal/catalog.TrustedKeys`) and
 refuses anything else. A `401`/`403` means the bridge was revoked (or set up
 again with a new code elsewhere): the setup says so and goes to Home, which
-offers to remove it and set it up again. Any other answer that isn't a valid
-catalog (`404`, `5xx`, a body that doesn't read or verify) is shown as an
-error, never replaced by the built-in example. Only when the relay can't be
-reached at all (or the bridge isn't enrolled yet) is the copy built into the
-binary used, a generic example only (`internal/catalog/bundled/mssql.json`),
-and the screens say so and why. For offline installs a signed file can be
+offers a new setup code (keeping the databases) or removing it. Any other
+answer that isn't a valid catalog (`404`, `5xx`, a body that doesn't read or
+verify) is shown as an error. When the relay can't be reached at all (no
+network, DNS, TLS, a proxy, a timeout), the setup says it can't reach Ask
+Chief, with what to check, and tries again on Enter. An enrolled bridge never
+uses the copy built into the binary (`internal/catalog/bundled/mssql.json`, a
+generic example only): it is used only before enrollment, when there is no
+token to ask the relay with (the setup enrolls first, so in practice only a
+`configure -selection` run on a configuration that has only an enrollment
+token meets it). For offline installs a signed file can be
 given: `askchief-bridge configure --catalog signed.json`.
 
 Catalogs are forward compatible: a bridge ignores fields it doesn't know (a

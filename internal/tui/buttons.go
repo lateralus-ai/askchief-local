@@ -28,9 +28,17 @@ func (m *Model) buttons() []button {
 	back := button{label: "Back", key: "esc"}
 	switch m.scr {
 	case scrCode:
+		if m.newCode {
+			return []button{cont, back}
+		}
 		return []button{cont}
+	case scrNewBridge:
+		return []button{{label: "Connect", key: "enter"}, {label: "Cancel", key: "esc"}}
 	case scrHome:
 		var bs []button
+		if m.isRevoked() {
+			bs = append(bs, button{label: "Enter a new setup code", key: "n"})
+		}
 		if m.canInstallFromHome() {
 			bs = append(bs, button{label: "Install the service", key: "i"})
 		}
@@ -292,7 +300,7 @@ func keyOf(s string) tea.KeyMsg {
 // once), else the screen itself.
 func (m *Model) primary() int {
 	switch m.scr {
-	case scrApplied, scrDone, scrRemoved, scrDetected, scrReview:
+	case scrApplied, scrDone, scrRemoved, scrDetected, scrReview, scrNewBridge:
 	case scrCode:
 		if !m.enrolled {
 			return 0

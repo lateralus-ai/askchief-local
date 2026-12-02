@@ -33,6 +33,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -106,7 +107,12 @@ func main() {
 	var err error
 	switch cmd {
 	case "":
-		err = setupCmd(log)
+		if err = setupCmd(log); err != nil && install.OwnWindow() {
+			// Started from Explorer: the window would close on the error.
+			fmt.Fprintln(os.Stderr, "error:", err)
+			pauseIfOwnWindow()
+			os.Exit(1)
+		}
 	case "run":
 		err = runCmd(args, log)
 	case "configure":
@@ -451,7 +457,7 @@ func configureCmd(args []string, log *slog.Logger) error {
 	uninstalling := fs.Bool("uninstall", false, "open on the uninstall screen (uninstall --interactive)")
 	removeDB := fs.String("remove", "", "remove this database from the bridge: its grants revoked, the login and user the setup made dropped (unless shared), the settings saved, the service restarted (signs in with ASKCHIEF_ADMIN_USER / ASKCHIEF_ADMIN_PASSWORD, or asks; Windows: empty is your Windows account)")
 	sqlOnly := fs.Bool("sql-only", false, "with -remove: change nothing on the SQL Server, print its SQL for a DBA")
-	open := fs.String("open", "", "open the setup at a change chosen on Home in an ordinary window: home, database:<name>, add, restart or remove")
+	open := fs.String("open", "", "open the setup at a change chosen on Home in an ordinary window: home, database:<name>, add, restart, remove or new-code")
 	fs.Parse(args) //nolint:errcheck
 	var resume *tui.Resume
 	if *open != "" {
@@ -480,7 +486,8 @@ func configureCmd(args []string, log *slog.Logger) error {
 	serviceConfig := *path == serviceConfigPath() && p.Installed()
 	cfg, fresh, err := loadConfig(*path, *relayURL)
 	locked := false
-	if err != nil && serviceConfig && !p.Elevated() {
+	var unreadable *config.UnreadableError
+	if err != nil && serviceConfig && !p.Elevated() && !errors.As(err, &unreadable) {
 		// The service's configuration, not readable from an ordinary window:
 		// Home shows the service's state, and each change asks for an
 		// administrator.
@@ -669,6 +676,13 @@ func serviceChoice(ctx context.Context, path string, elevated bool) (string, str
 
 // giveBack returns a setup's files that root wrote (continued with sudo) to
 // the user who started it.
+// setupFiles are what an elevated setup may have made in the user's own
+// folder, given back to the user (giveBack): the settings, their lock file,
+// and the folder.
+func setupFiles(path string) []string {
+	return []string{path, config.LockPath(path), filepath.Dir(path)}
+}
+
 func giveBack(path string) {
 	uid, gid := os.Getenv("SUDO_UID"), os.Getenv("SUDO_GID")
 	if runtime.GOOS != "linux" || uid == "" {
@@ -679,7 +693,7 @@ func giveBack(path string) {
 	if err1 != nil || err2 != nil {
 		return
 	}
-	for _, p := range []string{path, filepath.Dir(path)} {
+	for _, p := range setupFiles(path) {
 		if _, err := os.Stat(p); err == nil {
 			os.Chown(p, u, g) //nolint:errcheck
 		}
@@ -801,8 +815,11 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 	if err != nil {
 		return err
 	}
+	for _, sk := range cfg.Skipped {
+		log.Warn("a database this version can't read is left out; update the bridge", "connection", sk.Name, "database", sk.Database, "why", sk.Why)
+	}
 	// A password rotation interrupted last time is finished first.
-	for i := range cfg.Connections {
+	for i := 0; i < len(cfg.Connections); i++ {
 		changed, err := db.Recover(ctx, &cfg.Connections[i])
 		if err != nil {
 			return fmt.Errorf("connection %q: %w", cfg.Connections[i].Name, err)
@@ -931,7 +948,7 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 		case <-tick.C:
 		}
 		failed := false
-		for i, m := range conns {
+		for _, m := range conns {
 			r := m.SelfCheck(ctx)
 			switch {
 			case r.Error != "":
@@ -941,35 +958,59 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 				log.Warn("the login's permissions differ from its selection", "connection", m.Name(),
 					"missing", len(r.Missing), "extra", len(r.Extra), "roles", r.Roles, "sysadmin", r.Sysadmin, "database_wide", r.DatabaseWide)
 			}
+			// The connection as the settings have it now (the setup may have
+			// changed them since the start; a database it removed is left).
 			creds.mu.Lock()
-			c := &cfg.Connections[i]
-			due := db.RotationDue(*c, time.Now())
+			var conn config.Connection
+			found := false
+			if k := cfg.Index(m.Name()); k >= 0 {
+				conn, found = cfg.Connections[k], true
+			}
 			creds.mu.Unlock()
-			if due {
-				err := m.Rotate(ctx, c, func() error {
+			// A rotation left unsettled (its next password kept) is
+			// settled first, and no new one starts until it is.
+			pending, pw, shared, serr := settleRotation(&conn,
+				func(c *config.Connection) (bool, error) { return db.Recover(ctx, c) },
+				func(c config.Connection) ([]string, error) {
 					creds.mu.Lock()
 					defer creds.mu.Unlock()
-					return cfg.Save(creds.path)
+					return saveRotation(cfg, creds.path, c)
+				})
+			if found && pending {
+				if serr != nil {
+					failed = true // tried again in a minute
+					log.Warn("a password rotation left unfinished isn't settled yet", "connection", m.Name(), "err", serr)
+				} else {
+					log.Info("settled a password rotation left unfinished", "connection", m.Name(), "new_password", pw != "")
+					if pw != "" {
+						m.UsePassword(pw) //nolint:errcheck
+						for _, other := range conns {
+							if slices.ContainsFunc(shared, func(n string) bool { return strings.EqualFold(n, other.Name()) }) {
+								other.UsePassword(pw) //nolint:errcheck
+							}
+						}
+					}
+				}
+				continue
+			}
+			if found && db.RotationDue(conn, time.Now()) {
+				var shared []string
+				err := m.Rotate(ctx, &conn, func() error {
+					creds.mu.Lock()
+					defer creds.mu.Unlock()
+					var err error
+					shared, err = saveRotation(cfg, creds.path, conn)
+					return err
 				})
 				if err != nil && !errors.Is(err, context.Canceled) {
+					failed = true // settled in a minute: the server may have changed it
 					log.Warn("rotating the login's password failed; the current one is kept", "connection", m.Name(), "err", err)
 				} else if err == nil {
-					log.Info("rotated the login's password", "connection", m.Name())
-					// Other databases on the server sharing the login: the
-					// same new password.
-					creds.mu.Lock()
-					shared, serr := cfg.ShareRotation(i)
-					if serr == nil && len(shared) > 0 {
-						serr = cfg.Save(creds.path)
-					}
-					pw, _ := cfg.Connections[i].Secret()
-					creds.mu.Unlock()
-					if serr != nil {
-						log.Warn("giving the rotated password to the connections sharing the login failed", "connection", m.Name(), "err", serr)
-					}
-					for _, j := range shared {
-						if j < len(conns) {
-							conns[j].UsePassword(pw) //nolint:errcheck
+					log.Info("rotated the login's password", "connection", m.Name(), "sharing_it", len(shared))
+					pw, _ := conn.Secret()
+					for _, other := range conns {
+						if slices.ContainsFunc(shared, func(n string) bool { return strings.EqualFold(n, other.Name()) }) {
+							other.UsePassword(pw) //nolint:errcheck
 						}
 					}
 				}
@@ -983,6 +1024,65 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 			tick.Reset(24 * time.Hour)
 		}
 	}
+}
+
+// saveRotation saves a step of conn's password rotation (the next password
+// before the server's change, the new one after it) to conn and to every
+// connection sharing its login, in one save: whichever of them the setup
+// removes meanwhile, the others always hold the password the login has. It
+// returns the others' names. It starts from the file as it is now; with none
+// of them left there, it refuses (before the server's change, so the login
+// isn't rotated for nothing).
+func saveRotation(cfg *config.Config, path string, conn config.Connection) ([]string, error) {
+	var shared []string
+	err := cfg.Update(path, func(now *config.Config) error {
+		shared = nil
+		wrote := false
+		for i := range now.Connections {
+			c := &now.Connections[i]
+			self := strings.EqualFold(c.Name, conn.Name)
+			if !self && !conn.SharesLogin(*c) {
+				continue
+			}
+			c.TakeSecrets(conn)
+			wrote = true
+			if !self {
+				shared = append(shared, c.Name)
+			}
+		}
+		if !wrote {
+			return errors.New("the database was removed from the bridge meanwhile, and no other database uses its login")
+		}
+		return nil
+	})
+	return shared, err
+}
+
+// settleRotation settles conn's rotation left unsettled (a next password
+// saved: the server's change failed, or its answer was lost) with recover
+// (db.Recover: whichever password signs in), and saves the outcome to it
+// and the connections sharing its login with save. pending: there was one;
+// pw: the password the login has now, when it changed; shared: the others
+// given it. An error leaves it pending, to try again.
+func settleRotation(conn *config.Connection, recover func(*config.Connection) (bool, error), save func(config.Connection) ([]string, error)) (pending bool, pw string, shared []string, err error) {
+	if next, _ := conn.NextSecret(); next == "" {
+		return false, "", nil, nil
+	}
+	before, _ := conn.Secret()
+	changed, err := recover(conn)
+	if err == nil && !changed {
+		err = errors.New("neither the saved password nor the next one signs in yet")
+	}
+	if err != nil {
+		return true, "", nil, err
+	}
+	if shared, err = save(*conn); err != nil {
+		return true, "", nil, err
+	}
+	if now, _ := conn.Secret(); now != before {
+		pw = now
+	}
+	return true, pw, shared, nil
 }
 
 // fileCredentials keeps the bridge's credential in its configuration file.

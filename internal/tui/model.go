@@ -48,6 +48,9 @@ const (
 	// removing it.
 	scrDB
 	scrRemoveDB
+	// scrNewBridge: a revoked bridge given a new setup code shows what it
+	// will share before it connects again.
+	scrNewBridge
 )
 
 // Sign-in choices on the "How the bridge reads the database" screen.
@@ -129,9 +132,14 @@ type Model struct {
 	// went to Home to say so.
 	revoked     atomic.Bool
 	revokedSaid bool
-	ctx         context.Context
-	windows     bool
-	scr         screen
+	// newCode: the code screen takes a new setup code for a revoked bridge;
+	// newBridge is what it enrolled as, waiting for the admin to confirm
+	// what it will share.
+	newCode   bool
+	newBridge *relay.Enrollment
+	ctx       context.Context
+	windows   bool
+	scr       screen
 	// onBtn is the chosen button at the bottom of the screen, from 1; 0
 	// while the screen itself has the cursor.
 	onBtn             int
@@ -356,7 +364,7 @@ func (m *Model) sayRevoked() {
 		return
 	}
 	switch m.scr {
-	case scrCode, scrRemove, scrRemoved:
+	case scrCode, scrRemove, scrRemoved, scrNewBridge:
 		return
 	}
 	m.revokedSaid = true
@@ -372,6 +380,13 @@ type (
 		e   *relay.Enrollment
 		err error
 	}
+	// reenrolledMsg: a revoked bridge's new setup code, enrolled (nothing
+	// saved yet); keptMsg: the admin confirmed it, and it was saved.
+	reenrolledMsg struct {
+		e   *relay.Enrollment
+		err error
+	}
+	keptMsg   struct{ err error }
 	reachMsg  struct{ err error }
 	dbListMsg struct {
 		dbs []configure.DatabaseChoice
@@ -497,6 +512,18 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.bridgeName, m.orgName = msg.e.Name, msg.e.OrgName
 		m.code.Blur()
 		return m, nil
+	case reenrolledMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.err = enrollText(msg.err)
+			return m, nil
+		}
+		m.code.Blur()
+		m.enrolled, m.newCode, m.newBridge = true, false, msg.e
+		m.scr = scrNewBridge
+		return m, nil
+	case keptMsg:
+		return m, m.kept(msg)
 	case reachMsg:
 		m.busy = ""
 		if msg.err != nil {
@@ -715,6 +742,9 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	s := k.String()
 	switch m.scr {
 	case scrCode:
+		if m.newCode {
+			return m.newCodeKey(k)
+		}
 		if m.enrolled {
 			if s == "enter" {
 				return m, m.toConnection()
@@ -817,6 +847,8 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.dbKey(s)
 	case scrRemoveDB:
 		return m.removeDBKey(k)
+	case scrNewBridge:
+		return m.newBridgeKey(s)
 	}
 	return m, nil
 }
@@ -1151,6 +1183,14 @@ func (m *Model) homeKey(s string) (tea.Model, tea.Cmd) {
 		}
 		m.toRemove()
 		return m, nil
+	case "n":
+		if m.isRevoked() {
+			if m.needsAdmin() {
+				return m, m.asAdmin(Resume{Step: "new-code"})
+			}
+			m.toNewCode()
+			return m, nil
+		}
 	case "R":
 		if m.restartService != nil {
 			return m, m.restart()

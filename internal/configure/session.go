@@ -151,24 +151,39 @@ type inspection struct {
 	others map[string]*otherDB
 }
 
-// Catalog loads the detection catalog once per session. The built-in example
-// used while the relay can't be reached is not kept: the next call tries the
-// relay again. An error (ErrRevoked among them) is never kept either.
-func (s *Session) Catalog(ctx context.Context) (*catalog.Catalog, string, error) {
+// With runs fn on the session's configuration under its lock: the lock its
+// own saves take, so fn never sees one half way (a save reads what it wrote
+// back into the configuration).
+func (s *Session) With(fn func(cfg *config.Config) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return fn(s.Cfg)
+}
+
+// Catalog loads the detection catalog once per session. An error (the relay
+// out of reach, ErrRevoked, ...) is never kept: the next call asks the relay
+// again.
+func (s *Session) Catalog(ctx context.Context) (*catalog.Catalog, string, error) {
+	s.mu.Lock()
 	if s.cat != nil {
+		defer s.mu.Unlock()
 		return s.cat, s.catalogSource, nil
 	}
 	client := s.HTTP
+	relayURL, token := s.Cfg.RelayURL, s.Cfg.BridgeToken
+	s.mu.Unlock()
+	// Fetched without the lock (it can take up to its timeout): the screen
+	// reading the settings meanwhile never waits on it.
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
 	}
-	c, src, err := catalog.Load(ctx, client, s.Cfg.RelayURL, s.Cfg.BridgeToken, "mssql")
+	c, src, err := catalog.Load(ctx, client, relayURL, token, "mssql")
 	if err != nil {
 		return nil, "", err
 	}
-	if !catalog.FellBack(src) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Cfg.BridgeToken == token {
 		s.cat, s.catalogSource = c, src
 	}
 	return c, src, nil

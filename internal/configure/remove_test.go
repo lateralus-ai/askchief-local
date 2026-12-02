@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
 )
@@ -70,5 +71,31 @@ func TestForgettingADatabaseSavesTheSettings(t *testing.T) {
 	}
 	if err := s.Forget("DANAOS"); err == nil {
 		t.Fatal("forgot one that isn't there")
+	}
+}
+
+// Making a password due for rotation starts from the file as it is now:
+// a rotation the running bridge saved meanwhile is kept, never replaced by
+// the screen's older password.
+func TestRotateSoonKeepsARotationSavedMeanwhile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := &config.Config{RelayURL: "https://relay.example", BridgeToken: "tok", Connections: []config.Connection{
+		{Name: "A", Type: "mssql", Server: "s", Database: "A", User: "askchief", Password: "old", CreatedLogin: true, PasswordRotatedAt: time.Now().UTC()}}}
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	screen, _ := config.Load(path)
+	service, _ := config.Load(path)
+	service.Connections[0].Password = "rotated"
+	if err := service.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	s := &Session{Cfg: screen, Path: path}
+	if err := s.RotateSoon("A"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := config.Load(path)
+	if c := got.Connections[0]; c.Password != "rotated" || !c.PasswordRotatedAt.IsZero() {
+		t.Fatalf("%+v", c)
 	}
 }

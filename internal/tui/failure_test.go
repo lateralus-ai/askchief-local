@@ -45,7 +45,7 @@ func TestARevokedBridgeFoundWhileAddingADatabaseIsSaidAtOnce(t *testing.T) {
 	if m.scr != scrHome {
 		t.Fatalf("stayed on screen %d", m.scr)
 	}
-	see(t, m, "Ask Chief has revoked this bridge", "Remove it from this server (r)", "set it up again with a new code",
+	see(t, m, "Ask Chief has revoked this bridge", "remove it from this server (r)", "Enter a new setup code from Ask Chief's Connectors page (n)",
 		"✗ revoked in Ask Chief")
 	notOn(t, m, "This isn't a system Ask Chief knows")
 	press(t, m, "r") // and Home's remove is right there
@@ -61,7 +61,7 @@ func TestARevokedBridgeIsSaidWhenHomeOpens(t *testing.T) {
 	if f.linkChecks != 1 {
 		t.Fatalf("Home asked Ask Chief %d times", f.linkChecks)
 	}
-	see(t, m, "✗ revoked in Ask Chief", "Ask Chief has revoked this bridge", "set it up again with a new code")
+	see(t, m, "✗ revoked in Ask Chief", "Ask Chief has revoked this bridge", "Enter a new setup code")
 }
 
 func TestHomeIsQuietWhenAskChiefCantBeAsked(t *testing.T) {
@@ -88,25 +88,27 @@ func TestARevokedBridgeFoundWhileLookingForSystems(t *testing.T) {
 	}
 }
 
-func TestTheBuiltInExampleIsNeverUsedSilently(t *testing.T) {
-	in := benefit()
-	in.Product = nil
-	in.CatalogSource = "built-in (can't reach Ask Chief: dial tcp: lookup relay.askchief.ai: no such host)"
-	f := &fake{inspection: in, dbs: deliaDBs(), conns: bdelia()}
+// An enrolled bridge that can't reach Ask Chief for its list of known
+// systems says so plainly (not as the SQL Server out of reach), never goes
+// on with the built-in example, and tries again on Enter.
+func TestAskChiefOutOfReachIsSaidAndTriedAgain(t *testing.T) {
+	f := &fake{inspection: benefit(), dbs: deliaDBs(), conns: bdelia(),
+		inspectErr: fmt.Errorf("%w: dial tcp: lookup relay.askchief.ai: no such host", catalog.ErrUnreachable)}
 	m := newApp(f, Options{Enrolled: true})
 	press(t, m, "enter", "enter")
 	signinSQL(t, m, "sa", "pw")
-	// A database changed goes straight to its choices: said there.
-	see(t, m, "What Ask Chief may read", "Ask Chief couldn't be reached for its list of known systems",
-		"no such host", "only the example built into the bridge was checked")
-	m.scr = scrDetected // and on the screen that says what it is
-	see(t, m, "This isn't a system Ask Chief knows", "Ask Chief couldn't be reached for its list of known systems")
-
-	in.CatalogSource = "relay"
-	m = newApp(&fake{inspection: in, conns: bdelia()}, Options{Enrolled: true})
-	press(t, m, "enter", "enter")
-	signinSQL(t, m, "sa", "pw")
-	notOn(t, m, "couldn't be reached for its list")
+	on(t, m, scrSignin)
+	see(t, m, "Can't reach Ask Chief from this server for its list of known systems", "relay.askchief.ai", "try again (Enter)", "no such host")
+	notOn(t, m, "Can't reach DELIA-01", "This isn't a system Ask Chief knows", "example built into")
+	f.inspectErr = nil
+	press(t, m, "enter")
+	if len(f.inspected) != 2 {
+		t.Fatalf("not tried again: %d", len(f.inspected))
+	}
+	notOn(t, m, "Can't reach Ask Chief")
+	if m.scr == scrSignin {
+		t.Fatalf("stayed on the sign-in")
+	}
 }
 
 func TestACatalogTheRelayRefusesIsSaid(t *testing.T) {
@@ -155,7 +157,7 @@ func TestHomeReadsEachRelayFailureFromTheStatusFile(t *testing.T) {
 		{name: "closed 4001 revoked", err: closedWith(relay.CloseRevoked, "the bridge was revoked in Ask Chief"), revoked: true},
 		{name: "closed 4002 set up again", err: closedWith(relay.CloseReenrolled, "the bridge was set up again with a new code"), revoked: true},
 		{name: "closed 4401", err: closedWith(relay.CloseUnauthorized, "the relay no longer accepts this bridge's token"), revoked: true},
-		{name: "closed 4000 replaced", err: "another copy of this bridge connected to Ask Chief with the same credential and replaced this one (close 4000)", unreachable: true},
+		{name: "closed 4000 replaced", err: fmt.Errorf("%w to Ask Chief with the same credential and replaced this one (close 4000)", relay.ErrReplaced).Error(), unreachable: true},
 		{name: "relay down", err: "connecting: can't reach Ask Chief: dial tcp: lookup relay.askchief.ai: no such host", unreachable: true},
 		{name: "relay 503", err: "connecting: the relay answered 503 Service Unavailable", unreachable: true},
 	} {
@@ -163,6 +165,16 @@ func TestHomeReadsEachRelayFailureFromTheStatusFile(t *testing.T) {
 		if st.Revoked != c.revoked || st.Unreachable != c.unreachable {
 			t.Errorf("%s: %+v", c.name, st)
 		}
+	}
+	// Replaced by another copy, the bridge waits minutes before trying
+	// again: still said four minutes on (another error then reads as
+	// "is it running?").
+	replaced := fmt.Errorf("%w to Ask Chief with the same credential and replaced this one (close 4000)", relay.ErrReplaced).Error()
+	if st := liveWithStatus(t, &status.State{Error: replaced, At: now.Add(-4 * time.Minute)}).Status(); !st.Unreachable || !strings.Contains(st.Reason, "another copy of this bridge is connected") {
+		t.Errorf("replaced, 4 minutes on: %+v", st)
+	}
+	if st := liveWithStatus(t, &status.State{Error: "connecting: the relay answered 503", At: now.Add(-4 * time.Minute)}).Status(); st.Unreachable {
+		t.Errorf("503, 4 minutes on: %+v", st)
 	}
 	// A status file that can't be read is "not running yet", never online.
 	l := liveWithStatus(t, nil)
@@ -232,22 +244,69 @@ func TestRemovingWhenAskChiefDoesntConfirmTheRevoke(t *testing.T) {
 	see(t, m, "Ask Chief didn't confirm revoking it (telling Ask Chief: the relay answered 503): revoke it in Ask Chief", "✓ deleted its settings")
 }
 
-// GAP: a revoked bridge is offered only removal (r), then a fresh setup that
-// signs in to each SQL Server again. A new setup code entered on Home that
-// keeps the databases, logins and choices would be quicker.
+// A revoked bridge takes a new setup code on Home ("Enter a new setup
+// code", n): it enrolls as the bridge the code is for, keeps its databases,
+// logins and table choices, shows what it will share, and saves and
+// reconnects (the service restarted) only once the admin confirms. Removing
+// it stays on offer.
 func TestARevokedBridgeTakesANewCodeKeepingItsDatabases(t *testing.T) {
-	t.Skip("GAP: no 'new setup code' on a revoked Home that keeps the databases; whether to offer one is a product decision (docs/failure-matrix.md)")
+	restarts := 0
 	f := &fake{conns: bdelia(), linkErr: revokedErr}
-	m := newApp(f, Options{Enrolled: true})
+	m := newApp(f, Options{Enrolled: true, BridgeName: "Old server", Service: "Windows service", ServiceInstalled: true,
+		RestartService: func() error { restarts++; return nil }})
 	drain(m, m.Init())
+	see(t, m, "✗ revoked in Ask Chief", "Enter a new setup code", "Remove the bridge", "enter a new setup code (n), or remove it (r)")
 	press(t, m, "n")
 	if m.scr != scrCode {
 		t.Fatalf("screen %d", m.scr)
 	}
+	see(t, m, "A new setup code for this bridge", "Its databases, logins and table choices stay as they are")
+	press(t, m, "ACB-BAD", "enter")
+	see(t, m, "the setup code was refused")
+	on(t, m, scrCode)
+	m.code.SetValue("")
 	press(t, m, "ACB-GOOD", "enter")
-	if len(f.codes) != 1 || f.forgot {
-		t.Fatalf("codes %v forgot %v", f.codes, f.forgot)
+	if len(f.codes) != 2 || f.forgot || len(f.kept) != 0 {
+		t.Fatalf("codes %v forgot %v kept %v", f.codes, f.forgot, f.kept)
 	}
+	on(t, m, scrNewBridge)
+	see(t, m, "Review what it will share", `The code is for "Office server", for Delia Shipping`,
+		"Benefit ERP · BDELIA on DELIA-01", `read 51 tables, as the login "askchief"`, "Nothing is changed on the SQL Servers")
+	if restarts != 0 {
+		t.Fatal("reconnected before the admin confirmed")
+	}
+	press(t, m, "enter")
+	if len(f.kept) != 1 || f.kept[0] != "t" || restarts != 1 || f.forgot {
+		t.Fatalf("kept %v restarts %d forgot %v", f.kept, restarts, f.forgot)
+	}
+	on(t, m, scrHome)
+	see(t, m, `This bridge is now "Office server" in Ask Chief, reading the same databases.`, "The service was restarted", "✓ with Ask Chief", "BDELIA")
+	notOn(t, m, "revoked", "Enter a new setup code")
+}
+
+// Cancelled at the review, nothing is saved and the bridge stays revoked;
+// Esc on the code goes back to Home.
+func TestANewCodeCancelledSavesNothing(t *testing.T) {
+	f := &fake{conns: bdelia(), linkErr: revokedErr}
+	m := newApp(f, Options{Enrolled: true})
+	drain(m, m.Init())
+	press(t, m, "n", "esc")
+	on(t, m, scrHome)
+	press(t, m, "n", "ACB-GOOD", "enter")
+	on(t, m, scrNewBridge)
+	press(t, m, "esc")
+	on(t, m, scrHome)
+	if len(f.kept) != 0 {
+		t.Fatalf("kept %v", f.kept)
+	}
+	see(t, m, "Nothing was saved: the bridge is still revoked", "✗ revoked in Ask Chief")
+	// A bridge that isn't revoked has no new code to take.
+	f2 := &fake{conns: bdelia()}
+	m = newApp(f2, Options{Enrolled: true})
+	drain(m, m.Init())
+	press(t, m, "n")
+	on(t, m, scrHome)
+	notOn(t, m, "Enter a new setup code")
 }
 
 // The SQL Server's failures, as each screen says them (beside
@@ -301,4 +360,92 @@ func TestRemovingTheBridgeWhenALoginCantBeDropped(t *testing.T) {
 	}
 	run(m, uninstallMsg{f.UninstallService()})
 	see(t, m, `✗ couldn't drop the login "askchief"`, "(drop it yourself)", "✓ Ask Chief revoked it", "✓ deleted its settings")
+}
+
+// The real backend: a new code enrolls with the relay and saves nothing
+// until kept; kept, the new credential replaces the old one, the databases
+// stay, and the revoked status the bridge last wrote is cleared.
+func TestLiveReenrollKeepsTheDatabases(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/bridges/enroll" {
+			t.Errorf("asked %s", r.URL)
+		}
+		w.Write([]byte(`{"bridge_id":"br_2","token":"tok2","name":"Office server","org_name":"Delia"}`)) //nolint:errcheck
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := &config.Config{RelayURL: srv.URL, BridgeID: "br_1", BridgeToken: "tok1", BridgeName: "Old",
+		Connections: []config.Connection{{Name: "BDELIA", Type: "mssql", Server: "DELIA-01", Database: "BDELIA", User: "askchief", CreatedLogin: true}}}
+	if err := cfg.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := status.Write(status.PathFor(path), status.State{Error: fmt.Errorf("%w (403)", relay.ErrRejected).Error(), At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	l := &Live{Path: path, Cfg: cfg, Version: "t"}
+	e, err := l.Reenroll(context.Background(), " ACB-NEW ")
+	if err != nil || e.Token != "tok2" {
+		t.Fatalf("%+v %v", e, err)
+	}
+	if back, _ := config.Load(path); back.BridgeToken != "tok1" {
+		t.Fatal("saved before it was kept")
+	}
+	if err := l.KeepEnrollment(e); err != nil {
+		t.Fatal(err)
+	}
+	back, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.BridgeToken != "tok2" || back.BridgeID != "br_2" || back.BridgeName != "Office server" || len(back.Connections) != 1 || !back.Connections[0].CreatedLogin {
+		t.Fatalf("%+v", back)
+	}
+	if st := l.Status(); st.Revoked {
+		t.Fatalf("still revoked: %+v", st)
+	}
+}
+
+// A saved database this version can't read (a newer bridge's type, after a
+// rollback) is shown on Home as needing a newer version; the others stay.
+func TestHomeShowsADatabaseThatNeedsANewerBridge(t *testing.T) {
+	f := &fake{conns: bdelia(), skipped: []config.Skipped{{Name: "ORCL", Database: "ORCL", Server: "ora-01", Why: `its type "oracle" needs a newer version of the bridge`}}}
+	m := newApp(f, Options{Enrolled: true})
+	drain(m, m.Init())
+	see(t, m, "BDELIA", "✗ ORCL", `ora-01 · its type "oracle" needs a newer version of the bridge`)
+}
+
+// The app reads the configuration (the token, the relay, what is set aside)
+// from other goroutines while a save reads what it wrote back into it:
+// always under the lock (go test -race).
+func TestLiveReadsTheConfigurationUnderItsLock(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := (&config.Config{RelayURL: srv.URL, BridgeToken: "tok", Connections: []config.Connection{}}).Save(path); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &Live{Path: path, Cfg: cfg, Session: &configure.Session{Cfg: cfg, Path: path}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 20 {
+			_ = l.relayURL()
+			_ = l.Skipped()
+			_ = l.SelfRevoke(context.Background()) // the token read; a loopback relay answers
+		}
+	}()
+	for i := range 20 {
+		if err := l.KeepEnrollment(&relay.Enrollment{BridgeID: "b", Token: fmt.Sprint("tok", i), Name: "N"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
 }

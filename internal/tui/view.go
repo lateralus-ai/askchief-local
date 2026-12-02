@@ -7,7 +7,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/lateralus-ai/askchief-local/internal/catalog"
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 )
 
@@ -249,7 +248,12 @@ func (m *Model) reviewStep() int {
 func (m *Model) body() string {
 	switch m.scr {
 	case scrCode:
+		if m.newCode {
+			return m.viewNewCode()
+		}
 		return m.viewCode()
+	case scrNewBridge:
+		return m.viewNewBridge()
 	case scrHome:
 		return m.viewHome()
 	case scrType:
@@ -362,6 +366,9 @@ func (m *Model) help() string {
 	}
 	switch m.scr {
 	case scrCode:
+		if m.newCode {
+			return "Enter check the code · Esc back"
+		}
 		if m.enrolled {
 			return "Enter next · Ctrl+C quit"
 		}
@@ -372,6 +379,9 @@ func (m *Model) help() string {
 		}
 		if m.restartService != nil {
 			return "↑↓ move · Enter open · R restart the service · r remove the bridge · q quit"
+		}
+		if m.isRevoked() {
+			return "n enter a new setup code · r remove the bridge from this server · q quit"
 		}
 		return "↑↓ move · Enter open · r remove the bridge from this server · q quit"
 	case scrRemove:
@@ -521,6 +531,10 @@ func (m *Model) viewHome() string {
 		line := fmt.Sprintf("%-10s %s", c.Database, strings.Join(parts, " · "))
 		b.WriteString(m.item(i == m.homeCursor, line) + "\n")
 	}
+	for _, sk := range m.be.Skipped() {
+		line := fmt.Sprintf("%-10s %s · %s", sk.Database, sk.Server, sk.Why)
+		b.WriteString("    " + sErr.Render("✗ "+line) + "\n")
+	}
 	rem := m.remaining()
 	for k, f := range rem {
 		line := fmt.Sprintf("+ %s found in %s: add it", f.Product, f.Database)
@@ -545,7 +559,7 @@ func (m *Model) runningLine(st Status) string {
 	}
 	switch {
 	case st.Revoked:
-		return sErr.Render("✗ this bridge was revoked in Ask Chief: remove it (r) and set it up again with a new code")
+		return sErr.Render("✗ this bridge was revoked in Ask Chief: enter a new setup code (n), or remove it (r)")
 	case st.Online && m.serviceConfig:
 		return sOK.Render("● online as a service")
 	case st.Online && m.serviceInstalled && m.service != "":
@@ -781,21 +795,7 @@ func (m *Model) viewDetected() string {
 	} else {
 		b.WriteString("  This isn't a system Ask Chief knows. Nothing is suggested; choose the tables yourself.")
 	}
-	if note := m.catalogNote(); note != "" {
-		b.WriteString("\n\n" + note)
-	}
 	return b.String()
-}
-
-// catalogNote says, never silently, that Ask Chief's list of known systems
-// couldn't be fetched and only the built-in example was checked; "" when it
-// was fetched.
-func (m *Model) catalogNote() string {
-	if m.insp == nil || !catalog.FellBack(m.insp.CatalogSource) {
-		return ""
-	}
-	why := strings.TrimSuffix(strings.TrimPrefix(m.insp.CatalogSource, "built-in ("), ")")
-	return indent(sErr.Render(wrap("Ask Chief couldn't be reached for its list of known systems ("+why+"), so only the example built into the bridge was checked. Go back (Esc) and try again once this server reaches relay.askchief.ai.", m.textWidth()-4)), 2)
 }
 
 func (m *Model) viewModules() string {
@@ -809,9 +809,6 @@ func (m *Model) viewModules() string {
 	intro := fmt.Sprintf("%s has %s. Ask Chief knows what %d of them hold and suggests the ones it needs; nothing else is shared unless you tick it.",
 		m.draft.Database, countOf(all, "table"), known)
 	b.WriteString(indent(wrap(intro, m.textWidth()-4), 2) + "\n\n")
-	if note := m.catalogNote(); note != "" {
-		b.WriteString(note + "\n\n")
-	}
 	mods := m.modules()
 	nameW := 0
 	for _, mod := range mods {

@@ -63,13 +63,15 @@ func fetch(ctx context.Context, client *http.Client, relayURL, token, bridgeType
 }
 
 // Load gets the relay's catalog. Source says where it came from: "relay";
-// "built-in" before the bridge has a token; "built-in (…)" when the relay
-// couldn't be reached at all, saying why, for the screen to show.
+// "built-in" (the generic example built into the binary) only before the
+// bridge has a token, when there is nothing to ask the relay with.
 //
-// Anything else the relay answers is an error, never the built-in example in
-// its place: a refused token (ErrRevoked: the bridge was revoked), a catalog
-// that doesn't verify or read, a relay error. Falling back there would only
-// hide why nothing is recognised.
+// An enrolled bridge never uses the built-in example: whatever goes wrong is
+// an error, said as such — the relay out of reach (ErrUnreachable: the
+// setup says so and offers to try again), a refused token (ErrRevoked: the
+// bridge was revoked), a catalog that doesn't verify or read, a relay
+// error. The example in its place would only hide why nothing is
+// recognised.
 func Load(ctx context.Context, client *http.Client, relayURL, token, bridgeType string) (c *Catalog, source string, err error) {
 	return load(ctx, client, relayURL, token, bridgeType, TrustedKeys)
 }
@@ -82,20 +84,9 @@ func load(ctx context.Context, client *http.Client, relayURL, token, bridgeType,
 		}
 		return c, "built-in", nil
 	}
-	c, fetchErr := fetch(ctx, client, relayURL, token, bridgeType, trusted)
-	if fetchErr == nil {
-		return c, "relay", nil
-	}
-	if !errors.Is(fetchErr, ErrUnreachable) {
-		return nil, "", fetchErr
-	}
-	c, err = Bundled(bridgeType)
+	c, err = fetch(ctx, client, relayURL, token, bridgeType, trusted)
 	if err != nil {
-		return nil, "", fmt.Errorf("%v; and %w", fetchErr, err)
+		return nil, "", err
 	}
-	return c, "built-in (" + fetchErr.Error() + ")", nil
+	return c, "relay", nil
 }
-
-// FellBack reports whether a Load's source is the built-in example used
-// because the relay couldn't be reached.
-func FellBack(source string) bool { return strings.HasPrefix(source, "built-in (") }
