@@ -78,6 +78,11 @@ account when that can, otherwise with an administrator login it asks for
 once (and uses again for the setup; it is never saved). Each database is
 recognised by its tables.
 
+Every screen ends with buttons (`[ Continue ]`, `[ Back ]`, `[ Apply ]`,
+`[ Done ]`, ...): Tab goes to them from a list, ↓ or Tab after the last
+item or field, and Enter presses the chosen one, so no shortcut needs to be
+known. The shortcuts shown at the bottom work too.
+
 - **One found** (`Benefit ERP  BDEMO on localhost\SQLEXPRESS`): Enter sets
   it up in three steps: how the bridge reads it, what Ask Chief may read, and
   the review. The server and database screens below are skipped.
