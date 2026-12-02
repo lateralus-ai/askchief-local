@@ -100,10 +100,6 @@ func main() {
 	if len(os.Args) > 1 {
 		cmd, args = os.Args[1], os.Args[2:]
 	}
-	if strings.HasPrefix(cmd, "-") {
-		// Flags alone: run (as v0.1's containers do: --config FILE).
-		cmd, args = "run", os.Args[1:]
-	}
 	var err error
 	switch cmd {
 	case "":
@@ -209,23 +205,6 @@ func publicOf(cfg *config.Config, st status.State) status.Public {
 		p.Databases = append(p.Databases, d)
 	}
 	return p
-}
-
-// writePublic makes the public status folder (as an administrator) and
-// writes the public status from cfg and the bridge's own status file.
-func writePublic(log *slog.Logger, cfg *config.Config, statusPath string) {
-	path := install.PublicStatusPath()
-	if path == "" {
-		return
-	}
-	if err := install.PreparePublic(); err != nil {
-		log.Warn("making the public status folder failed", "err", err)
-		return
-	}
-	st, _ := status.Read(statusPath)
-	if err := status.WritePublic(path, publicOf(cfg, st)); err != nil {
-		log.Warn("writing the public status failed", "err", err)
-	}
 }
 
 // servedByService refuses to run the bridge by hand (in a window) on the
@@ -505,10 +484,10 @@ func configureCmd(args []string, log *slog.Logger) error {
 			cfg.BridgeName, cfg.OrgName, cfg.BridgeToken = pub.Bridge, pub.Organization, "public"
 		}
 	} else if serviceConfig && p.Elevated() {
-		// An administrator here: the public status folder made (an older
-		// install has none) and written at once from these settings.
-		writePublic(log, cfg, status.PathFor(*path))
-		// An older install has no Apps entry yet: written here.
+		// Compatibility: drop after v0.7.0. An install made by v0.5.0–v0.5.5
+		// and updated by itself since has no Apps entry (only `install`
+		// writes it, since v0.5.6): written here, by an administrator. The
+		// internal test bridge was installed so (v0.5.5).
 		if err := install.RegisterUninstall(version); err != nil {
 			log.Warn("writing the Apps entry failed", "err", err)
 		}
@@ -872,8 +851,7 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 			}
 			if public := install.PublicStatusPath(); public != "" && kind != update.RuntimeForeground && kind != update.RuntimeDocker {
 				// The service: what anyone on the server may read (Home in an
-				// ordinary window). Its folder is made at install; until
-				// then (an older install), this fails quietly.
+				// ordinary window). Its folder is made at install.
 				if werr := status.WritePublic(public, creds.public(st)); werr != nil && !publicFailed.Swap(true) {
 					log.Info("the public status can't be written yet", "err", werr)
 				}

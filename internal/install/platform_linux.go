@@ -23,8 +23,6 @@ const (
 	// administrator's commands are the downloaded release's.
 	linuxState  = "/var/lib/askchief-bridge"
 	linuxBinary = linuxState + "/bin/askchief-bridge"
-	// Where versions without automatic updates put the program.
-	linuxLegacy = "/usr/local/bin/askchief-bridge"
 	linuxConfig = "/etc/askchief-bridge/config.json"
 	linuxUnit   = "/etc/systemd/system/askchief-bridge.service"
 )
@@ -74,11 +72,7 @@ func (linuxPlatform) PlaceBinary() (bool, error) {
 	if err := rootDir(filepath.Dir(linuxBinary)); err != nil {
 		return false, err
 	}
-	changed, err := placeBinary(linuxBinary)
-	if err == nil {
-		os.Remove(linuxLegacy) //nolint:errcheck // an older install's
-	}
-	return changed, err
+	return placeBinary(linuxBinary)
 }
 
 // rootDir makes d a real folder owned by root, replacing a link or file.
@@ -227,9 +221,6 @@ func (l linuxPlatform) RemoveService() error {
 }
 
 func (linuxPlatform) RemoveFiles(keepConfig bool) error {
-	if target, err := os.Readlink(linuxLegacy); err == nil && target == linuxBinary {
-		os.Remove(linuxLegacy) //nolint:errcheck // a link an earlier build of this branch made
-	}
 	if err := os.RemoveAll(linuxState); err != nil {
 		return err
 	}

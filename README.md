@@ -253,9 +253,7 @@ running it.
 The program sits in a folder the service's account may change, so that it can
 update itself (see [Updates](#updates)). For the same reason that copy never
 runs as an administrator: run the commands below (install, configure,
-uninstall, status) with the program you downloaded. Versions without
-automatic updates were in `C:\Program Files\AskChief\Bridge` and
-`/usr/local/bin`; `askchief-bridge install` moves them.
+uninstall, status) with the program you downloaded.
 
 With **Windows authentication** the setup grants the tables to the login
 `NT SERVICE\askchief-bridge`, the service's own account, which exists only
@@ -378,6 +376,13 @@ choose **More info → Run anyway**.
 `go test ./...` runs the unit tests (what CI runs). The service end to end,
 installation and automatic updates included, is run by hand on a throwaway
 machine: [docs/integration-tests.md](docs/integration-tests.md).
+
+## Contributing
+
+Every compatibility shim (code kept only for installs made by an older
+version) says in a comment which version it can be dropped after:
+`// Compatibility: drop after v0.7.0. <which installs need it, and why>`.
+A shim with no version stays forever; one past its version is deleted.
 
 ## Security
 
