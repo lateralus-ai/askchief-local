@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"io"
 	"os"
@@ -48,6 +49,29 @@ func TestOnlyTheInstalledServiceUpdatesItself(t *testing.T) {
 	}
 	if got := runtimeKind(false, env(nil), none, installed, installed); got != update.RuntimeForeground {
 		t.Errorf("a window: %s", got)
+	}
+}
+
+// One check says "a container": the runtime it reports, and the setup's
+// "Run the bridge" screen, which offers no service there.
+func TestOneContainerCheck(t *testing.T) {
+	env := func(vars map[string]string) func(string) string { return func(k string) string { return vars[k] } }
+	none := func(string) bool { return false }
+	docker := func(p string) bool { return p == "/.dockerenv" }
+	if !inContainer(env(nil), docker) || !inContainer(env(map[string]string{"ASKCHIEF_BRIDGE_RUNTIME": "docker"}), none) {
+		t.Error("a container not seen")
+	}
+	if inContainer(env(nil), none) || inContainer(env(map[string]string{"ASKCHIEF_BRIDGE_RUNTIME": "systemd"}), none) {
+		t.Error("a container seen where there is none")
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if service, elevation, install := serviceChoice(context.Background(), path, false, true); service != "" || elevation != "" || install != nil {
+		t.Errorf("a container offers %q %q", service, elevation)
+	}
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		if service, _, install := serviceChoice(context.Background(), path, false, false); service == "" || install == nil {
+			t.Error("no service offered outside a container")
+		}
 	}
 }
 

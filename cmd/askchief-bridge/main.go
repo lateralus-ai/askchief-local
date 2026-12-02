@@ -564,7 +564,7 @@ func configureCmd(args []string, log *slog.Logger) error {
 		Resume:    resume,
 	}
 	opts.Elevated = p.Elevated()
-	opts.Service, opts.Elevation, live.InstallService = serviceChoice(ctx, *path, opts.Elevated)
+	opts.Service, opts.Elevation, live.InstallService = serviceChoice(ctx, *path, opts.Elevated, inContainer(os.Getenv, fileExists))
 	if serviceConfig {
 		// The installed service's own settings: shown with its state, and
 		// it restarts to take new ones (the bridge never runs here too).
@@ -638,10 +638,10 @@ func configureCmd(args []string, log *slog.Logger) error {
 // serviceChoice is what the "Run the bridge" screen offers on this machine:
 // the service it installs, what that asks for, and the install itself
 // (install.InstallElevated: UAC or sudo; declined, nothing is touched). In a
-// container, or when configuring the installed service's own configuration:
-// nothing.
-func serviceChoice(ctx context.Context, path string, elevated bool) (string, string, func() error) {
-	if path == serviceConfigPath() {
+// container (inContainer), or when configuring the installed service's own
+// configuration: nothing.
+func serviceChoice(ctx context.Context, path string, elevated, container bool) (string, string, func() error) {
+	if path == serviceConfigPath() || container {
 		return "", "", nil
 	}
 	var service, elevation string
@@ -649,9 +649,6 @@ func serviceChoice(ctx context.Context, path string, elevated bool) (string, str
 	case "windows":
 		service, elevation = "Windows service", "Windows will ask for administrator permission for this step only."
 	case "linux":
-		if _, err := os.Stat("/.dockerenv"); err == nil {
-			return "", "", nil
-		}
 		service, elevation = "systemd service", "It asks for your password (sudo) for this step only."
 	default:
 		return "", "", nil
