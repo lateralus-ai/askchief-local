@@ -56,3 +56,9 @@ func (otherPlatform) RemoveAccount() error                   { return errUnsuppo
 
 // OwnWindow is false here.
 func OwnWindow() bool { return false }
+
+// PublicStatusPath is only for Windows and Linux.
+func PublicStatusPath() string { return "" }
+
+// PreparePublic is only for Windows and Linux.
+func PreparePublic() error { return errUnsupported }

@@ -36,7 +36,8 @@ func (m *Model) View() string {
 		b.WriteString("\n\n  " + sDim.Render(m.busy))
 	}
 	if m.err != "" {
-		b.WriteString("\n\n" + indent(sErr.Render(wrap(m.err, m.textWidth()-4)), 2))
+		// Plain text: what went wrong and what to do, no alarm.
+		b.WriteString("\n\n" + indent(wrap(m.err, m.textWidth()-4), 2))
 		if m.errRaw != "" && m.errFor == m.err {
 			b.WriteString("\n" + indent(sDim.Render(wrap("Details: "+m.errRaw, m.textWidth()-4)), 2))
 		}

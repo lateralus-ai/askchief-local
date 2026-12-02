@@ -108,10 +108,17 @@ type Live struct {
 	// Uninstall stops and uninstalls the service as an administrator; nil:
 	// no service here.
 	Uninstall func() error
-	// Relaunch starts the setup elevated, resuming from the file it names,
-	// and waits for it (install.Elevate); nil: not offered here. Declined
-	// is told apart by the file: the resumed run deletes it first.
-	Relaunch func(resumeFile string) error
+	// Relaunch starts the setup elevated with these arguments (-open <step>,
+	// or -resume <file>) and waits for it (install.Elevate); nil: not
+	// offered here. With a file, declined is told apart by it: the resumed
+	// run deletes it first.
+	Relaunch func(at []string) error
+	// HandoffDir is where a resume file is written; empty: the user's own
+	// cache folder.
+	HandoffDir string
+	// Public is the service's public status, for Home in an ordinary window
+	// that can't read the service's configuration: its databases and link.
+	Public *status.Public
 	// RelaunchDetached: Relaunch returns once the elevated run has started
 	// (Windows: a window of its own), not when it ends, so nil is "started"
 	// and only ErrDeclined is a decline.
@@ -172,6 +179,9 @@ func (l *Live) Status() Status {
 }
 
 func (l *Live) linkStatus() Status {
+	if l.Public != nil {
+		return linkOf(l.Public.State)
+	}
 	out, ok := StatusAt(l.Path)
 	if !ok {
 		return Status{Reason: "not running yet"}
@@ -235,7 +245,16 @@ func (l *Live) Enroll(ctx context.Context, code string) (*relay.Enrollment, erro
 	return e, nil
 }
 
-func (l *Live) Connections() []configure.Summary { return l.Session.Connections() }
+func (l *Live) Connections() []configure.Summary {
+	if l.Public != nil {
+		out := []configure.Summary{}
+		for _, d := range l.Public.Databases {
+			out = append(out, configure.Summary{Name: d.Name, Server: d.Server, Database: d.Database, Product: d.Product, Objects: d.Tables})
+		}
+		return out
+	}
+	return l.Session.Connections()
+}
 
 func (l *Live) Reachable(ctx context.Context, server string, port int) error {
 	host, instance, _ := strings.Cut(server, `\`)
@@ -290,28 +309,56 @@ func (l *Live) Install() error {
 	return l.InstallService()
 }
 
-// ResumePath is where an elevated run's state waits, next to the setup's
-// configuration (the same user's profile).
-func ResumePath(configPath string) string {
-	return filepath.Join(filepath.Dir(configPath), "resume.json")
+// handoffDir is where an elevated run's state waits: the user's own cache
+// folder, which the same user's administrator window (or root, under sudo)
+// can read, never beside the configuration (the service's can't be
+// written from an ordinary window).
+func (l *Live) handoffDir() (string, error) {
+	if l.HandoffDir != "" {
+		return l.HandoffDir, nil
+	}
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "AskChief"), nil
 }
 
+// ContinueElevated starts this setup again as an administrator at r. A
+// change chosen on Home goes as arguments (-open); the setup's own state
+// (a sign-in's reading) in a file of the user's own.
 func (l *Live) ContinueElevated(r Resume) error {
 	if l.Relaunch == nil {
 		return errors.New("not available here")
+	}
+	if at, ok := r.openArg(); ok {
+		return l.Relaunch([]string{"-open", at})
 	}
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	path := ResumePath(l.Path)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir, err := l.handoffDir()
+	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, b, 0o600); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	err = l.Relaunch(path)
+	f, err := os.CreateTemp(dir, "resume-*.json")
+	if err != nil {
+		return err
+	}
+	path := f.Name()
+	_, werr := f.Write(b)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(path) //nolint:errcheck
+		return werr
+	}
+	err = l.Relaunch([]string{"-resume", path})
 	if l.RelaunchDetached {
 		if err != nil {
 			os.Remove(path) //nolint:errcheck

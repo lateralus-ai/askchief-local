@@ -355,7 +355,7 @@ func (m *Model) enroll() tea.Cmd {
 // the lines it counted, and a Windows console that wrapped or scrolled a
 // taller screen kept its stale lines above the new one.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	before, btns := m.scr, buttonLabels(m.buttons())
+	before, btns, said := m.scr, buttonLabels(m.buttons()), m.err+"\x00"+m.notice
 	next, cmd := m.update(msg)
 	if m.scr != before || buttonLabels(m.buttons()) != btns {
 		// Other buttons: the cursor goes to the screen, or to the first
@@ -365,10 +365,35 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.blurAll()
 		}
 	}
-	if m.scr != before {
+	_, resized := msg.(tea.WindowSizeMsg)
+	if m.scr != before || resized || m.err+"\x00"+m.notice != said {
+		// A new screen, a new size, a message shown or gone: the screen
+		// drawn again whole, never below the last one.
 		return next, tea.Batch(tea.ClearScreen, cmd)
 	}
 	return next, cmd
+}
+
+// ProgramOptions are how the app runs: on the alternate screen, where every
+// frame replaces the last one (an inline frame was drawn twice on a Windows
+// console); the caller prints Summary once it ends.
+func ProgramOptions(extra ...tea.ProgramOption) []tea.ProgramOption {
+	return append([]tea.ProgramOption{tea.WithAltScreen()}, extra...)
+}
+
+// Summary is what stays in the terminal once the app ends: the last screen
+// when it said how things ended (all set, removed, continued as
+// administrator), without its buttons and keys; else nothing.
+func (m *Model) Summary() string {
+	switch m.scr {
+	case scrDone, scrRemoved, scrContinued:
+	default:
+		return ""
+	}
+	width, height := m.width, m.height
+	m.height = 0 // all of it
+	defer func() { m.width, m.height = width, height }()
+	return m.fit(m.header() + "\n\n" + m.body())
 }
 
 // inputs are every typing field of the app.

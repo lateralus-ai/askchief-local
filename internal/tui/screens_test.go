@@ -278,3 +278,46 @@ func keyMsg(k string) tea.KeyMsg {
 	}
 	return keyOf(k)
 }
+
+// A message shown (an error) or a new size draws the screen again whole:
+// a Windows console drew the whole Home twice when an error appeared.
+func TestAnErrorOrANewSizeRedrawsTheScreenWhole(t *testing.T) {
+	m := newApp(&fake{}, Options{Enrolled: true})
+	m.scr = scrType
+	press(t, m, "enter") // the server's screen
+	_, cmd := m.Update(keyOf("enter"))
+	if m.err == "" || !clears(cmd) {
+		t.Fatalf("error %q, cleared %v", m.err, clears(cmd))
+	}
+	if _, cmd := m.Update(tea.WindowSizeMsg{Width: 90, Height: 30}); !clears(cmd) {
+		t.Fatal("a new size didn't clear")
+	}
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")}); !clears(cmd) {
+		t.Fatal("the error going didn't clear")
+	}
+}
+
+// The app runs on the alternate screen; what it ended on is printed after.
+func TestTheAppRunsOnTheAlternateScreen(t *testing.T) {
+	m := newApp(&fake{inspection: benefit()}, Options{Enrolled: true, BridgeName: "Office server"})
+	out := &watched{}
+	p := tea.NewProgram(m, ProgramOptions(tea.WithInput(nil), tea.WithOutput(out), tea.WithoutSignalHandler())...)
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = p.Run() }()
+	<-out.await("Databases this bridge reads")
+	p.Quit()
+	<-done
+	if !strings.Contains(out.String(), ansi.SetAltScreenSaveCursorMode) {
+		t.Fatalf("not on the alternate screen: %q", out.String())
+	}
+	if m.Summary() != "" {
+		t.Fatalf("Home left a summary: %q", m.Summary())
+	}
+	f := &fake{inspection: benefit()}
+	m = appliedApp(f, Options{Enrolled: true, BridgeName: "Office server"})
+	m.scr = scrDone
+	sum := m.Summary()
+	if !strings.Contains(sum, "All set") || strings.Contains(sum, "[ Done ]") || strings.Contains(sum, "Enter exit") {
+		t.Fatalf("summary %q", sum)
+	}
+}

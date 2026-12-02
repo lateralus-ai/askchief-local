@@ -314,3 +314,23 @@ func getConsoleProcessList(ids *uint32, count uint32) (uint32, error) {
 	}
 	return uint32(r), nil
 }
+
+// PublicStatusPath is the status file everyone on the server may read (no
+// secrets): ProgramData\AskChief\Public, beside the service's own folder,
+// which only administrators and the service can open.
+func PublicStatusPath() string {
+	return filepath.Join(programData(), "AskChief", "Public", "status.json")
+}
+
+// PreparePublic makes the public status folder: SYSTEM and Administrators
+// own it, the service may write in it, everyone else (Users) may only read.
+func PreparePublic() error {
+	dir := filepath.Dir(PublicStatusPath())
+	if err := secureFolder(dir, true); err != nil {
+		return err
+	}
+	if out, err := exec.Command("icacls", dir, "/grant", "*S-1-5-32-545:(OI)(CI)RX").CombinedOutput(); err != nil {
+		return fmt.Errorf("icacls: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}

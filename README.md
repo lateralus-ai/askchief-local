@@ -156,8 +156,14 @@ Once the bridge is installed as a service, running the program again opens
 on its **Home**, the same from an ordinary window or an administrator's: the
 service's state, then the databases it reads (Enter on one to change what
 Ask Chief may read there, or add one), **Restart the service** and **Remove
-the bridge**. From an ordinary window each change asks for an administrator
-and the administrator window opens right at it; after the service's
+the bridge**. An ordinary window, which can't open the service's own
+files, reads what the service publishes for everyone on the server (no
+secrets: its name, organization, link to Ask Chief, version and databases;
+`ProgramData\AskChief\Public\status.json`,
+`/var/lib/askchief-bridge/public/status.json`). From an ordinary window
+each change asks for an administrator and the administrator window opens
+right at it (`configure -open database:<name>`, `add`, `restart`,
+`remove`; nothing is written for it beside the service's files); after the service's
 settings change, the service restarts to take them. It never asks for a
 setup code again, and never runs a second bridge in a window beside the
 service (`askchief-bridge run` refuses while the service runs on the same

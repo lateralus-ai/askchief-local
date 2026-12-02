@@ -38,6 +38,12 @@ func Write(path string, s State) error {
 	if err != nil {
 		return err
 	}
+	return place(path, b, 0o600)
+}
+
+// place writes b to path through a temporary file of its own, so a reader
+// never sees half a file and two writers never collide.
+func place(path string, b []byte, mode os.FileMode) error {
 	// A name of its own for each write: two writers (a service and a bridge
 	// run by hand, say) never write the same temporary file.
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
@@ -46,7 +52,7 @@ func Write(path string, s State) error {
 	}
 	tmp := f.Name()
 	f.Close()
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	if err := os.WriteFile(tmp, b, mode); err != nil {
 		os.Remove(tmp)
 		return err
 	}
@@ -97,4 +103,50 @@ func Healthy(s State, now time.Time) (bool, string) {
 	default:
 		return true, fmt.Sprintf("connected (last heartbeat %s ago)", age)
 	}
+}
+
+// Public is what anyone on the server may read about the installed bridge
+// (no secrets): its name, its organization, its link to Ask Chief and the
+// databases it reads. The service writes it beside its private status, so
+// an ordinary window's Home can show what the service's own files, readable
+// only by administrators, would.
+type Public struct {
+	State
+	Bridge       string           `json:"bridge,omitempty"`
+	Organization string           `json:"organization,omitempty"`
+	Databases    []PublicDatabase `json:"databases"`
+}
+
+// PublicDatabase is one database the bridge reads.
+type PublicDatabase struct {
+	Name     string `json:"name"`
+	Server   string `json:"server"`
+	Database string `json:"database"`
+	Product  string `json:"product,omitempty"`
+	Tables   int    `json:"tables"`
+}
+
+// WritePublic records p, readable by everyone.
+func WritePublic(path string, p Public) error {
+	if p.Databases == nil {
+		p.Databases = []PublicDatabase{}
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return place(path, b, 0o644)
+}
+
+// ReadPublic reads what WritePublic wrote.
+func ReadPublic(path string) (Public, error) {
+	var p Public
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return p, err
+	}
+	if err := json.Unmarshal(b, &p); err != nil {
+		return p, fmt.Errorf("unreadable public status file: %w", err)
+	}
+	return p, nil
 }
