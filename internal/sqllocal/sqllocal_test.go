@@ -53,7 +53,7 @@ func TestIsLocal(t *testing.T) {
 			t.Errorf("%q should be local", s)
 		}
 	}
-	for _, s := range []string{"DELIA-PROD-01", `DELIA-PROD-01\SQLEXPRESS`, "10.0.0.5", "db.example.com", ""} {
+	for _, s := range []string{"TAVIA-PROD-01", `TAVIA-PROD-01\SQLEXPRESS`, "10.0.0.5", "db.example.com", ""} {
 		if IsLocal(s, "BRIDGE-01") {
 			t.Errorf("%q should not be local", s)
 		}

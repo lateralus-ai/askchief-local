@@ -101,12 +101,12 @@ func TestTwoWritersKeepEachOthersChanges(t *testing.T) {
 	if err := setup.Save(p); err != nil {
 		t.Fatal(err)
 	}
-	service.OrgName = "Delia"
+	service.OrgName = "Tavia"
 	if err := service.Save(p); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = Load(p)
-	if len(got.Connections) != 1 || got.Connections[0].Name != "B" || got.OrgName != "Delia" {
+	if len(got.Connections) != 1 || got.Connections[0].Name != "B" || got.OrgName != "Tavia" {
 		b, _ := json.Marshal(got)
 		t.Fatalf("%s", b)
 	}

@@ -190,7 +190,7 @@ func (e errFake) Error() string { return string(e) }
 // with its port written either way, and trusts it as this machine's.
 func TestALookTakesAServerWithItsPort(t *testing.T) {
 	for _, typed := range []string{"localhost:60002", "localhost,60002", `localhost\MSSQLSERVER,60002`} {
-		f := fastFake(configure.DatabaseChoice{Name: "BDELIA", Product: "Benefit ERP"})
+		f := fastFake(configure.DatabaseChoice{Name: "BTAVIA", Product: "Benefit ERP"})
 		m := newApp(f, Options{Enrolled: true})
 		press(t, m, "enter")
 		see(t, m, "Look for databases on this machine")

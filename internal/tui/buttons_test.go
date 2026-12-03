@@ -90,7 +90,7 @@ func on(t *testing.T, m *Model, want screen) {
 
 // The whole first run by buttons alone, past every screen's [ Continue ].
 func TestTheFirstRunByButtonsAlone(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs(), changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA",
+	f := &fake{inspection: benefit(), dbs: taviaDBs(), changes: &configure.Changes{Server: "TAVIA-01", Database: "BTAVIA",
 		CreateLogin: true, Tables: 3, Statements: []string{"GRANT SELECT ON OBJECT::[dbo].[PLWO] TO [askchief];"}}}
 	m := newApp(f, Options{Service: "Windows service"})
 	on(t, m, scrCode)
@@ -101,7 +101,7 @@ func TestTheFirstRunByButtonsAlone(t *testing.T) {
 	}
 	useButton(t, m, "Continue")
 	on(t, m, scrServer)
-	press(t, m, `DELIA-01\SQLEXPRESS`)
+	press(t, m, `TAVIA-01\SQLEXPRESS`)
 	useButton(t, m, "Continue")
 	on(t, m, scrSignin)
 	pickSignin(t, m, optCreate)
@@ -121,14 +121,14 @@ func TestTheFirstRunByButtonsAlone(t *testing.T) {
 	useButton(t, m, "View the SQL")
 	see(t, m, "GRANT SELECT ON OBJECT::[dbo].[PLWO]")
 	useButton(t, m, "Save the SQL")
-	if _, ok := f.saved["askchief-changes-BDELIA.sql"]; !ok {
+	if _, ok := f.saved["askchief-changes-BTAVIA.sql"]; !ok {
 		t.Fatalf("not saved: %v", f.saved)
 	}
 	useButton(t, m, "Apply") // asks first
 	if len(f.applied) != 0 {
 		t.Fatal("applied without asking")
 	}
-	see(t, m, "Apply these changes to DELIA-01?", "[ Cancel ]")
+	see(t, m, "Apply these changes to TAVIA-01?", "[ Cancel ]")
 	useButton(t, m, "Cancel")
 	if m.confirming || len(f.applied) != 0 {
 		t.Fatal("Cancel didn't cancel")
@@ -151,7 +151,7 @@ func TestTheFirstRunByButtonsAlone(t *testing.T) {
 
 // Back buttons do what Esc does; Done leaves a list's sub-screen.
 func TestBackAndDoneButtons(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs(), changes: &configure.Changes{}}
+	f := &fake{inspection: benefit(), dbs: taviaDBs(), changes: &configure.Changes{}}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server"})
 	m.scr = scrType
 	m.laterRun = true
@@ -244,7 +244,7 @@ func TestFoundAndCheckButtons(t *testing.T) {
 
 // The DBA path: the review saves the script, the next screen checks.
 func TestDBAButtons(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs(), changes: &configure.Changes{Server: "DELIA-01", Database: "BDELIA", Tables: 3}}
+	f := &fake{inspection: benefit(), dbs: taviaDBs(), changes: &configure.Changes{Server: "TAVIA-01", Database: "BTAVIA", Tables: 3}}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server"})
 	m.scr = scrType
 	press(t, m, "enter", "SRV", "enter")

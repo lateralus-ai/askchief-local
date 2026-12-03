@@ -106,12 +106,12 @@ func TestTheServiceNeverOverwritesTheSetupsChanges(t *testing.T) {
 	creds := &fileCredentials{path: path, cfg: running}
 	// The setup app adds a database.
 	setup, _ := config.Load(path)
-	setup.Connections = append(setup.Connections, config.Connection{Name: "BDELIA", Type: "mssql", Server: "s", Database: "BDELIA", Auth: "windows"})
+	setup.Connections = append(setup.Connections, config.Connection{Name: "BTAVIA", Type: "mssql", Server: "s", Database: "BTAVIA", Auth: "windows"})
 	if err := setup.Save(path); err != nil {
 		t.Fatal(err)
 	}
 	// Ask Chief renames the bridge.
-	if err := creds.Named("Office server", "Delia"); err != nil {
+	if err := creds.Named("Office server", "Tavia"); err != nil {
 		t.Fatal(err)
 	}
 	after, err := config.Load(path)

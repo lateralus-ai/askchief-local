@@ -8,15 +8,15 @@ import (
 )
 
 // loginFailed is what the driver says to a wrong password.
-var loginFailed = errors.New("connecting to DELIA-01: mssql: login error: Login failed for user 'sa'.")
+var loginFailed = errors.New("connecting to TAVIA-01: mssql: login error: Login failed for user 'sa'.")
 
 // Sign in on step 2 signs in to the server before going on: a wrong
 // password stays on step 2, says so plainly, and puts the cursor back in
 // the password.
 func TestSignInWithAWrongPasswordStaysOnTheSignIn(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs(), dbErr: loginFailed}
+	f := &fake{inspection: benefit(), dbs: taviaDBs(), dbErr: loginFailed}
 	m := newApp(f, Options{Enrolled: true})
-	press(t, m, "enter", "DELIA-01", "enter")
+	press(t, m, "enter", "TAVIA-01", "enter")
 	pickSignin(t, m, optCreate)
 	press(t, m, "enter", "sa", "tab", "wrong")
 
@@ -26,7 +26,7 @@ func TestSignInWithAWrongPasswordStaysOnTheSignIn(t *testing.T) {
 	if cmd == nil || len(f.listed) != 0 {
 		t.Fatalf("cmd %v, listed %v", cmd, f.listed)
 	}
-	see(t, m, "Signing in to DELIA-01…")
+	see(t, m, "Signing in to TAVIA-01…")
 	press(t, m, "x") // keys wait while it signs in
 	if m.adminPass.Value() != "wrong" {
 		t.Fatalf("typed while busy: %q", m.adminPass.Value())
@@ -36,13 +36,13 @@ func TestSignInWithAWrongPasswordStaysOnTheSignIn(t *testing.T) {
 	if len(f.listed) != 1 {
 		t.Fatalf("listed %+v", f.listed)
 	}
-	if d := f.listed[0]; d.Server != "DELIA-01" || d.AdminUser != "sa" || d.AdminPassword != "wrong" || d.TrustServerCertificate != m.trustCert {
+	if d := f.listed[0]; d.Server != "TAVIA-01" || d.AdminUser != "sa" || d.AdminPassword != "wrong" || d.TrustServerCertificate != m.trustCert {
 		t.Fatalf("signed in as %+v", d)
 	}
 	on(t, m, scrSignin)
 	see(t, m, "Step 2 of 6 · How the bridge reads the database",
-		`The login "sa" can't sign in to DELIA-01: check the name and password.`,
-		"Details: connecting to DELIA-01: mssql: login error: Login failed for user 'sa'.")
+		`The login "sa" can't sign in to TAVIA-01: check the name and password.`,
+		"Details: connecting to TAVIA-01: mssql: login error: Login failed for user 'sa'.")
 	notOn(t, m, "Signing in", "couldn't be listed", "Which database")
 	if !m.signinOpen || m.signinFocus != 2 || !m.adminPass.Focused() || m.adminUser.Focused() || m.onBtn != 0 {
 		t.Fatalf("focus: open %v field %d password %v button %d", m.signinOpen, m.signinFocus, m.adminPass.Focused(), m.onBtn)
@@ -53,7 +53,7 @@ func TestSignInWithAWrongPasswordStaysOnTheSignIn(t *testing.T) {
 	m.adminPass.SetValue("")
 	press(t, m, "pw", "enter")
 	on(t, m, scrDatabase)
-	see(t, m, "Databases on DELIA-01", "BDELIA")
+	see(t, m, "Databases on TAVIA-01", "BTAVIA")
 	if d := f.listed[1]; d.AdminPassword != "pw" {
 		t.Fatalf("signed in as %+v", d)
 	}
@@ -62,14 +62,14 @@ func TestSignInWithAWrongPasswordStaysOnTheSignIn(t *testing.T) {
 // The [ Sign in ] button does the same: the failure keeps the step, the
 // cursor in the password rather than on the button.
 func TestTheSignInButtonChecksThePassword(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs(), dbErr: loginFailed}
+	f := &fake{inspection: benefit(), dbs: taviaDBs(), dbErr: loginFailed}
 	m := newApp(f, Options{Enrolled: true})
-	press(t, m, "enter", "DELIA-01", "enter")
+	press(t, m, "enter", "TAVIA-01", "enter")
 	pickSignin(t, m, optCreate)
 	press(t, m, "enter", "sa", "tab", "wrong")
 	useButton(t, m, "Sign in")
 	on(t, m, scrSignin)
-	see(t, m, `The login "sa" can't sign in to DELIA-01: check the name and password.`)
+	see(t, m, `The login "sa" can't sign in to TAVIA-01: check the name and password.`)
 	if m.onBtn != 0 || !m.adminPass.Focused() {
 		t.Fatalf("button %d, password focused %v", m.onBtn, m.adminPass.Focused())
 	}
@@ -77,23 +77,23 @@ func TestTheSignInButtonChecksThePassword(t *testing.T) {
 
 // A server out of reach is no sign-in either: step 2 stays.
 func TestSignInToAServerOutOfReachStays(t *testing.T) {
-	f := &fake{inspection: benefit(), dbErr: errors.New("connecting to DELIA-01: unable to open tcp connection with host 'DELIA-01:1433': dial tcp: i/o timeout")}
+	f := &fake{inspection: benefit(), dbErr: errors.New("connecting to TAVIA-01: unable to open tcp connection with host 'TAVIA-01:1433': dial tcp: i/o timeout")}
 	m := newApp(f, Options{Enrolled: true})
-	press(t, m, "enter", "DELIA-01", "enter")
+	press(t, m, "enter", "TAVIA-01", "enter")
 	signinSQL(t, m, "sa", "pw")
 	on(t, m, scrSignin)
-	see(t, m, "Can't reach DELIA-01")
+	see(t, m, "Can't reach TAVIA-01")
 }
 
 // The change-nothing (DBA) option's administrator sign-in is checked too.
 func TestTheDBAOptionsSignInIsChecked(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs(), dbErr: loginFailed}
+	f := &fake{inspection: benefit(), dbs: taviaDBs(), dbErr: loginFailed}
 	m := newApp(f, Options{Enrolled: true})
-	press(t, m, "enter", "DELIA-01", "enter")
+	press(t, m, "enter", "TAVIA-01", "enter")
 	pickSignin(t, m, optDBA)
 	press(t, m, "enter", "sa", "tab", "wrong", "enter")
 	on(t, m, scrSignin)
-	see(t, m, `The login "sa" can't sign in to DELIA-01: check the name and password.`)
+	see(t, m, `The login "sa" can't sign in to TAVIA-01: check the name and password.`)
 	if !m.adminPass.Focused() {
 		t.Fatal("password not focused")
 	}
@@ -102,14 +102,14 @@ func TestTheDBAOptionsSignInIsChecked(t *testing.T) {
 // Changing how a database is read (its database already known): the
 // sign-in that reads it fails, the step stays, the cursor in the password.
 func TestAFailedInspectKeepsThePasswordFocused(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs(), sqlErr: loginFailed}
+	f := &fake{inspection: benefit(), dbs: taviaDBs(), sqlErr: loginFailed}
 	m := newApp(f, Options{Enrolled: true, Windows: true})
 	f.windowsLists = true
-	press(t, m, "enter", "DELIA-01", "enter") // the pick-list first
+	press(t, m, "enter", "TAVIA-01", "enter") // the pick-list first
 	press(t, m, "enter")                      // ACCOUNTS
 	signinSQL(t, m, "sa", "wrong")
 	on(t, m, scrSignin)
-	see(t, m, `The login "sa" can't sign in to DELIA-01: check the name and password.`)
+	see(t, m, `The login "sa" can't sign in to TAVIA-01: check the name and password.`)
 	if !m.adminPass.Focused() || m.signinFocus != 2 {
 		t.Fatalf("focus %d", m.signinFocus)
 	}
