@@ -498,6 +498,9 @@ func (m *Model) viewHome() string {
 		}
 		b.WriteString(field("Version", line, false) + "\n")
 	}
+	if st.Newer != "" {
+		b.WriteString("  " + sWarn.Render(newerNote(st.Newer)) + "\n")
+	}
 	b.WriteString("\n  " + sTitle.Render("Databases this bridge reads") + "\n")
 	conns := m.be.Connections()
 	if len(conns) == 0 {
@@ -1329,4 +1332,10 @@ func changeLines(c *configure.Changes) []string {
 		}
 	}
 	return lines
+}
+
+// newerNote is Home's line when this program is older than the bridge
+// installed here runs, or was asked to run.
+func newerNote(v string) string {
+	return "A newer version (" + v + ") is available. Download it from the Connectors page."
 }

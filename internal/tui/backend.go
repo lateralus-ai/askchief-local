@@ -115,6 +115,10 @@ type Status struct {
 	// ("" when nothing).
 	Version string
 	Update  string
+	// Newer is a version newer than this program that the installed bridge
+	// runs or was asked to run ("" when there is none): this program is an
+	// old download, and the setup should be run from a new one.
+	Newer string
 }
 
 // Live is the real backend: the configuration file, the relay and SQL Server.
@@ -227,8 +231,27 @@ func (l *Live) ForgetLocal() error {
 
 func (l *Live) Status() Status {
 	out := l.linkStatus()
-	out.Update = update.Describe(update.LoadState(update.StatePathFor(l.Path)))
+	us := update.LoadState(update.StatePathFor(l.Path))
+	out.Update = update.Describe(us)
+	out.Newer = newerThan(l.Version, out.Version, update.Offered(us))
 	return out
+}
+
+// newerThan is the newest of the versions known on this machine (the
+// running bridge's, the one the relay offered it) when it is newer than
+// this program's own; "" otherwise. The relay's offer follows a pin, so a
+// bridge pinned to an older version never makes it say anything.
+func newerThan(own string, known ...string) string {
+	newest := own
+	for _, v := range known {
+		if update.Newer(v, newest) {
+			newest = v
+		}
+	}
+	if newest == own {
+		return ""
+	}
+	return newest
 }
 
 func (l *Live) linkStatus() Status {
