@@ -185,3 +185,29 @@ func BenchmarkClassifier(b *testing.B) {
 		}
 	}
 }
+
+func TestLikeBracketClasses(t *testing.T) {
+	cases := []struct {
+		s, p string
+		want bool
+	}{
+		// [_] and [%] are the characters themselves, as SQL Server reads them.
+		{"HLP_WORK_001", "HLP[_]%", true}, {"HLPXWORK", "HLP[_]%", false}, {"hlp_x", "HLP[_]%", true},
+		{"RATE%", "RATE[%]", true}, {"RATE1", "RATE[%]", false},
+		// sets, ranges and negation
+		{"T1", "T[0-9]", true}, {"TX", "T[0-9]", false}, {"TB", "T[abc]", true}, {"TD", "T[abc]", false},
+		{"TD", "T[^abc]", true}, {"TA", "T[^abc]", false}, {"T5", "T[9-0]", true},
+		{"ab", "[a-c][a-c]", true}, {"X_LOG", "%[_]LOG", true}, {"XLOG", "%[_]LOG", false},
+		// a [ with no closing ] is just [
+		{"A[B", "A[B", true}, {"AB", "A[B", false}, {"A[", "A[", true},
+		// [] then ]: the first ] is in the set
+		{"A]", "A[]]", true}, {"AB", "A[]]", false},
+		// a lone ^ is the character ^
+		{"A^", "A[^]", true},
+	}
+	for _, c := range cases {
+		if got := Like(c.s, c.p); got != c.want {
+			t.Errorf("Like(%q, %q) = %v, want %v", c.s, c.p, got, c.want)
+		}
+	}
+}

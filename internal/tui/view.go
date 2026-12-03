@@ -818,6 +818,9 @@ func (m *Model) viewModules() string {
 		// partial one leaves out) is plain dim text, wrapped under itself.
 		b.WriteString(m.itemNote(i == m.modCursor, line, note) + "\n")
 	}
+	if w := m.technicalWarning(); w != "" {
+		b.WriteString("\n" + indent(sWarn.Render(wrap(w, m.textWidth()-4)), 2) + "\n")
+	}
 	tables, writable := m.totals()
 	access := "read only"
 	if writable > 0 {
@@ -826,6 +829,23 @@ func (m *Model) viewModules() string {
 	b.WriteString("  " + strings.Repeat("─", min(m.textWidth()-4, 74)) + "\n")
 	b.WriteString(fmt.Sprintf("  %d of %s shared · %s", tables, countOf(all, "table"), access))
 	return b.String()
+}
+
+// technicalWarning says what ticking technical tables means, while any is
+// ticked: the ERP rebuilds them (taking their grant), and the bridge then
+// stops sharing them.
+func (m *Model) technicalWarning() string {
+	n := 0
+	for _, r := range m.rows {
+		if r.Technical && r.Read {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf("⚠ %s ticked. The ERP may recreate these tables; their access is lost when it does, and the bridge then stops sharing them (tick them again here to restore).",
+		countOf(n, "technical table"))
 }
 
 func (m *Model) moduleName(id string) string {
@@ -840,6 +860,11 @@ func (m *Model) moduleName(id string) string {
 func (m *Model) viewTables() string {
 	var b strings.Builder
 	b.WriteString(" " + sTitle.Render(m.moduleName(m.curModule)) + "\n\n")
+	if m.curModule == techModule {
+		if w := m.technicalWarning(); w != "" {
+			b.WriteString(indent(sWarn.Render(wrap(w, m.textWidth()-4)), 2) + "\n\n")
+		}
+	}
 	idx := m.rowsIn(m.curModule)
 	descW := m.tableDescWidth()
 	// The rows around the cursor: the frame scrolls them to the
@@ -1008,10 +1033,17 @@ func (m *Model) viewReview() string {
 	if c.Partial > 0 {
 		what += fmt.Sprintf(" (%d of them limited to some columns)", c.Partial)
 	}
+	warn := ""
+	if w := m.technicalWarning(); w != "" {
+		warn = indent(sWarn.Render(wrap(w, m.textWidth()-4)), 2) + "\n"
+	}
 	if m.draft.Mode == "dba" {
 		b.WriteString("  " + sOK.Render("Nothing will be changed on "+c.Server+".") + "\n\n")
 		b.WriteString("  The script for your DBA creates the login \"" + c.Login + "\" and its user in " + c.Database + ",\n")
 		b.WriteString("  and lets it " + what + ". Enter saves it to a file.\n")
+		if warn != "" {
+			b.WriteString("\n" + warn)
+		}
 		return b.String()
 	}
 	if c.None() {
@@ -1040,6 +1072,9 @@ func (m *Model) viewReview() string {
 		b.WriteString(fmt.Sprintf(", and write to %d table%s (writes stay off in Ask Chief).", c.Writable, plural(c.Writable)))
 	}
 	b.WriteString("\n")
+	if warn != "" {
+		b.WriteString("\n" + warn)
+	}
 	if m.showSQL {
 		b.WriteString("\n" + m.sqlView(c.Statements) + "\n")
 	} else {

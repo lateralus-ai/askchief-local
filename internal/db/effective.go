@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -164,9 +165,23 @@ type Report struct {
 	Roles        []string `json:"roles,omitempty"`
 	Sysadmin     bool     `json:"sysadmin,omitempty"`
 	DatabaseWide []string `json:"database_wide,omitempty"`
+	// Removed are objects this check took out of the selection: the login
+	// could no longer read them at all (the ERP dropped or rebuilt the
+	// table, taking its grant). Re-ticking them in the setup restores them.
+	Removed []Removal `json:"removed,omitempty"`
 	// Error is set when the check itself failed.
 	Error string `json:"error,omitempty"`
 }
+
+// Removal is one object the self-check took out of the selection.
+type Removal struct {
+	Object string    `json:"object"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+
+// ReasonGrantLost is why an object the login can no longer read is removed.
+const ReasonGrantLost = "grant lost"
 
 func permText(p grants.Perm) string {
 	if p.Column != "" {
@@ -252,33 +267,185 @@ func OtherMissing(ctx context.Context, q *sql.DB, sel *config.Selection) ([]stri
 }
 
 // SelfCheck compares the login's effective permissions with its selection
-// and keeps the result for the heartbeat.
+// and keeps the result for the heartbeat. Selected objects the login can no
+// longer read at all are taken out of the selection (OnLost saves that
+// first; see Check).
 func (m *MSSQL) SelfCheck(ctx context.Context) Report {
+	sel := m.Selection()
 	eff, err := ReadEffective(ctx, m.pool())
-	var r Report
-	if err != nil {
-		r = Report{CheckedAt: time.Now().UTC(), Error: err.Error()}
-	} else {
-		r = Compare(m.selection, eff)
-		if more, err := OtherMissing(ctx, m.pool(), m.selection); err != nil {
-			r.Error = err.Error()
-		} else if len(more) > 0 {
-			r.Missing = append(r.Missing, more...)
-			r.OK = false
-		}
+	var more []string
+	if err == nil {
+		more, err = OtherMissing(ctx, m.pool(), sel)
+	}
+	r, kept := Check(sel, eff, more, err, m.onLost)
+	if kept != sel {
+		m.setSelection(kept)
 	}
 	m.check.Store(&r)
 	return r
+}
+
+// OnLost sets how a removal is saved: it gets the selection the check
+// started from and the objects to take out, and saves the narrower one.
+// Without it, nothing is removed.
+func (m *MSSQL) OnLost(save func(from *config.Selection, lost []config.Grant) error) {
+	m.selMu.Lock()
+	defer m.selMu.Unlock()
+	m.onLostFn = save
+}
+
+func (m *MSSQL) onLost(from *config.Selection, lost []config.Grant) error {
+	m.selMu.RLock()
+	save := m.onLostFn
+	m.selMu.RUnlock()
+	if save == nil {
+		return errNoSave
+	}
+	return save(from, lost)
+}
+
+var errNoSave = errors.New("removals aren't saved here")
+
+// Selection is the connection's selection as the bridge holds it now.
+func (m *MSSQL) Selection() *config.Selection {
+	m.selMu.RLock()
+	defer m.selMu.RUnlock()
+	return m.selection
+}
+
+func (m *MSSQL) setSelection(s *config.Selection) {
+	m.selMu.Lock()
+	defer m.selMu.Unlock()
+	m.selection = s
+}
+
+// Check is the self-check on what was read: the effective permissions (eff)
+// and the other databases' missing objects (more), or the error reading
+// them (readErr). A selected object the login can no longer read at all is
+// taken out of the selection, once save has saved that, and the check is
+// made again without it; it returns the selection to keep using. Nothing is
+// removed when the read failed, nor when every readable object is gone at
+// once (that is a broken login or database, not a rebuilt table: it stays a
+// failing check), nor when the save fails.
+func Check(sel *config.Selection, eff *Effective, more []string, readErr error,
+	save func(from *config.Selection, lost []config.Grant) error) (Report, *config.Selection) {
+	if readErr != nil {
+		return Report{CheckedAt: time.Now().UTC(), Error: readErr.Error()}, sel
+	}
+	report := func(s *config.Selection, more []string) Report {
+		r := Compare(s, eff)
+		if len(more) > 0 {
+			r.Missing = append(r.Missing, more...)
+			sort.Strings(r.Missing)
+			r.OK = false
+		}
+		return r
+	}
+	r := report(sel, more)
+	lost := Lost(sel, eff, more)
+	if len(lost) == 0 || save == nil {
+		return r, sel
+	}
+	if err := save(sel, lost); err != nil {
+		return r, sel
+	}
+	kept := Without(sel, lost)
+	gone := map[string]bool{}
+	for _, g := range lost {
+		gone[strings.ToLower(g.Key())] = true
+	}
+	var rest []string
+	for _, m := range more {
+		key, _, _ := strings.Cut(m, " ")
+		if !gone[strings.ToLower(key)] {
+			rest = append(rest, m)
+		}
+	}
+	r = report(kept, rest)
+	for _, g := range lost {
+		r.Removed = append(r.Removed, Removal{Object: g.Key(), Reason: ReasonGrantLost, At: r.CheckedAt})
+	}
+	return r, kept
+}
+
+// Lost are the selection's readable objects the login can no longer read at
+// all: no permission of any kind on them in its database (eff), or, in
+// another database, a whole-object read refused (more, from OtherMissing).
+// An object still partly readable (some columns, say) is a drift for a
+// person, never lost. When every readable object is lost at once, none is:
+// that is the login or database broken, not a table rebuilt.
+func Lost(sel *config.Selection, eff *Effective, more []string) []config.Grant {
+	if sel == nil || eff == nil {
+		return nil
+	}
+	reach := map[string]bool{}
+	for _, p := range eff.Perms {
+		reach[strings.ToLower(p.Schema+"."+p.Object)] = true
+	}
+	refused := map[string]bool{}
+	for _, m := range more {
+		key, _, _ := strings.Cut(m, " ")
+		refused[strings.ToLower(key)] = true
+	}
+	readable := 0
+	var lost []config.Grant
+	for _, g := range sel.Objects {
+		if !g.Read {
+			continue
+		}
+		readable++
+		key := strings.ToLower(g.Key())
+		if g.Database == "" {
+			if !reach[key] {
+				lost = append(lost, g)
+			}
+		} else if refused[key] && len(g.Columns) == 0 {
+			lost = append(lost, g)
+		}
+	}
+	if len(lost) == readable {
+		return nil
+	}
+	return lost
+}
+
+// Without is sel without the lost objects (and without its file table, if
+// that is one of them). It only narrows: sel itself is left as it was.
+func Without(sel *config.Selection, lost []config.Grant) *config.Selection {
+	if sel == nil {
+		return nil
+	}
+	gone := map[string]bool{}
+	for _, g := range lost {
+		gone[strings.ToLower(g.Key())] = true
+	}
+	out := *sel
+	out.Objects = nil
+	for _, g := range sel.Objects {
+		if !gone[strings.ToLower(g.Key())] {
+			out.Objects = append(out.Objects, g)
+		}
+	}
+	if f := sel.Files; f != nil {
+		key := f.Schema + "." + f.Table
+		if f.Database != "" {
+			key = f.Database + "." + key
+		}
+		if gone[strings.ToLower(key)] {
+			out.Files = nil
+		}
+	}
+	return &out
 }
 
 // Report describes the connection for the heartbeat: the detected product,
 // the approved objects and the last self-check.
 func (m *MSSQL) Report() map[string]any {
 	out := map[string]any{"detected_product": ""}
-	if m.selection != nil {
-		out["detected_product"] = m.selection.Product
-		out["approved"] = m.selection.Objects
-		out["catalog_version"] = m.selection.CatalogVersion
+	if sel := m.Selection(); sel != nil {
+		out["detected_product"] = sel.Product
+		out["approved"] = sel.Objects
+		out["catalog_version"] = sel.CatalogVersion
 	}
 	if r := m.check.Load(); r != nil {
 		out["self_check"] = r

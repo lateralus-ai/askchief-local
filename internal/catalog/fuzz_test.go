@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -77,4 +78,18 @@ func fuzzKey() (string, []byte) {
 	}
 	pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
 	return "test:" + base64.StdEncoding.EncodeToString(pub), seed
+}
+
+// FuzzLike: any name and pattern match or not, never panic; a pattern with
+// no special characters matches only itself.
+func FuzzLike(f *testing.F) {
+	for _, p := range []string{"HLP[_]%", "[", "[]", "[]]", "[^]", "a[b", "%[a-", "[z-a]", "_%[^x]%"} {
+		f.Add("HLP_WORK_001", p)
+	}
+	f.Fuzz(func(t *testing.T, s, p string) {
+		_ = Like(s, p)
+		if !strings.ContainsAny(p, "%_[") && Like(s, p) != strings.EqualFold(s, p) && len(s) == len(p) {
+			t.Fatalf("plain pattern %q vs %q", p, s)
+		}
+	})
 }

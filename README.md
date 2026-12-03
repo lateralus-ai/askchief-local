@@ -31,6 +31,15 @@ your IT team can read exactly what it does.
   name, type, database name, the product recognised, a fingerprint of what the
   login can read, the objects you approved, and the result of its daily
   permission check.
+- Narrows what you approved when the database takes access away. If the
+  daily check finds an approved table or function the login can no longer
+  read at all (the product dropped or rebuilt it, which takes its grant with
+  it), the bridge takes it out of its saved approval and says so once in the
+  heartbeat; tick it again in the setup to restore it. It only ever removes:
+  never when the check itself failed, never when every approved object is
+  unreadable at once (that is a broken login, reported as a failing check),
+  and never past a newer approval the setup saved meanwhile. The setup warns
+  when you tick technical tables, which products rebuild most often.
 
 ## What it can't do
 

@@ -144,3 +144,43 @@ func TestTheModulesSayWhatElseIsThere(t *testing.T) {
 	press(t, m, "enter")
 	see(t, m, "Technical tables", "HLP_A", "HLP_B")
 }
+
+// Ticking technical tables (the module at once, or one table) says the ERP
+// may rebuild them and take their access; so does the review.
+func TestTickingTechnicalTablesWarns(t *testing.T) {
+	in := benefit()
+	in.Rows = append(in.Rows,
+		configure.Row{Key: "dbo.HLP_A", Name: "HLP_A", Kind: "table", Module: "other", Technical: true},
+		configure.Row{Key: "dbo.HLP_B", Name: "HLP_B", Kind: "table", Module: "other", Technical: true})
+	f := &fake{inspection: in, dbs: taviaDBs(), changes: &configure.Changes{Server: "TAVIA-01", Database: "BTAVIA", Tables: 5,
+		Statements: []string{"GRANT SELECT ON a TO x"}}}
+	m := newApp(f, Options{Enrolled: true})
+	press(t, m, "enter", "TAVIA-01", "enter")
+	signinSQL(t, m, "sa", "pw")
+	press(t, m, "enter", "enter")
+	if flat := strings.Join(strings.Fields(m.View()), " "); strings.Contains(flat, "may recreate") {
+		t.Fatalf("no warning while none is ticked:\n%s", m.View())
+	}
+	for m.modules()[m.modCursor].ID != techModule {
+		press(t, m, "down")
+	}
+	press(t, m, " ") // the whole module
+	warned := func(want string) {
+		t.Helper()
+		flat := strings.Join(strings.Fields(m.View()), " ")
+		if !strings.Contains(flat, want) || !strings.Contains(flat, "The ERP may recreate these tables") {
+			t.Fatalf("no warning (%s):\n%s", want, m.View())
+		}
+	}
+	warned("2 technical tables ticked")
+	press(t, m, " ") // untick the module
+	press(t, m, "enter")
+	if flat := strings.Join(strings.Fields(m.View()), " "); strings.Contains(flat, "may recreate") {
+		t.Fatalf("no warning while none is ticked:\n%s", m.View())
+	}
+	press(t, m, " ") // one table
+	warned("1 technical table ticked")
+	press(t, m, "esc", "c")
+	on(t, m, scrReview)
+	warned("1 technical table ticked")
+}
