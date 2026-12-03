@@ -410,7 +410,7 @@ func TestTheFirstRun(t *testing.T) {
 	}
 	see(t, m, "Step 4 of 6", "This looks like Benefit ERP (7 of 7")
 	press(t, m, "enter")
-	see(t, m, "Step 5 of 6 · What Ask Chief may read", "[x] Planned maintenance", "[~] Crew", "partial: no identity document",
+	see(t, m, "Step 5 of 6 · What Ask Chief may read", "[x] Planned maintenance", "[~] Crew", "partial: no identity document in CWCREW",
 		"[ ] Payroll", "salaries and bank accounts", "Everything else", "1 table Ask Chief doesn't use", "(Enter to browse)",
 		"3 of 5 tables shared · read only")
 	if flat := strings.Join(strings.Fields(m.View()), " "); !strings.Contains(flat,
@@ -992,5 +992,19 @@ func TestOtherLetsTheDatabaseBeTyped(t *testing.T) {
 	press(t, m, "ARCHIVE", "enter")
 	if d := f.inspected[0]; d.Database != "ARCHIVE" {
 		t.Fatalf("draft %+v", d)
+	}
+}
+
+// A module's partial note names the tables a reason's columns are left out
+// of, so a table of the same kind that is shared whole is not hidden by it.
+func TestPartialNoteNamesItsTables(t *testing.T) {
+	m := &Model{rows: []configure.Row{
+		{Key: "dbo.BGACC", Name: "BGACC", Module: "proc", Read: true, Partial: true, Columns: []configure.Column{
+			{Name: "ID", Ticked: true}, {Name: "BANK_IBAN", Excluded: "bank details"}, {Name: "BANK_ACC", Excluded: "bank details"}}},
+		{Key: "dbo.ADRS_BANK_DTLS", Name: "ADRS_BANK_DTLS", Module: "proc", Read: true, Columns: []configure.Column{
+			{Name: "ID", Ticked: true}, {Name: "IBAN", Ticked: true}}},
+	}}
+	if _, _, note := m.moduleState("proc"); note != "partial: no bank details in BGACC" {
+		t.Fatalf("note %q", note)
 	}
 }

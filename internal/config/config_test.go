@@ -156,3 +156,23 @@ func TestTimingsDefaultAndOverride(t *testing.T) {
 		t.Fatal("overrides")
 	}
 }
+
+// The same server written two ways shares its login: with its port in the
+// name or apart, as ".", or with its default instance named.
+func TestSharesLoginAcrossServerForms(t *testing.T) {
+	mk := func(name, server string, port int) Connection {
+		return Connection{Name: name, Type: "mssql", Server: server, Port: port, Database: name, Auth: "sql", User: "askchief", CreatedLogin: true}
+	}
+	a := mk("BDEMO", `localhost\SQLEXPRESS`, 60002)
+	for _, b := range []Connection{mk("B1", `localhost:60002\SQLEXPRESS`, 0), mk("B2", `.\SQLEXPRESS`, 60002), mk("B3", `127.0.0.1\SQLEXPRESS,60002`, 0)} {
+		if !a.SharesLogin(b) {
+			t.Errorf("%s at %s,%d: not shared", b.Name, b.Server, b.Port)
+		}
+	}
+	if a.SharesLogin(mk("B4", `localhost\SQLEXPRESS`, 60003)) {
+		t.Error("another port shared")
+	}
+	if !mk("C", "localhost", 0).SharesLogin(mk("D", `(local)\MSSQLSERVER`, 1433)) {
+		t.Error("default instance not shared")
+	}
+}

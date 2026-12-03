@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/lateralus-ai/askchief-local/internal/configure"
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
 	"github.com/lateralus-ai/askchief-local/internal/sqllocal"
 )
 
@@ -178,7 +179,7 @@ func (m *Model) remaining() []foundDB {
 	for _, f := range m.found {
 		done := false
 		for _, c := range conns {
-			if strings.EqualFold(c.Server, f.Server) && strings.EqualFold(c.Database, f.Database) {
+			if sqladdr.SameServer(c.Server, c.Port, f.Server, 0, m.hostname) && strings.EqualFold(c.Database, f.Database) {
 				done = true
 				break
 			}
@@ -395,7 +396,7 @@ func (m *Model) signinFor(i int) {
 func (m *Model) serverJobs() []int {
 	var out []int
 	for i, j := range m.batch {
-		if strings.EqualFold(j.draft.Server, m.draft.Server) {
+		if sqladdr.SameServer(j.draft.Server, j.draft.Port, m.draft.Server, m.draft.Port, m.hostname) {
 			out = append(out, i)
 		}
 	}

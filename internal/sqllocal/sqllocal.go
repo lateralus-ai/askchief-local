@@ -80,17 +80,5 @@ func Here(ctx context.Context) []string { return Find(ctx, platform{}) }
 // a loopback address, "." or "(local)", or this machine's own name
 // (hostname), with or without an instance or port.
 func IsLocal(server, hostname string) bool {
-	h := strings.ToLower(sqladdr.Parse(server).Host)
-	switch h {
-	case "localhost", "127.0.0.1", "::1":
-		return true
-	}
-	hn := strings.ToLower(strings.TrimSpace(hostname))
-	if i := strings.IndexByte(hn, '.'); i > 0 {
-		hn = hn[:i]
-	}
-	if i := strings.IndexByte(h, '.'); i > 0 && h != "127.0.0.1" {
-		h = h[:i]
-	}
-	return hn != "" && h == hn
+	return sqladdr.Parse(server).Local(hostname)
 }

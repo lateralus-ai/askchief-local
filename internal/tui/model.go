@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
 	"github.com/lateralus-ai/askchief-local/internal/sqllocal"
 )
 
@@ -926,7 +928,7 @@ func (m *Model) removeGo(logins []configure.Summary) tea.Cmd {
 	user, pass := strings.TrimSpace(m.rmAdminUser.Value()), m.rmAdminPass.Value()
 	var servers []string
 	for _, c := range logins {
-		if !slices.ContainsFunc(servers, func(s string) bool { return strings.EqualFold(s, c.Server) }) {
+		if !slices.ContainsFunc(servers, func(s string) bool { return sqladdr.SameServer(s, 0, c.Server, c.Port, m.hostname) }) {
 			servers = append(servers, c.Server)
 		}
 	}
@@ -1413,7 +1415,7 @@ func (m *Model) toSignin() {
 func (m *Model) newName(base, server, database string) string {
 	taken := map[string]bool{}
 	for _, c := range m.be.Connections() {
-		if strings.EqualFold(c.Server, server) && strings.EqualFold(c.Database, database) {
+		if sqladdr.SameServer(c.Server, c.Port, server, 0, m.hostname) && strings.EqualFold(c.Database, database) {
 			return c.Name
 		}
 		taken[strings.ToLower(c.Name)] = true
@@ -1868,13 +1870,37 @@ func (m *Model) reviewKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.scr = scrDBA
 			return m, nil
 		}
-		if m.changes.None() {
+		if m.changes.None() && !m.serverEdited() {
 			m.err = "Nothing to change."
 			return m, nil
 		}
 		m.confirming, m.err = true, ""
 	}
 	return m, nil
+}
+
+// serverEdited: "Edit the server" points the database somewhere else (its
+// server, port, or how its certificate is checked). That is saved even when
+// the login's access on the SQL Server stays exactly as it is.
+func (m *Model) serverEdited() bool {
+	if m.editName == "" {
+		return false
+	}
+	c, ok := m.connNamed(m.editName)
+	if !ok {
+		return false
+	}
+	return c.Server != m.draft.Server || c.Port != m.draft.Port ||
+		c.TrustServerCertificate != m.draft.TrustServerCertificate || c.Encrypt != m.draft.Encrypt
+}
+
+// serverText is a server as SQL Server writes it: "host", `host\instance`,
+// "host,port".
+func serverText(server string, port int) string {
+	if port != 0 {
+		return server + "," + strconv.Itoa(port)
+	}
+	return server
 }
 
 func (m *Model) saveSQL() {
@@ -1955,7 +1981,9 @@ func (m *Model) dbaKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) moduleState(module string) (string, int, string) {
 	idx := m.rowsIn(module)
 	read, partial := 0, false
-	reasons, unticked := map[string]bool{}, map[string]bool{}
+	// What a partial table leaves out, by reason, and the tables it is left
+	// out of: the module's other tables may share the same kind of thing.
+	reasons, unticked := map[string]map[string]bool{}, map[string]bool{}
 	var sensitive string
 	for _, i := range idx {
 		r := m.rows[i]
@@ -1965,7 +1993,10 @@ func (m *Model) moduleState(module string) (string, int, string) {
 				partial = true
 				for _, c := range r.Columns {
 					if !c.Ticked && c.Excluded != "" && c.Excluded != "not needed by Ask Chief" {
-						reasons[c.Excluded] = true
+						if reasons[c.Excluded] == nil {
+							reasons[c.Excluded] = map[string]bool{}
+						}
+						reasons[c.Excluded][r.Name] = true
 					}
 				}
 			}
@@ -1990,11 +2021,19 @@ func (m *Model) moduleState(module string) (string, int, string) {
 		note = sensitive
 	case partial && len(reasons) > 0:
 		var rs []string
-		for r := range reasons {
-			rs = append(rs, r)
+		for r, tables := range reasons {
+			var ts []string
+			for t := range tables {
+				ts = append(ts, t)
+			}
+			sort.Strings(ts)
+			if len(ts) > 2 {
+				ts = append(ts[:2], "…")
+			}
+			rs = append(rs, r+" in "+strings.Join(ts, ", "))
 		}
 		sort.Strings(rs)
-		note = "partial: no " + strings.Join(rs, ", ")
+		note = "partial: no " + strings.Join(rs, "; ")
 	case partial:
 		note = "partial: only the columns Ask Chief needs"
 	case len(unticked) > 0:
@@ -2031,4 +2070,13 @@ func (m *Model) totals() (tables, writable int) {
 		}
 	}
 	return
+}
+
+// restartNote says the service restarts to take what is saved, when there
+// is one.
+func (m *Model) restartNote() string {
+	if m.restartService != nil {
+		return ", and the service restarts to read it there"
+	}
+	return ""
 }
