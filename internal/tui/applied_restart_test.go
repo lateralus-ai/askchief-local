@@ -110,3 +110,33 @@ func TestADatabaseAlreadySetUpIsMarkedAndOpened(t *testing.T) {
 	m.scr, m.notice = scrDatabase, ""
 	notOn(t, m, "already set up")
 }
+
+// The applied count is the GRANT and REVOKE statements, as the review
+// counted them: another database's USE line is not a permission change.
+func TestTheAppliedCountLeavesOutUseLines(t *testing.T) {
+	f := installedConns()
+	m, _ := serviceApp(f)
+	m.scr = scrReview
+	m.draft = configure.Draft{Name: "BDEMO", Server: `localhost\SQLEXPRESS`, Database: "BDEMO", Login: "askchief"}
+	m.changes = &configure.Changes{Server: `localhost\SQLEXPRESS`, Database: "BDEMO", Tables: 3, Grants: 1, Statements: []string{"GRANT SELECT ON a TO x"}}
+	run(m, applyMsg{&configure.Result{Statements: []string{"GRANT SELECT ON a TO x", "USE [STORE];", "GRANT SELECT ON f TO x"}}, nil})
+	on(t, m, scrApplied)
+	see(t, m, "✓ 2 permission changes applied")
+	run(m, applyMsg{&configure.Result{Statements: []string{"GRANT SELECT ON a TO x", "USE [STORE];"}}, nil})
+	see(t, m, "✓ 1 permission change applied")
+}
+
+// The modules screen's "shared" total counts tables only, as its intro's
+// total does: a ticked function is not a table.
+func TestTheSharedTotalCountsTablesOnly(t *testing.T) {
+	m := &Model{rows: []configure.Row{
+		{Key: "dbo.A", Kind: "table", Read: true},
+		{Key: "STORE.dbo.F", Kind: "table", Read: true},
+		{Key: "dbo.FN", Kind: "function", Read: true},
+		{Key: "dbo.TF", Kind: "table_function", Read: true},
+		{Key: "dbo.B", Kind: "table"},
+	}}
+	if tables, _ := m.totals(); tables != 2 {
+		t.Fatalf("shared tables %d", tables)
+	}
+}

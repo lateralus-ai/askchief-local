@@ -117,7 +117,7 @@ func (m *Model) viewBatchApplied() string {
 		if j.changes != nil && j.changes.CreateUser {
 			b.WriteString("   " + sOK.Render("✓ user \""+j.draft.Login+"\" created in "+j.draft.Database) + "\n")
 		}
-		b.WriteString("   " + sOK.Render(fmt.Sprintf("✓ %d permission change%s applied", len(r.Statements), plural(len(r.Statements)))) + "\n")
+		b.WriteString("   " + sOK.Render(fmt.Sprintf("✓ %d permission change%s applied", permissionChanges(r.Statements), plural(permissionChanges(r.Statements)))) + "\n")
 		if c := r.Check; c != nil {
 			switch {
 			case c.Error != "":

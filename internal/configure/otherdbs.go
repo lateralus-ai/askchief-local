@@ -167,10 +167,19 @@ func (s *Session) applyOthers(ctx context.Context, d Draft, in *inspection, objs
 		if err != nil {
 			return shown, err
 		}
-		shown = append(shown, "USE "+grants.Quote(ot.name)+";")
-		shown = append(shown, ot.statements...)
+		shown = append(shown, shownFor(ot.name, ot.statements)...)
 	}
 	return shown, nil
+}
+
+// shownFor is a database's applied statements for the result, after a USE
+// line. A database whose grants already matched shows nothing: no USE line
+// alone, which the result would count as a change the review never listed.
+func shownFor(database string, statements []string) []string {
+	if len(statements) == 0 {
+		return nil
+	}
+	return append([]string{"USE " + grants.Quote(database) + ";"}, statements...)
 }
 
 func (s *Session) logf(format string, args ...any) {
