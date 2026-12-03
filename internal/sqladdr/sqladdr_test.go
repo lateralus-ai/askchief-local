@@ -7,14 +7,19 @@ func TestParseReadsEveryWayAServerIsWritten(t *testing.T) {
 		in   string
 		want Address
 	}{
-		{"ERP-PROD-WE-001", Address{Host: "ERP-PROD-WE-001"}},
+		{"SQL-01", Address{Host: "SQL-01"}},
 		{"  localhost  ", Address{Host: "localhost"}},
 		{"localhost,60002", Address{Host: "localhost", Port: 60002}},
 		{"localhost , 60002", Address{Host: "localhost", Port: 60002}},
 		{"localhost:60002", Address{Host: "localhost", Port: 60002}},
-		{"tcp:ERP-PROD-WE-001,60002", Address{Host: "ERP-PROD-WE-001", Port: 60002}},
+		{"tcp:SQL-01,60002", Address{Host: "SQL-01", Port: 60002}},
 		{"TCP:localhost", Address{Host: "localhost"}},
-		{`ERP-PROD-WE-001\MSSQLSERVER`, Address{Host: "ERP-PROD-WE-001"}},
+		{`SQL-01\MSSQLSERVER`, Address{Host: "SQL-01"}},
+		// Forms typed to get past an older setup's port bugs: v0.6.5 saved
+		// the first; each must keep reading as localhost, port 60002.
+		{`localhost:60002\MSSQLSERVER`, Address{Host: "localhost", Port: 60002}},
+		{`localhost\MSSQLSERVER,60002`, Address{Host: "localhost", Port: 60002}},
+		{`SQL-01:60002\MSSQLSERVER`, Address{Host: "SQL-01", Port: 60002}},
 		{`localhost\mssqlserver,60002`, Address{Host: "localhost", Port: 60002}},
 		{`localhost\SQLEXPRESS`, Address{Host: "localhost", Instance: "SQLEXPRESS"}},
 		{`localhost\SQLEXPRESS,1500`, Address{Host: "localhost", Instance: "SQLEXPRESS", Port: 1500}},
@@ -41,11 +46,11 @@ func TestParseReadsEveryWayAServerIsWritten(t *testing.T) {
 
 func TestAnAddressIsWrittenInSQLServersForm(t *testing.T) {
 	for in, want := range map[string]string{
-		"localhost:60002":             "localhost,60002",
-		`localhost\MSSQLSERVER`:       "localhost",
-		`localhost\SQLEXPRESS,1500`:   `localhost\SQLEXPRESS,1500`,
-		"ERP-PROD-WE-001":             "ERP-PROD-WE-001",
-		`tcp:ERP-PROD-WE-001\SQL2022`: `ERP-PROD-WE-001\SQL2022`,
+		"localhost:60002":           "localhost,60002",
+		`localhost\MSSQLSERVER`:     "localhost",
+		`localhost\SQLEXPRESS,1500`: `localhost\SQLEXPRESS,1500`,
+		"SQL-01":                    "SQL-01",
+		`tcp:SQL-01\SQL2022`:        `SQL-01\SQL2022`,
 	} {
 		if got := Parse(in).String(); got != want {
 			t.Errorf("Parse(%q).String() = %q, want %q", in, got, want)

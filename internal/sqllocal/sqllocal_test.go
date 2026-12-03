@@ -44,10 +44,10 @@ func TestFind(t *testing.T) {
 
 func TestIsLocal(t *testing.T) {
 	for _, s := range []string{"localhost", `localhost\SQLEXPRESS`, "LOCALHOST,1433", "127.0.0.1", ".", `.\SQLEXPRESS`, "(local)", "tcp:localhost,1433", `BRIDGE-01\SQLEXPRESS`, "bridge-01", "bridge-01.corp.local",
-		"localhost:60002", "[::1]:60002", "::1", `localhost\MSSQLSERVER,60002`, "ERP-PROD-WE-001:60002", `erp-prod-we-001\MSSQLSERVER`} {
+		"localhost:60002", "[::1]:60002", "::1", `localhost\MSSQLSERVER,60002`, `localhost:60002\MSSQLSERVER`, "SQL-01:60002", `sql-01\MSSQLSERVER`} {
 		host := "BRIDGE-01"
-		if strings.Contains(strings.ToLower(s), "erp-prod") {
-			host = "erp-prod-we-001"
+		if strings.Contains(strings.ToLower(s), "sql-01") {
+			host = "sql-01"
 		}
 		if !IsLocal(s, host) {
 			t.Errorf("%q should be local", s)
