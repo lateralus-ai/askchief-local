@@ -30,6 +30,7 @@ func TestFind(t *testing.T) {
 			[]string{"localhost", `localhost\ALPHA`, `localhost\ZETA`}},
 		{"registry and service agree once", fake{instances: []string{"SQLEXPRESS"}, services: []string{"MSSQL$SQLEXPRESS"}}, []string{`localhost\SQLEXPRESS`}},
 		{"other services ignored", fake{services: []string{"MSSQLFDLauncher", "SQLWriter", "SQLBrowser"}}, nil},
+		{"Windows' internal databases left out", fake{instances: []string{"MICROSOFT##WID", "MSSQLSERVER"}, services: []string{"MSSQL$MICROSOFT##SSEE"}}, []string{"localhost"}},
 		{"nothing installed but port 1433 answers (Linux)", fake{listening: true}, []string{"localhost"}},
 		{"lookups failing", fake{err: errors.New("denied")}, nil},
 		{"nothing", fake{}, nil},

@@ -46,6 +46,13 @@ func Find(ctx context.Context, s Source) []string {
 		}
 	}
 	delete(names, "")
+	// Windows' own internal databases (MICROSOFT##WID, MICROSOFT##SSEE)
+	// are not SQL Servers anyone's systems run on.
+	for n := range names {
+		if strings.HasPrefix(n, "MICROSOFT##") {
+			delete(names, n)
+		}
+	}
 	if len(names) == 0 && s.Listening(ctx) {
 		names["MSSQLSERVER"] = true
 	}

@@ -83,7 +83,7 @@ func readable(err error, d configure.Draft, database string) (text, raw string) 
 	case integratedOnly(err):
 		text = server + " only accepts Windows sign-in, so a SQL Server login can't be used. Choose \"Windows sign-in\" (on this machine), or ask your DBA."
 	case strings.Contains(s, "certificate"):
-		text = "The server's certificate isn't trusted. For a server on this machine or your own network, go back (Esc) and tick \"Trust the server's certificate\"."
+		text = "The server's certificate isn't trusted. For a server on this machine or your own network, tick \"Trust the server's certificate\" on the server step (Esc, then set it up by hand)."
 	case strings.Contains(s, "cannot open database") || strings.Contains(s, "is not able to access the database"):
 		if ownWindows(d) {
 			text = w + " can't open " + database + ": it has no access there, even as administrator. Ask your DBA, or choose another way to sign in."
