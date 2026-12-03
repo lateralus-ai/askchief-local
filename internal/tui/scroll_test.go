@@ -151,7 +151,7 @@ func TestTheSQLViewKeepsTheButtons(t *testing.T) {
 		stmts = append(stmts, fmt.Sprintf("GRANT SELECT ON OBJECT::[dbo].[T%03d] TO [askchief];", i))
 	}
 	for _, h := range []int{20, 30} {
-		f := &fake{inspection: benefit(), changes: &configure.Changes{Server: "S", Database: "BDELIA", CreateLogin: true, Tables: 120, Statements: stmts}}
+		f := &fake{inspection: benefit(), changes: &configure.Changes{Server: "S", Database: "BTAVIA", CreateLogin: true, Tables: 120, Statements: stmts}}
 		m := newApp(f, Options{Enrolled: true, BridgeName: "Office server"})
 		m.scr, m.insp = scrDetected, f.inspection
 		m.rows = append([]configure.Row(nil), f.inspection.Rows...)

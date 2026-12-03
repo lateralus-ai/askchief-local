@@ -223,7 +223,7 @@ func TestTheBridgesNameFromAskChief(t *testing.T) {
 	var got []string
 	s.OnIdentity = func(name, org string) { got = append(got, name+"|"+org) }
 	for _, msg := range []string{
-		`{"jsonrpc":"2.0","method":"bridge/identity","params":{"name":" Office server ","organization":"Delia Shipping"}}`,
+		`{"jsonrpc":"2.0","method":"bridge/identity","params":{"name":" Office server ","organization":"Tavia Shipping"}}`,
 		`{"jsonrpc":"2.0","method":"bridge/identity","params":{"name":"","organization":"X"}}`,
 		`{"jsonrpc":"2.0","method":"bridge/identity","params":"nonsense"}`,
 	} {
@@ -231,7 +231,7 @@ func TestTheBridgesNameFromAskChief(t *testing.T) {
 			t.Fatalf("a notification was answered: %s", msg)
 		}
 	}
-	if len(got) != 1 || got[0] != "Office server|Delia Shipping" {
+	if len(got) != 1 || got[0] != "Office server|Tavia Shipping" {
 		t.Fatalf("named %v", got)
 	}
 }

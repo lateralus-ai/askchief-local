@@ -82,7 +82,7 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.used = true
-		_ = json.NewEncoder(w).Encode(map[string]string{"bridge_id": "br_1", "token": "tok-1", "name": "Office server", "org_name": "Delia Shipping"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"bridge_id": "br_1", "token": "tok-1", "name": "Office server", "org_name": "Tavia Shipping"})
 	case "/bridges/connect":
 		if r.Header.Get("Authorization") != "Bearer tok-1" || r.Header.Get("X-Bridge-Version") == "" {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -241,7 +241,7 @@ func TestEnrollStandalone(t *testing.T) {
 	srv := httptest.NewServer(relay)
 	defer srv.Close()
 	e, err := Enroll(context.Background(), srv.URL, "test", " enr-1 ")
-	if err != nil || e.BridgeID != "br_1" || e.Token != "tok-1" || e.Name != "Office server" || e.OrgName != "Delia Shipping" {
+	if err != nil || e.BridgeID != "br_1" || e.Token != "tok-1" || e.Name != "Office server" || e.OrgName != "Tavia Shipping" {
 		t.Fatalf("Enroll = %+v %v", e, err)
 	}
 	host, _ := os.Hostname()

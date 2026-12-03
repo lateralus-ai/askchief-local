@@ -23,9 +23,13 @@ func TestTheReachCheckReadsTheServer(t *testing.T) {
 	}{
 		{"localhost,60002", 0, "localhost:60002"},
 		{"localhost:60002", 0, "localhost:60002"},
-		{`ERP-PROD-WE-001\MSSQLSERVER`, 0, "ERP-PROD-WE-001:1433"},
+		{`SQL-01\MSSQLSERVER`, 0, "SQL-01:1433"},
 		{"db", 1500, "db:1500"},
 		{"[::1]:60002", 0, "[::1]:60002"},
+		// Forms typed to get past an older setup's port bugs: v0.6.5 saved
+		// the first; each must keep reading as localhost, port 60002.
+		{`localhost:60002\MSSQLSERVER`, 0, "localhost:60002"},
+		{`localhost\MSSQLSERVER,60002`, 0, "localhost:60002"},
 	} {
 		dialed = nil
 		if err := reachable(context.Background(), ok, c.server, c.port, "x", false); err != nil {
@@ -48,8 +52,8 @@ func TestTheReachCheckLeavesALocalServerToSharedMemory(t *testing.T) {
 	refused := func(context.Context, string, string) (net.Conn, error) {
 		return nil, errors.New("connectex: No connection could be made because the target machine actively refused it.")
 	}
-	for _, server := range []string{"localhost", "ERP-PROD-WE-001", `erp-prod-we-001\MSSQLSERVER`, "."} {
-		if err := reachable(context.Background(), refused, server, 0, "erp-prod-we-001", true); err != nil {
+	for _, server := range []string{"localhost", "SQL-01", `sql-01\MSSQLSERVER`, "."} {
+		if err := reachable(context.Background(), refused, server, 0, "sql-01", true); err != nil {
 			t.Errorf("%q: %v", server, err)
 		}
 	}
@@ -57,7 +61,7 @@ func TestTheReachCheckLeavesALocalServerToSharedMemory(t *testing.T) {
 		server string
 		shm    bool
 	}{{"localhost,60002", true}, {"DB-01", true}, {"localhost", false}} {
-		err := reachable(context.Background(), refused, c.server, 0, "erp-prod-we-001", c.shm)
+		err := reachable(context.Background(), refused, c.server, 0, "sql-01", c.shm)
 		if err == nil || !strings.Contains(err.Error(), "no answer from") {
 			t.Errorf("%+v: %v", c, err)
 		}

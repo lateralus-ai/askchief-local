@@ -186,11 +186,11 @@ type errFake string
 
 func (e errFake) Error() string { return string(e) }
 
-// Kostas's server took TCP only on port 60002: the look takes the server
+// A server took TCP only on port 60002: the look takes the server
 // with its port written either way, and trusts it as this machine's.
 func TestALookTakesAServerWithItsPort(t *testing.T) {
 	for _, typed := range []string{"localhost:60002", "localhost,60002", `localhost\MSSQLSERVER,60002`} {
-		f := fastFake(configure.DatabaseChoice{Name: "BDELIA", Product: "Benefit ERP"})
+		f := fastFake(configure.DatabaseChoice{Name: "BTAVIA", Product: "Benefit ERP"})
 		m := newApp(f, Options{Enrolled: true})
 		press(t, m, "enter")
 		see(t, m, "Look for databases on this machine")
@@ -207,10 +207,10 @@ func TestALookTakesAServerWithItsPort(t *testing.T) {
 // sign-in's draft; `host\MSSQLSERVER` is the default instance.
 func TestTheServerStepTakesAPortEitherWay(t *testing.T) {
 	for typed, want := range map[string]string{
-		"localhost,60002":             "localhost|60002",
-		"ERP-PROD-WE-001:60002":       "ERP-PROD-WE-001|60002",
-		`ERP-PROD-WE-001\MSSQLSERVER`: "ERP-PROD-WE-001|0",
-		`localhost\SQLEXPRESS`:        `localhost\SQLEXPRESS|0`,
+		"localhost,60002":      "localhost|60002",
+		"SQL-01:60002":         "SQL-01|60002",
+		`SQL-01\MSSQLSERVER`:   "SQL-01|0",
+		`localhost\SQLEXPRESS`: `localhost\SQLEXPRESS|0`,
 	} {
 		f := &fake{}
 		m := newApp(f, Options{Enrolled: true})

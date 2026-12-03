@@ -34,9 +34,9 @@ func TestSigninOnThisWindowsMachineRecommendsWindows(t *testing.T) {
 // On Linux: the SQL login is recommended; Windows sign-in is greyed with
 // why, and the cursor skips it.
 func TestSigninOnLinuxGreysWindows(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs()}
+	f := &fake{inspection: benefit(), dbs: taviaDBs()}
 	m := newApp(f, Options{Enrolled: true})
-	press(t, m, "enter", "DELIA-01", "enter")
+	press(t, m, "enter", "TAVIA-01", "enter")
 	see(t, m, `▸ A dedicated SQL Server login "askchief"  (recommended)`, "Windows sign-in, no password  (not available on Linux)")
 	press(t, m, "down")
 	if m.signinOpts[m.signinOpt] != optDBA {
@@ -84,9 +84,9 @@ func TestMovingTheCursorNeverChangesTheLayout(t *testing.T) {
 	press(t, m, "enter", "enter")
 	stable(t, "sign-in", m, "down", "down", "up", "up")
 	// The database list, down to "Other…".
-	g := &fake{inspection: benefit(), dbs: deliaDBs()}
+	g := &fake{inspection: benefit(), dbs: taviaDBs()}
 	m = newApp(g, Options{Enrolled: true})
-	press(t, m, "enter", "DELIA-01", "enter")
+	press(t, m, "enter", "TAVIA-01", "enter")
 	signinSQL(t, m, "sa", "pw")
 	stable(t, "database", m, "down", "down", "down", "down", "down", "up")
 	// Check what's in a database.
@@ -128,14 +128,14 @@ func TestTheModulesSayWhatElseIsThere(t *testing.T) {
 	in.Rows = append(in.Rows,
 		configure.Row{Key: "dbo.HLP_A", Name: "HLP_A", Kind: "table", Module: "other", Technical: true},
 		configure.Row{Key: "dbo.HLP_B", Name: "HLP_B", Kind: "table", Module: "other", Technical: true})
-	f := &fake{inspection: in, dbs: deliaDBs()}
+	f := &fake{inspection: in, dbs: taviaDBs()}
 	m := newApp(f, Options{Enrolled: true})
-	press(t, m, "enter", "DELIA-01", "enter")
+	press(t, m, "enter", "TAVIA-01", "enter")
 	signinSQL(t, m, "sa", "pw")
-	press(t, m, "enter", "enter") // BDELIA, then What's in it
+	press(t, m, "enter", "enter") // BTAVIA, then What's in it
 	see(t, m, "[ ] Everything else", "1 table Ask Chief doesn't use", "[ ] Technical tables", "2 report and log tables",
 		"3 of 7 tables shared · read only")
-	if flat := strings.Join(strings.Fields(m.View()), " "); !strings.Contains(flat, "BDELIA has 7 tables. Ask Chief knows what 4 of them hold") {
+	if flat := strings.Join(strings.Fields(m.View()), " "); !strings.Contains(flat, "BTAVIA has 7 tables. Ask Chief knows what 4 of them hold") {
 		t.Fatalf("intro:\n%s", m.View())
 	}
 	for m.modules()[m.modCursor].ID != techModule {

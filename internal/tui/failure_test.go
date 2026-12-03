@@ -27,15 +27,15 @@ import (
 // revokedErr is what the catalog's fetch meets for a revoked bridge.
 var revokedErr = fmt.Errorf("%w (the relay answered 401)", catalog.ErrRevoked)
 
-func bdelia() []configure.Summary {
-	return []configure.Summary{{Name: "BDELIA", Server: "DELIA-01", Database: "BDELIA", Auth: "sql", Login: "askchief", Product: "Benefit ERP", Objects: 51}}
+func btavia() []configure.Summary {
+	return []configure.Summary{{Name: "BTAVIA", Server: "TAVIA-01", Database: "BTAVIA", Auth: "sql", Login: "askchief", Product: "Benefit ERP", Objects: 51}}
 }
 
 // The v0.6.0 report: the bridge revoked on the Bridges page while its app
 // was open; adding a database back then found no known system, and nothing
 // said the bridge was revoked.
 func TestARevokedBridgeFoundWhileAddingADatabaseIsSaidAtOnce(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs(), conns: bdelia(), inspectErr: revokedErr}
+	f := &fake{inspection: benefit(), dbs: taviaDBs(), conns: btavia(), inspectErr: revokedErr}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "Office server"})
 	press(t, m, "enter", "enter")
 	signinSQL(t, m, "sa", "pw")
@@ -55,7 +55,7 @@ func TestARevokedBridgeFoundWhileAddingADatabaseIsSaidAtOnce(t *testing.T) {
 }
 
 func TestARevokedBridgeIsSaidWhenHomeOpens(t *testing.T) {
-	f := &fake{conns: bdelia(), linkErr: revokedErr}
+	f := &fake{conns: btavia(), linkErr: revokedErr}
 	m := newApp(f, Options{Enrolled: true})
 	drain(m, m.Init())
 	if f.linkChecks != 1 {
@@ -66,7 +66,7 @@ func TestARevokedBridgeIsSaidWhenHomeOpens(t *testing.T) {
 
 func TestHomeIsQuietWhenAskChiefCantBeAsked(t *testing.T) {
 	for _, err := range []error{nil, fmt.Errorf("%w: dial tcp: no such host", catalog.ErrUnreachable), errors.New("Ask Chief couldn't send its list of known systems just now (the relay answered 503)")} {
-		f := &fake{conns: bdelia(), linkErr: err}
+		f := &fake{conns: btavia(), linkErr: err}
 		m := newApp(f, Options{Enrolled: true})
 		drain(m, m.Init())
 		see(t, m, "✓ with Ask Chief")
@@ -75,7 +75,7 @@ func TestHomeIsQuietWhenAskChiefCantBeAsked(t *testing.T) {
 }
 
 func TestARevokedBridgeFoundWhileLookingForSystems(t *testing.T) {
-	f := &fake{local: []string{"localhost"}, dbErr: revokedErr, conns: bdelia()}
+	f := &fake{local: []string{"localhost"}, dbErr: revokedErr, conns: btavia()}
 	m := newApp(f, Options{Enrolled: true})
 	m.scr = scrHome
 	press(t, m, "down", "enter") // + Add a database: the look through this machine
@@ -92,14 +92,14 @@ func TestARevokedBridgeFoundWhileLookingForSystems(t *testing.T) {
 // systems says so plainly (not as the SQL Server out of reach), never goes
 // on with the built-in example, and tries again on Enter.
 func TestAskChiefOutOfReachIsSaidAndTriedAgain(t *testing.T) {
-	f := &fake{inspection: benefit(), dbs: deliaDBs(), conns: bdelia(),
+	f := &fake{inspection: benefit(), dbs: taviaDBs(), conns: btavia(),
 		inspectErr: fmt.Errorf("%w: dial tcp: lookup relay.askchief.ai: no such host", catalog.ErrUnreachable)}
 	m := newApp(f, Options{Enrolled: true})
 	press(t, m, "enter", "enter")
 	signinSQL(t, m, "sa", "pw")
 	on(t, m, scrSignin)
 	see(t, m, "Can't reach Ask Chief from this server for its list of known systems", "relay.askchief.ai", "try again (Enter)", "no such host")
-	notOn(t, m, "Can't reach DELIA-01", "This isn't a system Ask Chief knows", "example built into")
+	notOn(t, m, "Can't reach TAVIA-01", "This isn't a system Ask Chief knows", "example built into")
 	f.inspectErr = nil
 	press(t, m, "enter")
 	if len(f.inspected) != 2 {
@@ -113,7 +113,7 @@ func TestAskChiefOutOfReachIsSaidAndTriedAgain(t *testing.T) {
 
 func TestACatalogTheRelayRefusesIsSaid(t *testing.T) {
 	refusal := errors.New("Ask Chief's list of known systems was refused: the catalog's signature does not verify")
-	f := &fake{inspection: benefit(), conns: bdelia(), inspectErr: refusal}
+	f := &fake{inspection: benefit(), conns: btavia(), inspectErr: refusal}
 	m := newApp(f, Options{Enrolled: true})
 	press(t, m, "enter", "enter")
 	signinSQL(t, m, "sa", "pw")
@@ -218,8 +218,8 @@ func TestLiveCheckLinkAsksTheRelay(t *testing.T) {
 }
 
 func TestRevokedReadsPlainlyWherever(t *testing.T) {
-	text, raw := readable(fmt.Errorf("connecting: %w", revokedErr), configure.Draft{Server: "DELIA-01", AdminUser: "sa"}, "BDELIA")
-	if !strings.Contains(text, "Ask Chief has revoked this bridge") || raw == "" || strings.Contains(text, "DELIA-01") {
+	text, raw := readable(fmt.Errorf("connecting: %w", revokedErr), configure.Draft{Server: "TAVIA-01", AdminUser: "sa"}, "BTAVIA")
+	if !strings.Contains(text, "Ask Chief has revoked this bridge") || raw == "" || strings.Contains(text, "TAVIA-01") {
 		t.Errorf("%q %q", text, raw)
 	}
 }
@@ -247,7 +247,7 @@ func TestRemovingWhenAskChiefDoesntConfirmTheRevoke(t *testing.T) {
 // it stays on offer.
 func TestARevokedBridgeTakesANewCodeKeepingItsDatabases(t *testing.T) {
 	restarts := 0
-	f := &fake{conns: bdelia(), linkErr: revokedErr}
+	f := &fake{conns: btavia(), linkErr: revokedErr}
 	m := newApp(f, Options{Enrolled: true, BridgeName: "Old server", Service: "Windows service", ServiceInstalled: true,
 		RestartService: func() error { restarts++; return nil }})
 	drain(m, m.Init())
@@ -266,8 +266,8 @@ func TestARevokedBridgeTakesANewCodeKeepingItsDatabases(t *testing.T) {
 		t.Fatalf("codes %v forgot %v kept %v", f.codes, f.forgot, f.kept)
 	}
 	on(t, m, scrNewBridge)
-	see(t, m, "Review what it will share", `The code is for "Office server", for Delia Shipping`,
-		"Benefit ERP · BDELIA on DELIA-01", `read 51 tables, as the login "askchief"`, "Nothing is changed on the SQL Servers")
+	see(t, m, "Review what it will share", `The code is for "Office server", for Tavia Shipping`,
+		"Benefit ERP · BTAVIA on TAVIA-01", `read 51 tables, as the login "askchief"`, "Nothing is changed on the SQL Servers")
 	if restarts != 0 {
 		t.Fatal("reconnected before the admin confirmed")
 	}
@@ -276,14 +276,14 @@ func TestARevokedBridgeTakesANewCodeKeepingItsDatabases(t *testing.T) {
 		t.Fatalf("kept %v restarts %d forgot %v", f.kept, restarts, f.forgot)
 	}
 	on(t, m, scrHome)
-	see(t, m, `This bridge is now "Office server" in Ask Chief, reading the same databases.`, "The service was restarted", "✓ with Ask Chief", "BDELIA")
+	see(t, m, `This bridge is now "Office server" in Ask Chief, reading the same databases.`, "The service was restarted", "✓ with Ask Chief", "BTAVIA")
 	notOn(t, m, "revoked", "Enter a new setup code")
 }
 
 // Cancelled at the review, nothing is saved and the bridge stays revoked;
 // Esc on the code goes back to Home.
 func TestANewCodeCancelledSavesNothing(t *testing.T) {
-	f := &fake{conns: bdelia(), linkErr: revokedErr}
+	f := &fake{conns: btavia(), linkErr: revokedErr}
 	m := newApp(f, Options{Enrolled: true})
 	drain(m, m.Init())
 	press(t, m, "n", "esc")
@@ -297,7 +297,7 @@ func TestANewCodeCancelledSavesNothing(t *testing.T) {
 	}
 	see(t, m, "Nothing was saved: the bridge is still revoked", "✗ revoked in Ask Chief")
 	// A bridge that isn't revoked has no new code to take.
-	f2 := &fake{conns: bdelia()}
+	f2 := &fake{conns: btavia()}
 	m = newApp(f2, Options{Enrolled: true})
 	drain(m, m.Init())
 	press(t, m, "n")
@@ -308,16 +308,16 @@ func TestANewCodeCancelledSavesNothing(t *testing.T) {
 // The SQL Server's failures, as each screen says them (beside
 // TestDriverErrorsReadAsSentences).
 func TestSQLServerFailuresReadPlainly(t *testing.T) {
-	sa := configure.Draft{Server: "DELIA-01", Database: "BDELIA", Auth: "sql", AdminUser: "sa"}
+	sa := configure.Draft{Server: "TAVIA-01", Database: "BTAVIA", Auth: "sql", AdminUser: "sa"}
 	for _, c := range []struct{ err, want string }{
-		{"mssql: login error: Login failed for user 'sa'.", "can't sign in to DELIA-01: check the name and password"},
-		{`mssql: Cannot open database "BDELIA" requested by the login. The login failed.`, "can't open BDELIA"},
-		{"mssql: The server principal \"askchief\" is not able to access the database \"BDELIA\" under the current security context.", "can't open BDELIA"},
-		{"mssql: The SELECT permission was denied on the object 'PLWO'", "isn't allowed to do this on BDELIA"},
-		{"mssql: CREATE LOGIN permission denied in database 'master'", "isn't allowed to do this on BDELIA"},
-		{"unable to open tcp connection with host 'DELIA-01:1433': dial tcp 10.0.0.5:1433: i/o timeout", "Can't reach DELIA-01"},
-		{"dial tcp 10.0.0.5:1433: connect: connection refused", "Can't reach DELIA-01"},
-		{"context deadline exceeded", "Can't reach DELIA-01"},
+		{"mssql: login error: Login failed for user 'sa'.", "can't sign in to TAVIA-01: check the name and password"},
+		{`mssql: Cannot open database "BTAVIA" requested by the login. The login failed.`, "can't open BTAVIA"},
+		{"mssql: The server principal \"askchief\" is not able to access the database \"BTAVIA\" under the current security context.", "can't open BTAVIA"},
+		{"mssql: The SELECT permission was denied on the object 'PLWO'", "isn't allowed to do this on BTAVIA"},
+		{"mssql: CREATE LOGIN permission denied in database 'master'", "isn't allowed to do this on BTAVIA"},
+		{"unable to open tcp connection with host 'TAVIA-01:1433': dial tcp 10.0.0.5:1433: i/o timeout", "Can't reach TAVIA-01"},
+		{"dial tcp 10.0.0.5:1433: connect: connection refused", "Can't reach TAVIA-01"},
+		{"context deadline exceeded", "Can't reach TAVIA-01"},
 		{"mssql: login error: Login failed. The login is from an untrusted domain and cannot be used with Integrated authentication.", "only accepts Windows sign-in"},
 		{"TLS Handshake failed: x509: certificate signed by unknown authority", "certificate isn't trusted"},
 	} {
@@ -366,12 +366,12 @@ func TestLiveReenrollKeepsTheDatabases(t *testing.T) {
 		if r.URL.Path != "/bridges/enroll" {
 			t.Errorf("asked %s", r.URL)
 		}
-		w.Write([]byte(`{"bridge_id":"br_2","token":"tok2","name":"Office server","org_name":"Delia"}`)) //nolint:errcheck
+		w.Write([]byte(`{"bridge_id":"br_2","token":"tok2","name":"Office server","org_name":"Tavia"}`)) //nolint:errcheck
 	}))
 	defer srv.Close()
 	path := filepath.Join(t.TempDir(), "config.json")
 	cfg := &config.Config{RelayURL: srv.URL, BridgeID: "br_1", BridgeToken: "tok1", BridgeName: "Old",
-		Connections: []config.Connection{{Name: "BDELIA", Type: "mssql", Server: "DELIA-01", Database: "BDELIA", User: "askchief", CreatedLogin: true}}}
+		Connections: []config.Connection{{Name: "BTAVIA", Type: "mssql", Server: "TAVIA-01", Database: "BTAVIA", User: "askchief", CreatedLogin: true}}}
 	if err := cfg.Save(path); err != nil {
 		t.Fatal(err)
 	}
@@ -408,10 +408,10 @@ func TestLiveReenrollKeepsTheDatabases(t *testing.T) {
 // A saved database this version can't read (a newer bridge's type, after a
 // rollback) is shown on Home as needing a newer version; the others stay.
 func TestHomeShowsADatabaseThatNeedsANewerBridge(t *testing.T) {
-	f := &fake{conns: bdelia(), skipped: []config.Skipped{{Name: "ORCL", Database: "ORCL", Server: "ora-01", Why: `its type "oracle" needs a newer version of the bridge`}}}
+	f := &fake{conns: btavia(), skipped: []config.Skipped{{Name: "ORCL", Database: "ORCL", Server: "ora-01", Why: `its type "oracle" needs a newer version of the bridge`}}}
 	m := newApp(f, Options{Enrolled: true})
 	drain(m, m.Init())
-	see(t, m, "BDELIA", "✗ ORCL", `ora-01 · its type "oracle" needs a newer version of the bridge`)
+	see(t, m, "BTAVIA", "✗ ORCL", `ora-01 · its type "oracle" needs a newer version of the bridge`)
 }
 
 // The app reads the configuration (the token, the relay, what is set aside)
