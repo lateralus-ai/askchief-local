@@ -129,6 +129,7 @@ func (m *Model) viewBatchApplied() string {
 			}
 		}
 	}
+	b.WriteString(m.restartLine())
 	b.WriteString("\n   " + sDim.Render("To undo all of this later:  askchief-bridge uninstall --database"))
 	return b.String()
 }

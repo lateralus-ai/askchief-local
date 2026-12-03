@@ -117,7 +117,7 @@ func (m *Model) viewNewBridge() string {
 		b.WriteString("\n    " + sDim.Render("No databases yet.") + "\n")
 	}
 	for _, c := range conns {
-		title := c.Database + " on " + c.Server
+		title := c.Database + " on " + serverText(c.Server, c.Port)
 		if c.Product != "" {
 			title = c.Product + " · " + title
 		}
