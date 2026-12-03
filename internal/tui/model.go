@@ -2121,6 +2121,11 @@ func (m *Model) moduleState(module string) (string, int, string) {
 
 func (m *Model) totals() (tables, writable int) {
 	for _, r := range m.rows {
+		// Tables only, as the intro's total counts them (functions are
+		// executed, not read as tables).
+		if r.Kind != "" && r.Kind != "table" {
+			continue
+		}
 		if r.Read {
 			tables++
 			if r.Write {

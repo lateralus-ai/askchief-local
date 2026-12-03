@@ -106,3 +106,13 @@ func TestASecondDatabaseKeepsTheSharedLoginsPassword(t *testing.T) {
 		t.Fatal("shared across servers")
 	}
 }
+
+// The review's table count is every table read, in the database and in the
+// others (a file store), as the modules screen's "shared" total counts them;
+// table-valued functions are functions, not tables.
+func TestChangesCountTablesAsTheModulesScreenDoes(t *testing.T) {
+	c := &Changes{Tables: 74, Others: []OtherChanges{{Database: "STORE", Tables: 1}}}
+	if got := c.AllTables(); got != 75 {
+		t.Fatalf("all tables %d", got)
+	}
+}

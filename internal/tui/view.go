@@ -1029,7 +1029,7 @@ func (m *Model) viewReview() string {
 	c := m.changes
 	var b strings.Builder
 	b.WriteString(m.step(m.reviewStep(), "Review") + "\n\n")
-	what := "read " + countOf(c.Tables, "table")
+	what := "read " + countOf(c.AllTables(), "table")
 	if c.Partial > 0 {
 		what += fmt.Sprintf(" (%d of them limited to some columns)", c.Partial)
 	}
@@ -1156,7 +1156,7 @@ func (m *Model) viewApplied() string {
 		if m.changes != nil && m.changes.CreateUser {
 			b.WriteString("   " + sOK.Render("✓ user \""+m.draft.Login+"\" created in "+m.draft.Database) + "\n")
 		}
-		b.WriteString("   " + sOK.Render(fmt.Sprintf("✓ %d permission change%s applied", len(r.Statements), plural(len(r.Statements)))) + "\n")
+		b.WriteString("   " + sOK.Render(fmt.Sprintf("✓ %d permission change%s applied", permissionChanges(r.Statements), plural(permissionChanges(r.Statements)))) + "\n")
 	}
 	if r.Check != nil {
 		b.WriteString(" " + sTitle.Render("Checked, signed in as "+m.draft.Login) + "\n")
@@ -1271,7 +1271,7 @@ func (m *Model) viewDone() string {
 		if login == "" {
 			login = configure.WindowsServiceAccount
 		}
-		lines = append(lines, sOK.Render(wrap(fmt.Sprintf("✓ Windows sign-in set up for %s: %s applied", login, countOf(len(m.loginRes.Statements), "permission change")), 70)))
+		lines = append(lines, sOK.Render(wrap(fmt.Sprintf("✓ Windows sign-in set up for %s: %s applied", login, countOf(permissionChanges(m.loginRes.Statements), "permission change")), 70)))
 	}
 	if !m.laterRun {
 		lines = append(lines, "")
@@ -1373,4 +1373,16 @@ func changeLines(c *configure.Changes) []string {
 // installed here runs, or was asked to run.
 func newerNote(v string) string {
 	return "A newer version (" + v + ") is available. Download it from the Connectors page."
+}
+
+// permissionChanges counts the GRANT and REVOKE statements applied, as the
+// review counts them: a database's USE line is not a change.
+func permissionChanges(statements []string) int {
+	n := 0
+	for _, st := range statements {
+		if !strings.HasPrefix(st, "USE ") {
+			n++
+		}
+	}
+	return n
 }

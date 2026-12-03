@@ -21,8 +21,9 @@ type Changes struct {
 	ResetPassword bool
 	// Windows: the login is a Windows account (no password).
 	Windows bool
-	// Tables read (Partial of them limited to some columns), Functions
-	// executed, Writable tables (INSERT/UPDATE).
+	// Tables read in the database (Partial of them limited to some columns),
+	// Functions executed (scalar and table-valued), Writable tables
+	// (INSERT/UPDATE). Tables in other databases are in Others.
 	Tables, Partial, Functions, Writable int
 	// Grants and Revokes count the statements.
 	Grants, Revokes int
@@ -42,6 +43,16 @@ type OtherChanges struct {
 	CreateUser bool
 	// Tables read there.
 	Tables int
+}
+
+// AllTables is every table read, in the database and in the others: the
+// same set the "shared" total of the modules screen counts.
+func (c *Changes) AllTables() int {
+	n := c.Tables
+	for _, o := range c.Others {
+		n += o.Tables
+	}
+	return n
 }
 
 // None reports that applying changes nothing.
@@ -72,7 +83,7 @@ func (s *Session) Changes(d Draft, choices []Choice) (*Changes, error) {
 	objs, _, _ = splitByDatabase(objs)
 	for _, o := range objs {
 		switch o.Kind {
-		case "function":
+		case "function", "table_function":
 			c.Functions++
 		default:
 			c.Tables++

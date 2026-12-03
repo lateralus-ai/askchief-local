@@ -74,3 +74,16 @@ func TestTheFileStoreIsSavedOnlyWhenGranted(t *testing.T) {
 		t.Fatalf("own database: %+v", f)
 	}
 }
+
+// Another database whose grants already match adds nothing to the applied
+// statements: a USE line alone would be counted as a change the review
+// never listed (the review said 1, the result 2).
+func TestAnUnchangedOtherDatabaseShowsNoUseLine(t *testing.T) {
+	if got := shownFor("STORE", nil); len(got) != 0 {
+		t.Fatalf("unchanged: %v", got)
+	}
+	got := shownFor("STORE", []string{"GRANT SELECT ON [dbo].[FILES] TO [x];"})
+	if len(got) != 2 || got[0] != "USE [STORE];" {
+		t.Fatalf("changed: %v", got)
+	}
+}
