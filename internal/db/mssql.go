@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -12,8 +13,16 @@ import (
 	"sync/atomic"
 
 	_ "github.com/microsoft/go-mssqldb" // the "sqlserver" driver
+	"github.com/microsoft/go-mssqldb/msdsn"
+	// Shared memory (Windows on amd64/386; elsewhere the package is empty):
+	// the driver tries it after TCP for a server on this machine given
+	// without a port, so a SQL Server that takes no TCP connections (as
+	// SSMS on the same machine reaches it) works too. Nothing to choose or
+	// keep: each connection tries TCP, then shared memory.
+	_ "github.com/microsoft/go-mssqldb/sharedmemory"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
 )
 
 // MSSQL is a SQL Server connection.
@@ -56,6 +65,17 @@ func openPool(c config.Connection, user, password string) (*sql.DB, error) {
 	return db, nil
 }
 
+// SharedMemory says whether this build reaches a SQL Server on this machine
+// through shared memory when TCP doesn't answer.
+func SharedMemory() bool {
+	for _, p := range msdsn.ProtocolParsers {
+		if p.Protocol() == "lpc" {
+			return true
+		}
+	}
+	return false
+}
+
 // pool is the current connection pool (replaced when the password rotates).
 func (m *MSSQL) pool() *sql.DB {
 	m.mu.RLock()
@@ -83,9 +103,22 @@ func (m *MSSQL) usePassword(pw string) error {
 func dsn(c config.Connection, user, password string) string {
 	// A named instance (SERVER\INSTANCE) is the URL's path; with a port,
 	// the port is used and the instance name is only checked by the server.
-	host, instance, _ := strings.Cut(c.Server, `\`)
+	// The server may carry its port in any form people write it
+	// (sqladdr); a port kept apart wins.
+	a := sqladdr.Parse(c.Server)
 	if c.Port != 0 {
-		host += ":" + strconv.Itoa(c.Port)
+		a.Port = c.Port
+	}
+	host, instance := a.Host, a.Instance
+	if a.Port == 0 && instance == "" && strings.Contains(host, ":") {
+		// The driver reads a bracketed IPv6 address only with its port;
+		// the default instance's is 1433.
+		a.Port = 1433
+	}
+	if a.Port != 0 {
+		host = net.JoinHostPort(host, strconv.Itoa(a.Port))
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
 	}
 	q := url.Values{}
 	q.Set("database", c.Database)

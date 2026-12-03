@@ -23,6 +23,7 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/db"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
 	"github.com/lateralus-ai/askchief-local/internal/sqllocal"
 	"github.com/lateralus-ai/askchief-local/internal/status"
 	"github.com/lateralus-ai/askchief-local/internal/update"
@@ -361,19 +362,35 @@ func (l *Live) Connections() []configure.Summary {
 }
 
 func (l *Live) Reachable(ctx context.Context, server string, port int) error {
-	host, instance, _ := strings.Cut(server, `\`)
-	if instance != "" && port == 0 {
-		// A named instance's port is found through SQL Server Browser
-		// (UDP 1434); signing in checks it.
+	hostname, _ := os.Hostname()
+	d := net.Dialer{Timeout: 5 * time.Second}
+	return reachable(ctx, d.DialContext, server, port, hostname, db.SharedMemory())
+}
+
+// reachable checks that a SQL Server answers before signing in to it. The
+// server may be written in any form (sqladdr), its port given apart (port)
+// or in it. A named instance's port is found through SQL Server Browser
+// (UDP 1434), so signing in checks it; so does a server on this machine
+// that doesn't answer on TCP when shared memory can reach it.
+func reachable(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error),
+	server string, port int, hostname string, sharedMemory bool) error {
+	a := sqladdr.Parse(server)
+	if port != 0 {
+		a.Port = port
+	}
+	if a.Instance != "" && a.Port == 0 {
 		return nil
 	}
-	if port == 0 {
-		port = 1433
+	p := a.Port
+	if p == 0 {
+		p = 1433
 	}
-	d := net.Dialer{Timeout: 5 * time.Second}
-	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	c, err := dial(ctx, "tcp", net.JoinHostPort(a.Host, strconv.Itoa(p)))
 	if err != nil {
-		return fmt.Errorf("no answer from %s on port %d: %w", host, port, err)
+		if a.Port == 0 && sharedMemory && sqllocal.IsLocal(server, hostname) {
+			return nil
+		}
+		return fmt.Errorf("no answer from %s on port %d: %w", a.Host, p, err)
 	}
 	return c.Close()
 }

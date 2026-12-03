@@ -70,7 +70,7 @@ func (m *Model) scan(servers []string, d configure.Draft, silent, home bool) tea
 		out := scanMsg{silent: silent, home: home}
 		for _, srv := range servers {
 			dd := d
-			dd.Server = srv
+			dd.Server, dd.Port = serverAndPort(srv)
 			dd.TrustServerCertificate = sqllocal.IsLocal(srv, m.hostname)
 			dbs, err := m.be.Databases(m.ctx, dd)
 			if err != nil {

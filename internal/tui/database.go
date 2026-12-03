@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/lateralus-ai/askchief-local/internal/configure"
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
 )
 
 // toDBScreen opens a database's own screen: what it is, changing what Ask
@@ -34,15 +35,11 @@ func (m *Model) startEditServer(c configure.Summary) {
 	m.focusServer()
 }
 
-// serverAndPort reads "host", "host\instance" or "host,port".
+// serverAndPort reads a server as people write it ("host", `host\instance`,
+// "host,port", "host:port", `host\MSSQLSERVER`: sqladdr) into the server
+// and the port the setup keeps apart.
 func serverAndPort(s string) (string, int) {
-	s = strings.TrimSpace(s)
-	if i := strings.LastIndex(s, ","); i > 0 {
-		if p, err := strconv.Atoi(strings.TrimSpace(s[i+1:])); err == nil && p > 0 && p < 65536 {
-			return strings.TrimSpace(s[:i]), p
-		}
-	}
-	return s, 0
+	return sqladdr.Split(s, 0)
 }
 
 // rotateNow makes the login's password due, then restarts the service,

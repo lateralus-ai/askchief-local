@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -29,6 +30,7 @@ func TestFind(t *testing.T) {
 			[]string{"localhost", `localhost\ALPHA`, `localhost\ZETA`}},
 		{"registry and service agree once", fake{instances: []string{"SQLEXPRESS"}, services: []string{"MSSQL$SQLEXPRESS"}}, []string{`localhost\SQLEXPRESS`}},
 		{"other services ignored", fake{services: []string{"MSSQLFDLauncher", "SQLWriter", "SQLBrowser"}}, nil},
+		{"Windows' internal databases left out", fake{instances: []string{"MICROSOFT##WID", "MSSQLSERVER"}, services: []string{"MSSQL$MICROSOFT##SSEE"}}, []string{"localhost"}},
 		{"nothing installed but port 1433 answers (Linux)", fake{listening: true}, []string{"localhost"}},
 		{"lookups failing", fake{err: errors.New("denied")}, nil},
 		{"nothing", fake{}, nil},
@@ -41,8 +43,13 @@ func TestFind(t *testing.T) {
 }
 
 func TestIsLocal(t *testing.T) {
-	for _, s := range []string{"localhost", `localhost\SQLEXPRESS`, "LOCALHOST,1433", "127.0.0.1", ".", `.\SQLEXPRESS`, "(local)", "tcp:localhost,1433", `BRIDGE-01\SQLEXPRESS`, "bridge-01", "bridge-01.corp.local"} {
-		if !IsLocal(s, "BRIDGE-01") {
+	for _, s := range []string{"localhost", `localhost\SQLEXPRESS`, "LOCALHOST,1433", "127.0.0.1", ".", `.\SQLEXPRESS`, "(local)", "tcp:localhost,1433", `BRIDGE-01\SQLEXPRESS`, "bridge-01", "bridge-01.corp.local",
+		"localhost:60002", "[::1]:60002", "::1", `localhost\MSSQLSERVER,60002`, "ERP-PROD-WE-001:60002", `erp-prod-we-001\MSSQLSERVER`} {
+		host := "BRIDGE-01"
+		if strings.Contains(strings.ToLower(s), "erp-prod") {
+			host = "erp-prod-we-001"
+		}
+		if !IsLocal(s, host) {
 			t.Errorf("%q should be local", s)
 		}
 	}

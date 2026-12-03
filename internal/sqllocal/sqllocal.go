@@ -8,6 +8,8 @@ import (
 	"context"
 	"sort"
 	"strings"
+
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
 )
 
 // Source is where instances are looked up; each platform has its own, and
@@ -44,6 +46,13 @@ func Find(ctx context.Context, s Source) []string {
 		}
 	}
 	delete(names, "")
+	// Windows' own internal databases (MICROSOFT##WID, MICROSOFT##SSEE)
+	// are not SQL Servers anyone's systems run on.
+	for n := range names {
+		if strings.HasPrefix(n, "MICROSOFT##") {
+			delete(names, n)
+		}
+	}
 	if len(names) == 0 && s.Listening(ctx) {
 		names["MSSQLSERVER"] = true
 	}
@@ -71,13 +80,9 @@ func Here(ctx context.Context) []string { return Find(ctx, platform{}) }
 // a loopback address, "." or "(local)", or this machine's own name
 // (hostname), with or without an instance or port.
 func IsLocal(server, hostname string) bool {
-	h := strings.TrimSpace(server)
-	if i := strings.IndexAny(h, `\,`); i >= 0 {
-		h = h[:i]
-	}
-	h = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(h, "tcp:")))
+	h := strings.ToLower(sqladdr.Parse(server).Host)
 	switch h {
-	case "localhost", "127.0.0.1", "::1", "[::1]", ".", "(local)":
+	case "localhost", "127.0.0.1", "::1":
 		return true
 	}
 	hn := strings.ToLower(strings.TrimSpace(hostname))
