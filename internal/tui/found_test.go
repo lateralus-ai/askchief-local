@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -184,3 +185,43 @@ func TestHomeListsTheSystemsNotSetUpYet(t *testing.T) {
 type errFake string
 
 func (e errFake) Error() string { return string(e) }
+
+// Kostas's server took TCP only on port 60002: the look takes the server
+// with its port written either way, and trusts it as this machine's.
+func TestALookTakesAServerWithItsPort(t *testing.T) {
+	for _, typed := range []string{"localhost:60002", "localhost,60002", `localhost\MSSQLSERVER,60002`} {
+		f := fastFake(configure.DatabaseChoice{Name: "BDELIA", Product: "Benefit ERP"})
+		m := newApp(f, Options{Enrolled: true})
+		press(t, m, "enter")
+		see(t, m, "Look for databases on this machine")
+		m.server.SetValue(typed)
+		press(t, m, "sa", "tab", "pw", "enter")
+		last := f.listed[len(f.listed)-1]
+		if last.Server != "localhost" || last.Port != 60002 || !last.TrustServerCertificate {
+			t.Fatalf("%q: listed %+v", typed, last)
+		}
+	}
+}
+
+// The manual server step: the reach check gets the port, and so does the
+// sign-in's draft; `host\MSSQLSERVER` is the default instance.
+func TestTheServerStepTakesAPortEitherWay(t *testing.T) {
+	for typed, want := range map[string]string{
+		"localhost,60002":             "localhost|60002",
+		"ERP-PROD-WE-001:60002":       "ERP-PROD-WE-001|60002",
+		`ERP-PROD-WE-001\MSSQLSERVER`: "ERP-PROD-WE-001|0",
+		`localhost\SQLEXPRESS`:        `localhost\SQLEXPRESS|0`,
+	} {
+		f := &fake{}
+		m := newApp(f, Options{Enrolled: true})
+		m.scr = scrType
+		press(t, m, "enter", typed, "enter")
+		if len(f.reached) != 1 || f.reached[0] != want {
+			t.Fatalf("%q: reached %v", typed, f.reached)
+		}
+		server, port, _ := strings.Cut(want, "|")
+		if got := fmt.Sprintf("%s|%d", m.draft.Server, m.draft.Port); got != server+"|"+port {
+			t.Fatalf("%q: draft %s", typed, got)
+		}
+	}
+}

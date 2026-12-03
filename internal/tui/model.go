@@ -1181,10 +1181,7 @@ func (m *Model) serverKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.err = "Enter the server."
 			return m, nil
 		}
-		host, port := srv, 0
-		if m.editName != "" {
-			host, port = serverAndPort(srv)
-		}
+		host, port := serverAndPort(srv)
 		m.busy, m.err = "Checking that "+srv+" answers…", ""
 		return m, func() tea.Msg { return reachMsg{m.be.Reachable(m.ctx, host, port)} }
 	}
@@ -1279,7 +1276,8 @@ func (m *Model) afterServer() tea.Cmd {
 		m.toSignin()
 		return nil
 	}
-	d := configure.Draft{Server: strings.TrimSpace(m.server.Value()), TrustServerCertificate: m.trustCert,
+	srv, port := serverAndPort(m.server.Value())
+	d := configure.Draft{Server: srv, Port: port, TrustServerCertificate: m.trustCert,
 		Auth: "windows", Mode: "create"}
 	m.busy, m.err = "Looking for the databases on "+d.Server+"…", ""
 	return func() tea.Msg {
@@ -1402,8 +1400,8 @@ func (m *Model) databasePick(name string) (tea.Model, tea.Cmd) {
 // toSignin moves from the server screen to sign-in, starting a new draft.
 func (m *Model) toSignin() {
 	dbn := strings.TrimSpace(m.database.Value())
-	srv := strings.TrimSpace(m.server.Value())
-	m.draft = configure.Draft{Name: m.newName(connectionName(dbn), srv, dbn), Server: srv, Database: dbn,
+	srv, port := serverAndPort(m.server.Value())
+	m.draft = configure.Draft{Name: m.newName(connectionName(dbn), srv, dbn), Server: srv, Port: port, Database: dbn,
 		TrustServerCertificate: m.trustCert}
 	m.arrangeSignin()
 	m.toSigninKeep()

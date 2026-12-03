@@ -24,6 +24,7 @@ type fake struct {
 	choices    []configure.Choice
 	saved      map[string]string
 	unreach    error
+	reached    []string
 	inspection *configure.Inspection
 	changes    *configure.Changes
 	noInstall  bool
@@ -169,7 +170,8 @@ func (f *fake) KeepEnrollment(e *relay.Enrollment) error {
 }
 func (f *fake) Connections() []configure.Summary { return f.conns }
 func (f *fake) Skipped() []config.Skipped        { return f.skipped }
-func (f *fake) Reachable(context.Context, string, int) error {
+func (f *fake) Reachable(_ context.Context, server string, port int) error {
+	f.reached = append(f.reached, fmt.Sprintf("%s|%d", server, port))
 	return f.unreach
 }
 func (f *fake) Databases(_ context.Context, d configure.Draft) ([]configure.DatabaseChoice, error) {

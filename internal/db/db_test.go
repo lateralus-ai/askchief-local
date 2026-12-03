@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/microsoft/go-mssqldb/msdsn"
 
 	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/sqlguard"
@@ -139,6 +140,60 @@ func TestDSNNamedInstance(t *testing.T) {
 	}
 	if u.Host != "localhost" || u.Path != "/SQLEXPRESS" {
 		t.Fatalf("host %q path %q from %s", u.Host, u.Path, d)
+	}
+}
+
+// The server reaches the driver as it was written, in any form, read
+// by the driver itself.
+func TestDSNTakesTheServerInEveryForm(t *testing.T) {
+	for _, c := range []struct {
+		server   string
+		port     int
+		host     string
+		instance string
+		wantPort uint64
+	}{
+		{"localhost,60002", 0, "localhost", "", 60002},
+		{"localhost:60002", 0, "localhost", "", 60002},
+		{"tcp:ERP-PROD-WE-001,60002", 0, "ERP-PROD-WE-001", "", 60002},
+		{`ERP-PROD-WE-001\MSSQLSERVER`, 0, "ERP-PROD-WE-001", "", 0},
+		{`localhost\MSSQLSERVER`, 60002, "localhost", "", 60002},
+		{`localhost\SQLEXPRESS`, 0, "localhost", "SQLEXPRESS", 0},
+		{"[::1]:60002", 0, "::1", "", 60002},
+		{"::1", 0, "::1", "", 1433},
+		{"db", 1433, "db", "", 1433},
+		{"db:1500", 60002, "db", "", 60002},
+	} {
+		d := dsn(config.Connection{Server: c.server, Port: c.port, Database: "ERP"}, "u", "p")
+		p, err := msdsn.Parse(d)
+		if err != nil {
+			t.Fatalf("%q: %v (%s)", c.server, err, d)
+		}
+		if p.Host != c.host || p.Instance != c.instance || p.Port != c.wantPort {
+			t.Errorf("%q (port %d): host %q instance %q port %d, want %q %q %d (%s)", c.server, c.port, p.Host, p.Instance, p.Port, c.host, c.instance, c.wantPort, d)
+		}
+	}
+}
+
+// Shared memory is only for a server on this machine given without a port;
+// the driver tries TCP first.
+func TestSharedMemoryOnlyWithoutAPort(t *testing.T) {
+	if !SharedMemory() {
+		t.Skip("no shared memory in this build (Windows on amd64 or 386 only)")
+	}
+	p, err := msdsn.Parse(dsn(config.Connection{Server: "localhost", Database: "ERP"}, "u", "p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Protocols) != 2 || p.Protocols[0] != "tcp" || p.Protocols[1] != "lpc" {
+		t.Fatalf("protocols %v", p.Protocols)
+	}
+	p, err = msdsn.Parse(dsn(config.Connection{Server: "localhost,60002", Database: "ERP"}, "u", "p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Protocols) != 1 || p.Protocols[0] != "tcp" {
+		t.Fatalf("with a port, TCP only: %v", p.Protocols)
 	}
 }
 

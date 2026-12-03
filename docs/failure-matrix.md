@@ -136,6 +136,9 @@ Home's Version line and the heartbeat show.
 | Call | Failure | App | Expected | Test | Status |
 |---|---|---|---|---|---|
 | Reach the server (TCP) | no answer | "no answer from DELIA-01 on port 1433…"; stays | Stay on the server step | `tui.TestTheServerMustAnswer` | covered |
+| Reach the server (TCP) | a server on this machine, no port, refused | — (signing in tries shared memory) | Go on to the sign-in | `tui.TestTheReachCheckLeavesALocalServerToSharedMemory` | covered |
+| Server typed with its port (`host,port`, `host:port`) or `host\MSSQLSERVER` | — | the port reaches the check, the look, the sign-in and the service | — | `sqladdr.TestParseReadsEveryWayAServerIsWritten`, `tui.TestTheServerStepTakesAPortEitherWay`, `TestALookTakesAServerWithItsPort`, `db.TestDSNTakesTheServerInEveryForm` | fixed |
+| Look / sign in | a server on this machine refuses 1433 | "Can't reach localhost on port 1433. SQL Server may listen on another port: … xp_readerrorlog …" | Stay | `tui.TestDriverErrorsReadAsSentences` | fixed |
 | Sign in | login failed | "The login "sa" can't sign in to DELIA-01: check the name and password." | Stay on the sign-in, password focused | `tui.TestSignInWithAWrongPasswordStaysOnTheSignIn`, `TestDriverErrorsReadAsSentences`, `TestSQLServerFailuresReadPlainly` | covered |
 | Sign in | server unreachable, DNS, refused, timeout | "Can't reach DELIA-01: check its name, that SQL Server is running…" | Stay | `tui.TestSignInToAServerOutOfReachStays`, `TestSQLServerFailuresReadPlainly` | covered |
 | Sign in | Windows sign-in only | "… only accepts Windows sign-in …"; Windows chosen | — | `tui.TestSigninOnAWindowsOnlyServer` | covered |

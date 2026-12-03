@@ -111,8 +111,13 @@ driver's own text on a details line. The steps, for a database set up by
 hand:
 
 1. **Database server:** a SQL Server found on this machine is suggested
-   (with several, ←/→ switches between them; or type another;
-   `SERVER\INSTANCE` for a named instance). For a server on this machine,
+   (with several, ←/→ switches between them; or type another:
+   `SERVER`, `SERVER\INSTANCE` for a named instance, `SERVER,PORT` or
+   `SERVER:PORT` for a port other than 1433; `SERVER\MSSQLSERVER` is the
+   default instance, the same as `SERVER`). The same forms work on "Look
+   for databases on this machine". A SQL Server on this machine that listens
+   on another port says which in its log: in SSMS,
+   `EXEC xp_readerrorlog 0, 1, N'Server is listening on'`. For a server on this machine,
    "Trust the server's certificate" is ticked (SQL Server's own self-signed
    certificate is normal there; the connection is still encrypted).
 2. **How the bridge reads it.** Setting this up **changes your SQL Server**,
@@ -257,8 +262,11 @@ With **Windows authentication** the setup grants the tables to the login
 once the service is installed: on a first setup, the setup saves the
 connection, changes nothing on the SQL Server, and creates that login and its
 grants right after installing (your Windows account must be a SQL Server
-administrator). A declined install changes nothing. The SQL Server must accept TCP
-connections; a named instance is written `SERVER\INSTANCE`.
+administrator). A declined install changes nothing. The bridge reaches SQL
+Server over TCP; a server on this machine given without a port is also
+reached through shared memory when it takes no TCP connections (Windows on
+x64, as SSMS on the same machine reaches it). A named instance is written
+`SERVER\INSTANCE`, a port `SERVER,PORT`.
 
 Other commands:
 

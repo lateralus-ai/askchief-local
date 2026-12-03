@@ -2,11 +2,14 @@ package tui
 
 import (
 	"errors"
+	"os"
 	"strings"
 
 	"github.com/lateralus-ai/askchief-local/internal/catalog"
 	"github.com/lateralus-ai/askchief-local/internal/configure"
 	"github.com/lateralus-ai/askchief-local/internal/relay"
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
+	"github.com/lateralus-ai/askchief-local/internal/sqllocal"
 )
 
 // revokedText is what a revoked bridge says, wherever it is found out.
@@ -98,12 +101,22 @@ func readable(err error, d configure.Draft, database string) (text, raw string) 
 		strings.Contains(s, "deadline exceeded"), strings.Contains(s, "connectex"), strings.Contains(s, "unable to get instances"),
 		strings.Contains(s, "no route to host"), strings.Contains(s, "network is unreachable"):
 		text = "Can't reach " + server + ": check its name, that SQL Server is running and accepts TCP connections, and that no firewall is in the way."
+		if a := sqladdr.Parse(d.Server); a.Port == 0 && d.Port == 0 && a.Instance == "" && thisMachine(d.Server) {
+			text = "Can't reach " + server + " on port 1433. SQL Server may listen on another port: in SSMS, run " +
+				"EXEC xp_readerrorlog 0, 1, N'Server is listening on' and enter the server with the port it shows, as localhost,PORT."
+		}
 	case strings.Contains(s, "permission was denied") || strings.Contains(s, "permission denied"):
 		text = w + " isn't allowed to do this on " + database + ". Sign in with an administrator login, or ask your DBA."
 	default:
 		return raw, ""
 	}
 	return text, raw
+}
+
+// thisMachine says whether server is on this machine.
+func thisMachine(server string) bool {
+	hostname, _ := os.Hostname()
+	return sqllocal.IsLocal(server, hostname)
 }
 
 // integratedOnly: SQL Server refused a SQL login because it only accepts

@@ -15,6 +15,7 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/db"
 	"github.com/lateralus-ai/askchief-local/internal/grants"
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
 )
 
 // Draft is a connection being added or changed on the screen. The
@@ -47,7 +48,7 @@ type Draft struct {
 
 func (d *Draft) normalize() error {
 	d.Name = strings.TrimSpace(d.Name)
-	d.Server = strings.TrimSpace(d.Server)
+	d.Server, d.Port = sqladdr.Split(d.Server, d.Port)
 	d.Database = strings.TrimSpace(d.Database)
 	if d.Auth == "" {
 		d.Auth = "sql"
@@ -96,8 +97,11 @@ func (d *Draft) normalize() error {
 }
 
 func (d *Draft) connection() config.Connection {
+	// The server as people write it ("localhost,60002", "host:port",
+	// `host\MSSQLSERVER`), kept apart from its port.
+	server, port := sqladdr.Split(d.Server, d.Port)
 	return config.Connection{
-		Name: d.Name, Type: "mssql", Server: d.Server, Port: d.Port, Database: d.Database,
+		Name: d.Name, Type: "mssql", Server: server, Port: port, Database: d.Database,
 		Encrypt: d.Encrypt, TrustServerCertificate: d.TrustServerCertificate, Auth: d.Auth, User: d.Login,
 	}
 }

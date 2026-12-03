@@ -30,6 +30,18 @@ func TestDriverErrorsReadAsSentences(t *testing.T) {
 			t.Errorf("%v: %q", c.err, text)
 		}
 	}
+	refused := errors.New("unable to open tcp connection with host 'localhost:1433': dial tcp [::1]:1433: connectex: No connection could be made because the target machine actively refused it.")
+	for _, server := range []string{"localhost", `localhost\MSSQLSERVER`, "."} {
+		text, _ := readable(refused, configure.Draft{Server: server}, "")
+		if !strings.Contains(text, "xp_readerrorlog") || !strings.Contains(text, "localhost,PORT") {
+			t.Errorf("%s: a local server refusing 1433 should suggest its port: %q", server, text)
+		}
+	}
+	for _, d := range []configure.Draft{{Server: "localhost,60002"}, {Server: "localhost", Port: 60002}, {Server: `localhost\SQLEXPRESS`}, {Server: "DB-01"}} {
+		if text, _ := readable(refused, d, ""); strings.Contains(text, "xp_readerrorlog") {
+			t.Errorf("%+v: no port suggestion with a port, an instance or another server: %q", d, text)
+		}
+	}
 	if text, raw := readable(errors.New("something else"), sa, ""); text != "something else" || raw != "" {
 		t.Errorf("%q %q", text, raw)
 	}
