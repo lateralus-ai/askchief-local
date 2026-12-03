@@ -372,7 +372,7 @@ func (m *Model) startBatch(sel []foundDB) {
 	m.batch = nil
 	taken := map[string]bool{}
 	for _, f := range sel {
-		name := m.newName(connectionName(f.Database), f.Server, f.Database)
+		name := m.newName(connectionName(f.Database), f.Server, 0, f.Database)
 		for i := 2; taken[strings.ToLower(name)]; i++ {
 			name = fmt.Sprintf("%s-%d", connectionName(f.Database), i)
 		}
@@ -620,7 +620,7 @@ func (m *Model) batchApplied(msg batchAppliedMsg) tea.Cmd {
 		return m.afterApplied()
 	}
 	m.scr = scrApplied
-	return nil
+	return m.restartWithApplied()
 }
 
 // batchLogin makes the deferred Windows sign-ins' logins after the install.

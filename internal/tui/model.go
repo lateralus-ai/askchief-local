@@ -210,9 +210,16 @@ type Model struct {
 	result            *configure.Result
 	verifyOnly        bool
 	finish            string
-	restartService    func() error
-	stopService       func() error
-	startService      func() error
+	// serverOnly: the review applied only a new server for a saved
+	// database (nothing changed on SQL Server). restarted: the service
+	// restarted as the changes were applied (restartErr why it couldn't),
+	// so the applied screen's Continue only goes on.
+	serverOnly     bool
+	restarted      bool
+	restartErr     error
+	restartService func() error
+	stopService    func() error
+	startService   func() error
 	// dbItem is the database screen's cursor (0 change what's read, 1 edit
 	// the server); editName the database whose server is being edited.
 	dbItem        int
@@ -538,11 +545,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case restartedMsg:
 		m.busy = ""
-		if msg.err != nil {
-			m.finish = "The new settings are saved, but the service couldn't be restarted (" + msg.err.Error() + "): run askchief-bridge restart as an administrator."
-		} else {
-			m.finish = "The service was restarted with the new settings."
+		if m.scr == scrApplied {
+			// Restarted as the changes were applied: the applied screen
+			// says so, and its Continue goes on to the end.
+			m.restarted, m.restartErr = true, msg.err
+			m.finish = restartedFinish(msg.err)
+			return m, nil
 		}
+		m.finish = restartedFinish(msg.err)
 		m.scr = scrDone
 		return m, nil
 	case batchLoginMsg:
@@ -675,7 +685,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.afterApplied()
 		}
 		m.scr = scrApplied
-		return m, nil
+		return m, m.restartWithApplied()
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
@@ -802,6 +812,8 @@ func (m *Model) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 // bridge, or straight to the end.
 func (m *Model) afterApplied() tea.Cmd {
 	switch {
+	case m.restarted:
+		m.scr = scrDone
 	case m.restartService != nil:
 		// The installed service's settings: it restarts to take them, and
 		// the bridge never runs in this window too.
@@ -814,6 +826,25 @@ func (m *Model) afterApplied() tea.Cmd {
 		m.scr = scrDone
 	}
 	return nil
+}
+
+// restartWithApplied restarts the installed service the moment the
+// changes are applied, so the saved settings and the running service never
+// differ (quitting on the applied screen left the service on the old ones).
+func (m *Model) restartWithApplied() tea.Cmd {
+	if m.restartService == nil {
+		return nil
+	}
+	m.busy, m.err = "Restarting the service…", ""
+	restart := m.restartService
+	return func() tea.Msg { return restartedMsg{restart()} }
+}
+
+func restartedFinish(err error) string {
+	if err != nil {
+		return "The new settings are saved, but the service couldn't be restarted (" + err.Error() + "): run askchief-bridge restart as an administrator."
+	}
+	return "The service was restarted with the new settings."
 }
 
 type (
@@ -1388,6 +1419,12 @@ func (m *Model) databasePick(name string) (tea.Model, tea.Cmd) {
 		m.err = "Type the database's name."
 		return m, nil
 	}
+	if c, ok := m.setUp(name); ok {
+		// Already read by this bridge: its own screen, not a second setup.
+		m.toDBScreen(c)
+		m.notice = c.Name + " is already set up on this bridge: change what Ask Chief reads here."
+		return m, nil
+	}
 	m.database.SetValue(name)
 	if m.dbFirst {
 		// Picked before the sign-in: the sign-in comes next.
@@ -1395,7 +1432,7 @@ func (m *Model) databasePick(name string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.draft.Database = name
-	m.draft.Name = m.newName(connectionName(name), m.draft.Server, name)
+	m.draft.Name = m.newName(connectionName(name), m.draft.Server, m.draft.Port, name)
 	return m, m.inspect()
 }
 
@@ -1403,7 +1440,7 @@ func (m *Model) databasePick(name string) (tea.Model, tea.Cmd) {
 func (m *Model) toSignin() {
 	dbn := strings.TrimSpace(m.database.Value())
 	srv, port := serverAndPort(m.server.Value())
-	m.draft = configure.Draft{Name: m.newName(connectionName(dbn), srv, dbn), Server: srv, Port: port, Database: dbn,
+	m.draft = configure.Draft{Name: m.newName(connectionName(dbn), srv, port, dbn), Server: srv, Port: port, Database: dbn,
 		TrustServerCertificate: m.trustCert}
 	m.arrangeSignin()
 	m.toSigninKeep()
@@ -1412,10 +1449,10 @@ func (m *Model) toSignin() {
 // newName is a new connection's name: the database's, unless another
 // connection (a database of that name on another server) has it, then with
 // -2, -3, …: the same database on the same server keeps its connection's.
-func (m *Model) newName(base, server, database string) string {
+func (m *Model) newName(base, server string, port int, database string) string {
 	taken := map[string]bool{}
 	for _, c := range m.be.Connections() {
-		if sqladdr.SameServer(c.Server, c.Port, server, 0, m.hostname) && strings.EqualFold(c.Database, database) {
+		if sqladdr.SameServer(c.Server, c.Port, server, port, m.hostname) && strings.EqualFold(c.Database, database) {
 			return c.Name
 		}
 		taken[strings.ToLower(c.Name)] = true
@@ -1425,6 +1462,25 @@ func (m *Model) newName(base, server, database string) string {
 		name = fmt.Sprintf("%s-%d", base, i)
 	}
 	return name
+}
+
+// setUp is the saved connection already reading database on the server
+// being set up (however either is written), when adding a database rather
+// than editing one's server.
+func (m *Model) setUp(database string) (configure.Summary, bool) {
+	if m.editName != "" {
+		return configure.Summary{}, false
+	}
+	server, port := m.draft.Server, m.draft.Port
+	if m.dbFirst || server == "" {
+		server, port = serverAndPort(m.server.Value())
+	}
+	for _, c := range m.be.Connections() {
+		if strings.EqualFold(c.Database, database) && sqladdr.SameServer(c.Server, c.Port, server, port, m.hostname) {
+			return c, true
+		}
+	}
+	return configure.Summary{}, false
 }
 
 func (m *Model) toSigninKeep() {
@@ -1918,6 +1974,9 @@ func (m *Model) saveSQL() {
 
 func (m *Model) apply(d configure.Draft) tea.Cmd {
 	choices := m.choices()
+	// Read before Apply saves the new server, which the check compares with.
+	m.serverOnly = !m.verifyOnly && m.changes != nil && m.changes.None() && m.serverEdited()
+	m.restarted, m.restartErr = false, nil
 	m.busy, m.err = "Applying the changes to "+d.Server+"…", ""
 	if m.verifyOnly {
 		m.busy = "Checking the login " + d.Login + "…"

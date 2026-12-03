@@ -504,7 +504,7 @@ func (m *Model) viewHome() string {
 		b.WriteString("    " + sDim.Render("None yet. Add the database Ask Chief should read.") + "\n")
 	}
 	for i, c := range conns {
-		parts := []string{c.Server}
+		parts := []string{serverText(c.Server, c.Port)}
 		if c.Product != "" {
 			parts = append(parts, c.Product)
 		}
@@ -741,7 +741,10 @@ func (m *Model) viewDatabase() string {
 	}
 	for i, d := range m.dbChoices {
 		note := ""
+		_, setUp := m.setUp(d.Name)
 		switch {
+		case setUp:
+			note = sDim.Render("already set up")
 		case d.Product != "":
 			note = sOK.Render("looks like " + d.Product)
 		case d.System:
@@ -1100,6 +1103,14 @@ func (m *Model) viewApplied() string {
 			b.WriteString(indent(wrap(r.Note, m.textWidth()-6), 3))
 			return b.String()
 		}
+		if m.serverOnly {
+			// Only the server moved: nothing was changed on SQL Server.
+			b.WriteString(" " + sTitle.Render("Saved") + "\n")
+			b.WriteString("   " + sOK.Render("✓ the bridge reads "+m.draft.Name+" at "+serverText(m.draft.Server, m.draft.Port)) + "\n")
+			b.WriteString("   " + sDim.Render("Nothing was changed on SQL Server.") + "\n")
+			b.WriteString(m.restartLine())
+			return strings.TrimRight(b.String(), "\n")
+		}
 		b.WriteString(" " + sTitle.Render("Applied to "+m.draft.Server) + "\n")
 		if r.Created {
 			b.WriteString("   " + sOK.Render("✓ login \""+m.draft.Login+"\" created") + "\n")
@@ -1135,10 +1146,23 @@ func (m *Model) viewApplied() string {
 	if n := len(r.PublicReadable); n > 0 {
 		b.WriteString("   " + sWarn.Render(fmt.Sprintf("⚠ %d table%s readable by everyone through \"public\" (your DBA's call): %s", n, plural(n), strings.Join(first(r.PublicReadable, 3), ", "))) + "\n")
 	}
+	b.WriteString(m.restartLine())
 	if !m.verifyOnly {
 		b.WriteString("\n   " + sDim.Render("To undo all of this later:  askchief-bridge uninstall --database"))
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// restartLine says how the service's restart, made as the changes were
+// applied, went.
+func (m *Model) restartLine() string {
+	switch {
+	case !m.restarted:
+		return ""
+	case m.restartErr != nil:
+		return "   " + sErr.Render(wrap("✗ the service couldn't be restarted ("+m.restartErr.Error()+"): run askchief-bridge restart as an administrator", m.textWidth()-6)) + "\n"
+	}
+	return "   " + sOK.Render("✓ the service was restarted with the new settings") + "\n"
 }
 
 func (m *Model) viewRun() string {

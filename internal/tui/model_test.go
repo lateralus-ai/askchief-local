@@ -688,14 +688,14 @@ func TestWindowsSignInWithTheServiceInstalledAppliesAtOnce(t *testing.T) {
 func TestANewConnectionNeverTakesAnotherOnesName(t *testing.T) {
 	f := &fake{conns: []configure.Summary{{Name: "BDEMO", Server: "office", Database: "BDEMO"}}}
 	m := newApp(f, Options{Enrolled: true})
-	if got := m.newName("BDEMO", "backup", "BDEMO"); got != "BDEMO-2" {
+	if got := m.newName("BDEMO", "backup", 0, "BDEMO"); got != "BDEMO-2" {
 		t.Fatalf("named %q", got)
 	}
-	if got := m.newName("BDEMO", "OFFICE", "bdemo"); got != "BDEMO" {
+	if got := m.newName("BDEMO", "OFFICE", 0, "bdemo"); got != "BDEMO" {
 		t.Fatalf("named %q", got)
 	}
 	f.conns = append(f.conns, configure.Summary{Name: "BDEMO-2", Server: "x", Database: "BDEMO"})
-	if got := m.newName("BDEMO", "backup", "BDEMO"); got != "BDEMO-3" {
+	if got := m.newName("BDEMO", "backup", 0, "BDEMO"); got != "BDEMO-3" {
 		t.Fatalf("named %q", got)
 	}
 }
