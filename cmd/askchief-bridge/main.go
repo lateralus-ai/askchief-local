@@ -701,6 +701,14 @@ func serve(ctx context.Context, path string, log *slog.Logger, kind string, upda
 	serveDebug(log)
 	log.Info("starting", "version", version, "relay", cfg.RelayURL, "connections", len(sources), "runtime", kind)
 	creds := &fileCredentials{path: path, cfg: cfg}
+	for _, m := range mssql {
+		name := m.Name()
+		m.OnLost(func(from *config.Selection, lost []config.Grant) error {
+			creds.mu.Lock()
+			defer creds.mu.Unlock()
+			return removeLost(cfg, creds.path, name, from, lost)
+		})
+	}
 	statusPath := status.PathFor(path)
 	var publicFailed atomic.Bool
 	go maintain(ctx, log, cfg, mssql, creds)
@@ -810,6 +818,17 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 			case r.Error != "":
 				failed = true
 				log.Warn("self-check failed", "connection", m.Name(), "err", r.Error)
+			case len(r.Removed) > 0:
+				objects := make([]string, len(r.Removed))
+				for i, x := range r.Removed {
+					objects[i] = x.Object
+				}
+				log.Warn("took objects the login can no longer read out of the selection (re-tick them in the setup to restore)",
+					"connection", m.Name(), "objects", objects)
+				if !r.OK {
+					log.Warn("the login's permissions differ from its selection", "connection", m.Name(),
+						"missing", len(r.Missing), "extra", len(r.Extra))
+				}
 			case !r.OK:
 				log.Warn("the login's permissions differ from its selection", "connection", m.Name(),
 					"missing", len(r.Missing), "extra", len(r.Extra), "roles", r.Roles, "sysadmin", r.Sysadmin, "database_wide", r.DatabaseWide)
@@ -880,6 +899,29 @@ func maintain(ctx context.Context, log *slog.Logger, cfg *config.Config, conns [
 			tick.Reset(24 * time.Hour)
 		}
 	}
+}
+
+// errSelectionChanged: the setup changed the connection's selection since
+// the self-check read it, so the check's findings are about another one.
+var errSelectionChanged = errors.New("the selection changed since the check; nothing removed")
+
+// removeLost saves the connection's selection without the objects the login
+// can no longer read. It starts from the file as it is now, and removes
+// nothing if the setup applied another selection meanwhile (from is the one
+// the check ran on) or the connection is gone. It only narrows.
+func removeLost(cfg *config.Config, path, name string, from *config.Selection, lost []config.Grant) error {
+	return cfg.Update(path, func(now *config.Config) error {
+		k := now.Index(name)
+		if k < 0 || now.Connections[k].Selection == nil || from == nil {
+			return errSelectionChanged
+		}
+		cur := now.Connections[k].Selection
+		if !cur.AppliedAt.Equal(from.AppliedAt) {
+			return errSelectionChanged
+		}
+		now.Connections[k].Selection = db.Without(cur, lost)
+		return nil
+	})
 }
 
 // saveRotation saves a step of conn's password rotation (the next password

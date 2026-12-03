@@ -28,7 +28,9 @@ import (
 // MSSQL is a SQL Server connection.
 type MSSQL struct {
 	name, database string
+	selMu          sync.RWMutex
 	selection      *config.Selection
+	onLostFn       func(from *config.Selection, lost []config.Grant) error
 	conn           config.Connection
 	mu             sync.RWMutex
 	db             *sql.DB

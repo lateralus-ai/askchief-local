@@ -28,10 +28,11 @@ type FileSource interface {
 }
 
 func (m *MSSQL) fileTable() (table, keyCol, dataCol string, err error) {
-	if m.selection == nil || m.selection.Files == nil {
+	sel := m.Selection()
+	if sel == nil || sel.Files == nil {
 		return "", "", "", ErrNoFileStore
 	}
-	f := m.selection.Files
+	f := sel.Files
 	table = quoteName(f.Schema) + "." + quoteName(f.Table)
 	if f.Database != "" {
 		table = quoteName(f.Database) + "." + table

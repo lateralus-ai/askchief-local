@@ -87,7 +87,7 @@ The signing key never leaves Ask Chief.
 |---|---|
 | `version` | Saved with each connection's selection. |
 | `type` | The bridge type (`mssql`). |
-| `technical` | SQL `LIKE` patterns of tables hidden behind "Show technical tables" (catalog-wide, and per product). |
+| `technical` | SQL `LIKE` patterns of tables hidden behind "Show technical tables" (catalog-wide, and per product). Patterns read as SQL Server reads them: `%`, `_`, and `[...]` sets (`[_]` is an underscore itself, `[a-z]` a range, `[^...]` any other character; a `[` with no `]` is just `[`). Ticking one on the setup screen shows a warning: the product may rebuild it, taking its access. |
 | `products[].fingerprint`, `min_match` | The product is detected when at least `min_match` of these tables exist (any schema, case-insensitive). The best ratio wins. |
 | `modules` | Groups on the screen, in order. Objects without a known module go under "Other (not used by Ask Chief)" ("Other tables" with `pretick_rest`). A module's `description` is shown beside it, as plain text. |
 | `products[].pretick_rest` | The first time, every other table (one the catalog doesn't name) that holds rows, isn't technical and isn't excluded is pre-ticked too, whole. Empty tables, functions and tables with no known row count stay unticked. Never on later runs. |

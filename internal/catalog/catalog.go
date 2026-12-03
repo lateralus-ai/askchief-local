@@ -369,23 +369,100 @@ func (cl *Classifier) Excluded(name string) string {
 	return ""
 }
 
-// Like matches s against a SQL LIKE pattern (% any run, _ one character),
+// Like matches s against a SQL LIKE pattern (% any run, _ one character,
+// [abc], [a-z] and [^abc] one character of a set, as SQL Server reads them),
 // case-insensitively.
 func Like(s, pattern string) bool {
 	return like(strings.ToLower(s), strings.ToLower(pattern))
 }
 
+// likeTok is one element of a LIKE pattern: a run of any characters (%),
+// any one character (_), or one character in (or, negated, not in) a set.
+type likeTok struct {
+	run    bool
+	any    bool
+	set    []byte // characters and ranges: pairs lo, hi
+	negate bool
+}
+
+func (t likeTok) matches(c byte) bool {
+	if t.any {
+		return true
+	}
+	in := false
+	for i := 0; i+1 < len(t.set); i += 2 {
+		if t.set[i] <= c && c <= t.set[i+1] {
+			in = true
+			break
+		}
+	}
+	return in != t.negate
+}
+
+// likeTokens splits a lowered pattern. A [ with no closing ] is the
+// character [ itself, so a malformed pattern never matches more than it says.
+func likeTokens(pattern string) []likeTok {
+	var out []likeTok
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		switch c {
+		case '%':
+			out = append(out, likeTok{run: true})
+			continue
+		case '_':
+			out = append(out, likeTok{any: true})
+			continue
+		case '[':
+			end := strings.IndexByte(pattern[i+1:], ']')
+			// "[]" has no characters: SQL Server takes the ] as one.
+			if end == 0 {
+				if e := strings.IndexByte(pattern[i+2:], ']'); e >= 0 {
+					end = e + 1
+				} else {
+					end = -1
+				}
+			}
+			if end >= 0 {
+				body := pattern[i+1 : i+1+end]
+				t := likeTok{}
+				if len(body) > 1 && body[0] == '^' {
+					t.negate = true
+					body = body[1:]
+				}
+				for j := 0; j < len(body); j++ {
+					if j+2 < len(body) && body[j+1] == '-' {
+						lo, hi := body[j], body[j+2]
+						if lo > hi {
+							lo, hi = hi, lo
+						}
+						t.set = append(t.set, lo, hi)
+						j += 2
+						continue
+					}
+					t.set = append(t.set, body[j], body[j])
+				}
+				out = append(out, t)
+				i += end + 1
+				continue
+			}
+		}
+		out = append(out, likeTok{set: []byte{c, c}})
+	}
+	return out
+}
+
 // like matches lowered s against a lowered pattern, in O(len(s)·len(pattern))
 // at worst: on a mismatch it only retries from the last %.
 func like(s, pattern string) bool {
+	toks := likeTokens(pattern)
 	si, pi := 0, 0
 	star, mark := -1, 0
 	for si < len(s) {
 		switch {
-		case pi < len(pattern) && pattern[pi] == '%':
+		case pi < len(toks) && toks[pi].run:
 			star, mark = pi, si
 			pi++
-		case pi < len(pattern) && (pattern[pi] == '_' || pattern[pi] == s[si]):
+		case pi < len(toks) && toks[pi].matches(s[si]):
 			si++
 			pi++
 		case star >= 0:
@@ -395,8 +472,8 @@ func like(s, pattern string) bool {
 			return false
 		}
 	}
-	for pi < len(pattern) && pattern[pi] == '%' {
+	for pi < len(toks) && toks[pi].run {
 		pi++
 	}
-	return pi == len(pattern)
+	return pi == len(toks)
 }
