@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lateralus-ai/askchief-local/internal/secret"
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
 )
 
 // DefaultRelayURL is Ask Chief's relay.
@@ -260,7 +261,7 @@ func (c *Config) validate(againstSkipped bool) error {
 			if strings.EqualFold(sk.Name, conn.Name) {
 				return fmt.Errorf("the name %q is already used by a database this version of the bridge can't read (%s on %s): choose another name", conn.Name, sk.Database, sk.Server)
 			}
-			if strings.EqualFold(sk.Database, conn.Database) && strings.EqualFold(sk.Server, conn.Server) {
+			if strings.EqualFold(sk.Database, conn.Database) && sqladdr.SameServer(sk.Server, 0, conn.Server, conn.Port, ThisMachine()) {
 				return fmt.Errorf("%s on %s is already set up with a newer version of the bridge (as %q): update the bridge to change it", conn.Database, conn.Server, sk.Name)
 			}
 		}
@@ -529,7 +530,7 @@ func getSecret(plain, protected string) (string, error) {
 func (c Connection) SharesLogin(o Connection) bool {
 	return !strings.EqualFold(c.Name, o.Name) && c.CreatedLogin && o.CreatedLogin &&
 		c.Auth != "windows" && o.Auth != "windows" &&
-		strings.EqualFold(c.Server, o.Server) && c.Port == o.Port && strings.EqualFold(c.User, o.User)
+		sqladdr.SameServer(c.Server, c.Port, o.Server, o.Port, ThisMachine()) && strings.EqualFold(c.User, o.User)
 }
 
 // ShareRotation gives every connection sharing connection i's login the
@@ -558,4 +559,11 @@ func (cfg *Config) ShareRotation(i int) ([]int, error) {
 // setup app and the service take while saving it (Save).
 func LockPath(path string) string {
 	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".lock")
+}
+
+// ThisMachine is this machine's name, so its own SQL Servers are one server
+// however they are written (localhost, its name, ".").
+func ThisMachine() string {
+	h, _ := os.Hostname()
+	return h
 }

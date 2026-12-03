@@ -1009,6 +1009,15 @@ func (m *Model) viewReview() string {
 		return b.String()
 	}
 	if c.None() {
+		if m.serverEdited() {
+			old, _ := m.connNamed(m.editName)
+			b.WriteString("  Nothing is changed on SQL Server: the login already has exactly this access.\n\n")
+			b.WriteString("  The bridge reads " + m.draft.Name + " at " + sTitle.Render(serverText(m.draft.Server, m.draft.Port)) +
+				" from now on (it was " + serverText(old.Server, old.Port) + ").\n")
+			b.WriteString("  Apply saves it" + m.restartNote() + ".")
+			b.WriteString(m.confirmBox(""))
+			return b.String()
+		}
 		b.WriteString("  Nothing to change: the login already has exactly this access.")
 		return b.String()
 	}

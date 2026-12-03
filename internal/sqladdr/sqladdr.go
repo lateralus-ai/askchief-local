@@ -108,3 +108,58 @@ func Split(s string, port int) (string, int) {
 	}
 	return a.Server(), a.Port
 }
+
+// Local says whether the address is this machine: localhost, a loopback
+// address ("." and "(local)" read as localhost), or this machine's own name
+// (hostname), short or with its domain.
+func (a Address) Local(hostname string) bool {
+	h := strings.ToLower(a.Host)
+	switch h {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	hn := strings.ToLower(strings.TrimSpace(hostname))
+	if i := strings.IndexByte(hn, '.'); i > 0 {
+		hn = hn[:i]
+	}
+	if i := strings.IndexByte(h, '.'); i > 0 && !isIPv4(h) {
+		h = h[:i]
+	}
+	return hn != "" && h == hn
+}
+
+func isIPv4(h string) bool {
+	return strings.Count(h, ".") == 3 && strings.Trim(h, "0123456789.") == ""
+}
+
+// SameServer says whether two servers, each written any way people write
+// one and with the port kept apart (0: none given), are the same SQL Server
+// instance. This machine's names are one host (hostname: its own name); the
+// instance must match (MSSQLSERVER being the default); ports must match when
+// both are given. A port given on one side only is that instance's own on
+// this machine or for a named instance, and 1433 for another machine's
+// default instance.
+func SameServer(a string, aPort int, b string, bPort int, hostname string) bool {
+	x, y := Parse(a), Parse(b)
+	if aPort != 0 {
+		x.Port = aPort
+	}
+	if bPort != 0 {
+		y.Port = bPort
+	}
+	if !strings.EqualFold(x.Instance, y.Instance) {
+		return false
+	}
+	xl, yl := x.Local(hostname), y.Local(hostname)
+	if xl != yl || (!xl && !strings.EqualFold(x.Host, y.Host)) {
+		return false
+	}
+	switch {
+	case x.Port != 0 && y.Port != 0:
+		return x.Port == y.Port
+	case x.Port == y.Port, xl, x.Instance != "":
+		return true
+	default:
+		return x.Port+y.Port == 1433
+	}
+}

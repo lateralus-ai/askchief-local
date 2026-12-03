@@ -9,6 +9,7 @@ import (
 	"github.com/lateralus-ai/askchief-local/internal/config"
 	"github.com/lateralus-ai/askchief-local/internal/db"
 	"github.com/lateralus-ai/askchief-local/internal/grants"
+	"github.com/lateralus-ai/askchief-local/internal/sqladdr"
 )
 
 // Removal is what removing one database from the bridge does on its SQL
@@ -54,7 +55,7 @@ func (s *Session) Removal(name string) (*Removal, error) {
 	r := &Removal{Name: c.Name, Server: c.Server, Database: c.Database, Login: login, User: login,
 		DropUser: c.CreatedLogin || c.Auth == "windows"}
 	for _, o := range s.Cfg.Connections {
-		if o.Name != c.Name && strings.EqualFold(o.Server, c.Server) && strings.EqualFold(loginOf(o), login) {
+		if o.Name != c.Name && sqladdr.SameServer(o.Server, o.Port, c.Server, c.Port, config.ThisMachine()) && strings.EqualFold(loginOf(o), login) {
 			r.Shared = true
 		}
 	}

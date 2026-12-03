@@ -310,7 +310,10 @@ func (m *Model) confirmBox(server string) string {
 		return ""
 	}
 	q := "Apply these changes to the SQL Server?"
-	if server != "" {
+	switch {
+	case m.scr == scrReview && m.changes != nil && m.changes.None() && m.serverEdited():
+		q = "Save the new server for " + m.draft.Name + "?"
+	case server != "":
 		q = "Apply these changes to " + server + "?"
 	}
 	box := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).Padding(0, 2).
