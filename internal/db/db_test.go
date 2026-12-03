@@ -163,6 +163,11 @@ func TestDSNTakesTheServerInEveryForm(t *testing.T) {
 		{"::1", 0, "::1", "", 1433},
 		{"db", 1433, "db", "", 1433},
 		{"db:1500", 60002, "db", "", 60002},
+		// What v0.6.5's setup saved on a production bridge (2026-12-03),
+		// typed to get past its port bugs: it must keep connecting after
+		// the update.
+		{`localhost:60002\MSSQLSERVER`, 0, "localhost", "", 60002},
+		{`localhost\MSSQLSERVER,60002`, 0, "localhost", "", 60002},
 	} {
 		d := dsn(config.Connection{Server: c.server, Port: c.port, Database: "ERP"}, "u", "p")
 		p, err := msdsn.Parse(d)
