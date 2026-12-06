@@ -1,5 +1,6 @@
 // Package mcp is the bridge's MCP server: the JSON-RPC 2.0 messages the relay
-// sends over the tunnel (initialize, tools/list, tools/call) and the bridge's
+// sends over the tunnel (server/discover, tools/list, tools/call: stateless
+// MCP 2026-07-28 alone, each request naming it in params._meta) and the bridge's
 // own notifications (bridge/rotate_token, bridge/set_writes, and the care
 // ones: bridge/desired_version, bridge/restart, bridge/diagnostics).
 package mcp
@@ -30,8 +31,14 @@ const (
 // Storage's resumable upload sessions, which Ask Chief creates.
 var UploadPrefixes = []string{"https://storage.googleapis.com/upload/storage/"}
 
-// Protocol versions the bridge speaks, newest first.
-var protocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"}
+// ProtocolVersion is the one MCP version the bridge speaks: stateless, no
+// initialize. Every request names it in params._meta (VersionMeta); one that
+// names another, or none, is refused with UnsupportedVersion.
+const (
+	ProtocolVersion    = "2026-07-28"
+	VersionMeta        = "io.modelcontextprotocol/protocolVersion"
+	UnsupportedVersion = -32022
+)
 
 // Server answers MCP requests for a set of local connections.
 type Server struct {
@@ -153,6 +160,7 @@ type message struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 type response struct {
@@ -167,7 +175,7 @@ type response struct {
 func (s *Server) Handle(ctx context.Context, raw []byte) []byte {
 	var m message
 	if err := json.Unmarshal(raw, &m); err != nil || m.JSONRPC != "2.0" {
-		return encode(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "parse error"}})
+		return encode(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32700, Message: "parse error"}})
 	}
 	if m.Method == "" {
 		return nil // a response to nothing we asked; ignore
@@ -227,35 +235,49 @@ func (s *Server) notification(m message) {
 	}
 }
 
+// complete marks a result as final, as every 2026-07-28 result says.
+func complete(result map[string]any) map[string]any {
+	result["resultType"] = "complete"
+	return result
+}
+
+// requestedVersion is the MCP version a request names in params._meta.
+func requestedVersion(params json.RawMessage) string {
+	var p struct {
+		Meta map[string]any `json:"_meta"`
+	}
+	_ = json.Unmarshal(params, &p)
+	v, _ := p.Meta[VersionMeta].(string)
+	return v
+}
+
 func (s *Server) request(ctx context.Context, m message) (any, *rpcError) {
+	if v := requestedVersion(m.Params); v != ProtocolVersion {
+		return nil, &rpcError{Code: UnsupportedVersion, Message: "only MCP " + ProtocolVersion + " (stateless) is spoken here",
+			Data: map[string]any{"supported": []string{ProtocolVersion}, "requested": v}}
+	}
 	switch m.Method {
-	case "initialize":
-		var p struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(m.Params, &p)
-		version := protocolVersions[len(protocolVersions)-2] // 2025-06-18 unless asked for another we speak
-		for _, v := range protocolVersions {
-			if v == p.ProtocolVersion {
-				version = v
-			}
-		}
-		return map[string]any{
-			"protocolVersion": version,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": "askchief-bridge", "version": s.Version},
-		}, nil
+	case "server/discover":
+		return complete(map[string]any{
+			"supportedVersions": []string{ProtocolVersion},
+			"capabilities":      map[string]any{"tools": map[string]any{}},
+			"ttlMs":             0,
+			"cacheScope":        "private",
+			"_meta": map[string]any{
+				"io.modelcontextprotocol/serverInfo": map[string]any{"name": "askchief-bridge", "version": s.Version},
+			},
+		}), nil
 	case "ping":
-		return map[string]any{}, nil
+		return complete(map[string]any{}), nil
 	case "tools/list":
-		return map[string]any{"tools": s.tools()}, nil
+		return complete(map[string]any{"tools": s.tools(), "ttlMs": 0, "cacheScope": "private"}), nil
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		if err := json.Unmarshal(m.Params, &p); err != nil {
-			return nil, &rpcError{-32602, "invalid params"}
+			return nil, &rpcError{Code: -32602, Message: "invalid params"}
 		}
 		if !s.enter() {
 			return toolError(ErrDraining), nil
@@ -266,20 +288,20 @@ func (s *Server) request(ctx context.Context, m message) (any, *rpcError) {
 			return toolError(err), nil
 		}
 		text, _ := json.Marshal(out)
-		return map[string]any{
+		return complete(map[string]any{
 			"content":           []any{map[string]any{"type": "text", "text": string(text)}},
 			"structuredContent": out,
-		}, nil
+		}), nil
 	default:
-		return nil, &rpcError{-32601, "method not found: " + m.Method}
+		return nil, &rpcError{Code: -32601, Message: "method not found: " + m.Method}
 	}
 }
 
 func toolError(err error) map[string]any {
-	return map[string]any{
+	return complete(map[string]any{
 		"content": []any{map[string]any{"type": "text", "text": err.Error()}},
 		"isError": true,
-	}
+	})
 }
 
 var errUnknownTool = errors.New("unknown tool")

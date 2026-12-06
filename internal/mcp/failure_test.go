@@ -43,9 +43,9 @@ func TestTunnelMessagesFromANewerOrBrokenRelay(t *testing.T) {
 	}
 	// A request with newer fields is answered; an unknown method is
 	// "method not found", the tunnel stays.
-	r := call(t, s, `{"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":"2099-01-01","capabilities":{"new":{}}},"extra":true}`)
-	if r["result"].(map[string]any)["protocolVersion"] == "" {
-		t.Fatalf("initialize %v", r)
+	r := call(t, s, `{"jsonrpc":"2.0","id":"1","method":"server/discover","params":{"capabilities":{"new":{}}},"extra":true}`)
+	if r["result"].(map[string]any)["supportedVersions"] == nil {
+		t.Fatalf("discover %v", r)
 	}
 	if r := call(t, s, `{"jsonrpc":"2.0","id":"2","method":"bridge/new_request"}`); r["error"].(map[string]any)["code"].(float64) != -32601 {
 		t.Fatalf("%v", r)

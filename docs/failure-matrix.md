@@ -94,7 +94,8 @@ app reads what happened from the status file.
 
 | Message | Failure | Log | Expected | Test | Status |
 |---|---|---|---|---|---|
-| `initialize`, `tools/*` | newer fields; unknown protocol version | — | Answered (its newest known version) | `mcp.TestTunnelMessagesFromANewerOrBrokenRelay`, `TestInitializeAndList` | added |
+| `server/discover`, `tools/*` | newer fields | — | Answered, the newer fields ignored | `mcp.TestTunnelMessagesFromANewerOrBrokenRelay`, `TestDiscoverAndList` | added |
+| any request | another MCP version than 2026-07-28, or none (`initialize` among them) | — | Refused, -32022 naming 2026-07-28; nothing runs | `mcp.TestARequestOfAnotherVersionIsRefused` | added |
 | Any request | unknown method | — | `-32601`; the tunnel stays | `mcp.TestTunnelMessagesFromANewerOrBrokenRelay`, `TestProtocolErrors` | covered |
 | Any message | not JSON | — | `-32700`; the tunnel stays | `mcp.TestProtocolErrors` | covered |
 | `bridge/identity` | newer fields / empty name / malformed | "the bridge's name in Ask Chief" | Newer fields ignored; empty or malformed dropped | `mcp.TestTheBridgesNameFromAskChief`, `TestTunnelMessagesFromANewerOrBrokenRelay`, `TestTheNameFromAskChiefIsKept` | covered |

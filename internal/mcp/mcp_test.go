@@ -34,7 +34,31 @@ func (f *fakeSource) Query(_ context.Context, q string, _ map[string]any) (*db.R
 }
 func (f *fakeSource) GrantsDigest(context.Context) (string, error) { return "d", nil }
 
+// versioned is a request as the relay sends it: naming ProtocolVersion in
+// params._meta. Anything not a JSON-RPC request is left as it is.
+func versioned(msg string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(msg), &m) != nil || m["method"] == nil || m["id"] == nil {
+		return msg
+	}
+	params, _ := m["params"].(map[string]any)
+	if params == nil {
+		params = map[string]any{}
+	}
+	params["_meta"] = map[string]any{VersionMeta: ProtocolVersion}
+	m["params"] = params
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+// call sends msg as the relay would, its version named (versioned).
 func call(t *testing.T, s *Server, msg string) map[string]any {
+	t.Helper()
+	return raw(t, s, versioned(msg))
+}
+
+// raw sends msg exactly as given.
+func raw(t *testing.T, s *Server, msg string) map[string]any {
 	t.Helper()
 	out := s.Handle(context.Background(), []byte(msg))
 	if out == nil {
@@ -47,14 +71,24 @@ func call(t *testing.T, s *Server, msg string) map[string]any {
 	return m
 }
 
-func TestInitializeAndList(t *testing.T) {
+func TestDiscoverAndList(t *testing.T) {
 	s := NewServer("1.0.0", []db.Source{&fakeSource{}})
-	init := call(t, s, `{"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":"2025-11-25"}}`)
-	res := init["result"].(map[string]any)
-	if res["protocolVersion"] != "2025-11-25" || init["id"] != "1" {
-		t.Fatalf("initialize %v", init)
+	d := call(t, s, `{"jsonrpc":"2.0","id":"1","method":"server/discover"}`)
+	res := d["result"].(map[string]any)
+	if v := res["supportedVersions"].([]any); len(v) != 1 || v[0] != "2026-07-28" || d["id"] != "1" {
+		t.Fatalf("discover %v", d)
+	}
+	if res["resultType"] != "complete" || res["cacheScope"] != "private" || res["ttlMs"].(float64) != 0 {
+		t.Fatalf("discover %v", res)
+	}
+	info := res["_meta"].(map[string]any)["io.modelcontextprotocol/serverInfo"].(map[string]any)
+	if info["name"] != "askchief-bridge" || info["version"] != "1.0.0" {
+		t.Fatalf("serverInfo %v", info)
 	}
 	list := call(t, s, `{"jsonrpc":"2.0","id":"2","method":"tools/list"}`)
+	if list["result"].(map[string]any)["resultType"] != "complete" {
+		t.Fatalf("list %v", list)
+	}
 	tools := list["result"].(map[string]any)["tools"].([]any)
 	var names []string
 	for _, tl := range tools {
@@ -73,6 +107,9 @@ func TestQuery(t *testing.T) {
 	if res["isError"] == true || res["structuredContent"].(map[string]any)["row_count"].(float64) != 1 {
 		t.Fatalf("query %v", r)
 	}
+	if res["resultType"] != "complete" {
+		t.Fatalf("query %v", r)
+	}
 	if len(src.queries) != 1 {
 		t.Fatalf("queries %v", src.queries)
 	}
@@ -87,7 +124,7 @@ func TestRefusalsAreToolErrors(t *testing.T) {
 		`{"jsonrpc":"2.0","id":"7","method":"tools/call","params":{"name":"nope","arguments":{"connection":"erp"}}}`,
 	} {
 		r := call(t, s, msg)
-		if r["result"].(map[string]any)["isError"] != true {
+		if res := r["result"].(map[string]any); res["isError"] != true || res["resultType"] != "complete" {
 			t.Errorf("%s: %v, want a tool error", msg, r)
 		}
 	}
@@ -117,9 +154,33 @@ func TestRotateToken(t *testing.T) {
 	}
 }
 
+// Only 2026-07-28: initialize, or a request naming another version or none,
+// is refused with -32022 and the one spoken, and nothing runs.
+func TestARequestOfAnotherVersionIsRefused(t *testing.T) {
+	src := &fakeSource{}
+	s := NewServer("1.0.0", []db.Source{src})
+	for _, msg := range []string{
+		`{"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","id":"2","method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-06-18"},"name":"query","arguments":{"connection":"erp","sql":"SELECT 1"}}}`,
+		`{"jsonrpc":"2.0","id":"4","method":"tools/call","params":{"name":"query","arguments":{"connection":"erp","sql":"SELECT 1"}}}`,
+	} {
+		e, _ := raw(t, s, msg)["error"].(map[string]any)
+		if e == nil || e["code"].(float64) != UnsupportedVersion {
+			t.Fatalf("%s: %v", msg, e)
+		}
+		if got := e["data"].(map[string]any)["supported"].([]any); len(got) != 1 || got[0] != ProtocolVersion {
+			t.Fatalf("supported %v", got)
+		}
+	}
+	if len(src.queries) != 0 {
+		t.Fatalf("a query ran: %v", src.queries)
+	}
+}
+
 func TestProtocolErrors(t *testing.T) {
 	s := NewServer("1.0.0", nil)
-	if r := call(t, s, `not json`); r["error"].(map[string]any)["code"].(float64) != -32700 {
+	if r := raw(t, s, `not json`); r["error"].(map[string]any)["code"].(float64) != -32700 {
 		t.Fatalf("%v", r)
 	}
 	if r := call(t, s, `{"jsonrpc":"2.0","id":"9","method":"nope"}`); r["error"].(map[string]any)["code"].(float64) != -32601 {
@@ -148,7 +209,7 @@ func TestDrainWaitsForCallsInFlightAndRefusesNewOnes(t *testing.T) {
 	q := `{"jsonrpc":"2.0","id":"1","method":"tools/call","params":{"name":"query","arguments":{"connection":"erp","sql":"SELECT TOP 5 ID FROM work_orders"}}}`
 	first := make(chan map[string]any)
 	go func() {
-		out := s.Handle(context.Background(), []byte(q))
+		out := s.Handle(context.Background(), []byte(versioned(q)))
 		var m map[string]any
 		json.Unmarshal(out, &m)
 		first <- m

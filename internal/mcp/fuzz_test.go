@@ -14,11 +14,12 @@ import (
 // query past the guard or a write through.
 func FuzzHandle(f *testing.F) {
 	for _, s := range []string{
+		`{"jsonrpc":"2.0","id":"1","method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`,
 		`{"jsonrpc":"2.0","id":"1","method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
-		`{"jsonrpc":"2.0","id":"2","method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"name":"query","arguments":{"connection":"erp","sql":"SELECT TOP 5 ID FROM work_orders"}}}`,
-		`{"jsonrpc":"2.0","id":"4","method":"tools/call","params":{"name":"execute","arguments":{"connection":"erp","sql":"DELETE FROM t"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"describe","arguments":{"connection":"erp","table":"dbo.work_orders"}}}`,
+		`{"jsonrpc":"2.0","id":"2","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`,
+		`{"jsonrpc":"2.0","id":"3","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},"name":"query","arguments":{"connection":"erp","sql":"SELECT TOP 5 ID FROM work_orders"}}}`,
+		`{"jsonrpc":"2.0","id":"4","method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},"name":"execute","arguments":{"connection":"erp","sql":"DELETE FROM t"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},"name":"describe","arguments":{"connection":"erp","table":"dbo.work_orders"}}}`,
 		`{"jsonrpc":"2.0","method":"bridge/rotate_token","params":{"token":"x"}}`,
 		`{"jsonrpc":"2.0","method":"bridge/set_writes","params":{"enabled":true}}`,
 		`{"jsonrpc":"2.0","id":"6","result":{}}`,

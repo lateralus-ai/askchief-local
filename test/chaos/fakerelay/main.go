@@ -187,7 +187,16 @@ func (r *relay) call(ctx context.Context, method string, params any) (json.RawMe
 		delete(r.pending, id)
 		r.mu.Unlock()
 	}()
-	if err := r.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+	// Every request names the one MCP version the bridge speaks.
+	stamped := map[string]any{}
+	if b, err := json.Marshal(params); err == nil {
+		_ = json.Unmarshal(b, &stamped)
+	}
+	if stamped == nil {
+		stamped = map[string]any{}
+	}
+	stamped["_meta"] = map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+	if err := r.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": stamped}); err != nil {
 		return nil, err
 	}
 	select {

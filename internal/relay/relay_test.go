@@ -95,11 +95,11 @@ func (f *fakeRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer conn.Close()
 		send := func(v any) { b, _ := json.Marshal(v); _ = conn.WriteMessage(websocket.TextMessage, b) }
 		go func() {
-			send(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "initialize", "params": map[string]any{"protocolVersion": "2025-06-18"}})
+			send(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "server/discover", "params": map[string]any{"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}})
 			send(map[string]any{"jsonrpc": "2.0", "id": "2", "method": "tools/call",
-				"params": map[string]any{"name": "query", "arguments": map[string]any{"connection": "erp", "sql": "SELECT TOP 5 ID FROM work_orders"}}})
+				"params": map[string]any{"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28"}, "name": "query", "arguments": map[string]any{"connection": "erp", "sql": "SELECT TOP 5 ID FROM work_orders"}}})
 			send(map[string]any{"jsonrpc": "2.0", "id": "3", "method": "tools/call",
-				"params": map[string]any{"name": "query", "arguments": map[string]any{"connection": "erp", "sql": "DELETE FROM work_orders"}}})
+				"params": map[string]any{"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28"}, "name": "query", "arguments": map[string]any{"connection": "erp", "sql": "DELETE FROM work_orders"}}})
 			send(map[string]any{"jsonrpc": "2.0", "method": "bridge/rotate_token", "params": map[string]any{"token": "tok-2"}})
 		}()
 		for {
@@ -153,8 +153,8 @@ func TestConnectServe(t *testing.T) {
 	if conn["name"] != "erp" || conn["grants_digest"] != "digest1" {
 		t.Fatalf("heartbeat %v", hb)
 	}
-	if seen["1"]["result"].(map[string]any)["protocolVersion"] != "2025-06-18" {
-		t.Fatalf("initialize %v", seen["1"])
+	if v := seen["1"]["result"].(map[string]any)["supportedVersions"].([]any); len(v) != 1 || v[0] != "2026-07-28" {
+		t.Fatalf("discover %v", seen["1"])
 	}
 	q := seen["2"]["result"].(map[string]any)
 	if q["isError"] == true || q["structuredContent"].(map[string]any)["row_count"].(float64) != 1 {
