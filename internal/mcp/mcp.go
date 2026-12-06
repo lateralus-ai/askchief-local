@@ -414,7 +414,7 @@ func (s *Server) tools() []any {
 				"schema":     map[string]any{"type": "string", "description": "Schema, dbo by default."},
 				"table":      map[string]any{"type": "string"},
 			}, "connection", "table"),
-		tool("query", fmt.Sprintf("Run one read-only SELECT (or WITH … SELECT) query. Parameters are bound by name (@name). Nothing is ever written: the query runs in a transaction that is rolled back. At most %d rows; %s timeout.", db.MaxRows, db.QueryTimeout),
+		tool("query", fmt.Sprintf("Run one read-only SELECT (or WITH … SELECT) query. Parameters are bound by name (@name). Nothing is ever written: the query runs in a transaction that is rolled back. It reads without locks (READ UNCOMMITTED; table hints that take locks are refused) and on one CPU core (OPTION (MAXDOP 1) is added, or set in its own OPTION (…) at the end). At most %d rows; %s timeout.", db.MaxRows, db.QueryTimeout),
 			map[string]any{
 				"connection": conn,
 				"sql":        map[string]any{"type": "string"},

@@ -4,6 +4,17 @@
 // always rolled back, under a timeout, and returns at most MaxRows rows and
 // about MaxResultBytes of data. The database login's own grants are the final
 // limit: the bridge can never see more than the customer granted.
+//
+// So that a query cannot stall the customer's ERP server (SQL Server, the
+// only database type the bridge supports), it also runs:
+//
+//   - without locks: its transaction is READ UNCOMMITTED, which is NOLOCK on
+//     every table it reads, so it never waits on the ERP's writes nor blocks
+//     them (sqlguard refuses the table hints that would take locks again);
+//   - on one CPU core: sqlguard.Limit ends it with OPTION (MAXDOP 1).
+//
+// Nothing else runs text from the relay: list_tables, describe and the file
+// reads are fixed statements with bound parameters.
 package db
 
 import (
@@ -30,6 +41,14 @@ const (
 	MaxResultBytes = 8 << 20
 	MaxCellBytes   = 64 << 10
 )
+
+// sessionSetup runs on a query's connection before its transaction: the
+// lock timeout (for the schema locks even a read without locks takes) and
+// the isolation level its transaction then runs at, READ UNCOMMITTED: the
+// same as NOLOCK on every table, so the query neither waits on the ERP's
+// writes nor blocks them. The bridge's own statement: sqlguard refuses SET
+// in a query.
+var sessionSetup = fmt.Sprintf("SET LOCK_TIMEOUT %d; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED", LockTimeoutMS)
 
 // Source is one local connection the bridge's tools run on.
 type Source interface {
@@ -74,11 +93,13 @@ type Result struct {
 	Note string `json:"note,omitempty"`
 }
 
-// runQuery is the engine shared by every SQL Server source: guard, a
-// connection with a lock timeout, a transaction always rolled back, capped
+// runQuery is the engine shared by every SQL Server source: the guard and
+// MAXDOP 1 (sqlguard.Limit), a connection with a lock timeout at READ
+// UNCOMMITTED (sessionSetup), a transaction always rolled back, capped
 // reading. It takes the *sql.DB so tests can hand it a fake driver.
 func runQuery(ctx context.Context, db *sql.DB, sqlText string, params map[string]any) (*Result, error) {
-	if err := sqlguard.Check(sqlText); err != nil {
+	sqlText, err := sqlguard.Limit(sqlText)
+	if err != nil {
 		return nil, err
 	}
 	args, err := namedArgs(params)
@@ -92,9 +113,11 @@ func runQuery(ctx context.Context, db *sql.DB, sqlText string, params map[string
 		return nil, err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SET LOCK_TIMEOUT %d", LockTimeoutMS)); err != nil {
+	if _, err := conn.ExecContext(ctx, sessionSetup); err != nil {
 		return nil, err
 	}
+	// Begun at the session's isolation level, READ UNCOMMITTED from the
+	// setup above (go-mssqldb refuses TxOptions.ReadOnly).
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
