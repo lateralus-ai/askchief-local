@@ -4,6 +4,11 @@
 // It is one of three layers that keep the bridge read-only, not the only one:
 // the database login only holds the grants the customer chose, and every query
 // runs inside a transaction that is always rolled back (see package db).
+//
+// It also keeps a query from stalling the server: Check refuses the table
+// hints that take locks (the transaction reads without them, at READ
+// UNCOMMITTED: package db), and Limit, the form package db runs, holds the
+// query to one CPU core with OPTION (MAXDOP 1).
 package sqlguard
 
 import (
@@ -46,8 +51,24 @@ var forbidden = map[string]string{
 	"RETURN": "control flow", "THROW": "control flow", "RAISERROR": "control flow",
 	"PRINT": "control flow", "WAITFOR": "stalling the server",
 	"ENABLE": "server commands", "DISABLE": "server commands",
-	// Locks that would block the ERP's own users while the query runs.
-	"UPDLOCK": "exclusive locks", "XLOCK": "exclusive locks", "TABLOCKX": "exclusive locks",
+}
+
+// Table hints that take locks or set an isolation level, which would undo
+// the bridge's reading without locks (package db runs every query at READ
+// UNCOMMITTED, which a table's own hint overrides) or block the ERP's own
+// users while the query runs. Refused as a keyword anywhere, and also as a
+// [quoted] word inside a WITH (…) hint list.
+var lockHints = map[string]bool{
+	"HOLDLOCK": true, "SERIALIZABLE": true, "REPEATABLEREAD": true,
+	"READCOMMITTED": true, "READCOMMITTEDLOCK": true, "READPAST": true,
+	"SNAPSHOT": true, "TABLOCK": true, "TABLOCKX": true, "PAGLOCK": true,
+	"ROWLOCK": true, "UPDLOCK": true, "XLOCK": true,
+}
+
+func refuseHint(word string) error {
+	return refuse("%s is not allowed (a table hint for locks or an isolation level): the bridge "+
+		"already reads every table without locks, so drop it (a column or table of that name "+
+		"can be written in brackets, [%s])", word, word)
 }
 
 // Check returns nil when sql is exactly one SELECT (or WITH … SELECT) query
@@ -68,7 +89,15 @@ func Check(sql string) error {
 	if first.kind != tWord || (first.upper != "SELECT" && first.upper != "WITH") {
 		return refuse("only a single SELECT (or WITH … SELECT) query is allowed")
 	}
+	// For each open parenthesis, whether it opens a WITH (…) hint list.
+	var hintList []bool
 	for i, t := range toks {
+		switch {
+		case t.kind == tOther && t.text == "(":
+			hintList = append(hintList, i > 0 && toks[i-1].kind == tWord && toks[i-1].upper == "WITH")
+		case t.kind == tOther && t.text == ")" && len(hintList) > 0:
+			hintList = hintList[:len(hintList)-1]
+		}
 		switch t.kind {
 		case tSemicolon:
 			return refuse("only one statement is allowed")
@@ -82,6 +111,9 @@ func Check(sql string) error {
 		case tWord, tQuoted:
 			if reason, bad := forbidden[t.upper]; bad && t.kind == tWord {
 				return refuse("%s is not allowed (%s)", t.text, reason)
+			}
+			if lockHints[t.upper] && (t.kind == tWord || (len(hintList) > 0 && hintList[len(hintList)-1])) {
+				return refuseHint(t.text)
 			}
 			name := strings.ToLower(t.text)
 			if strings.HasPrefix(name, "xp_") || strings.HasPrefix(name, "sp_") {
@@ -120,9 +152,10 @@ const (
 )
 
 type token struct {
-	kind  kind
-	text  string // the word, the name inside its quotes, or the punctuation
-	upper string // text in upper case (words and names)
+	kind       kind
+	text       string // the word, the name inside its quotes, or the punctuation
+	upper      string // text in upper case (words and names)
+	start, end int    // where it is in the query, in runes: [start, end)
 }
 
 // tokenize splits T-SQL into tokens, dropping comments (which T-SQL allows to
@@ -135,6 +168,7 @@ func tokenize(s string) ([]token, error) {
 	n := len(r)
 	for i := 0; i < n; {
 		c := r[i]
+		start, before := i, len(out)
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
 			i++
@@ -221,6 +255,9 @@ func tokenize(s string) ([]token, error) {
 		default:
 			out = append(out, token{kind: tOther, text: string(c)})
 			i++
+		}
+		if len(out) > before {
+			out[len(out)-1].start, out[len(out)-1].end = start, i
 		}
 	}
 	return out, nil

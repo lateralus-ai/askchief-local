@@ -65,8 +65,16 @@ heartbeat above. **The database password never leaves your server.**
 
 - 30-second timeout, and a 10-second lock timeout (so it never waits long
   behind your users' work).
+- **No locks**: every query's transaction runs at `READ UNCOMMITTED`, the
+  same as `WITH (NOLOCK)` on every table, so it never waits on your users'
+  writes nor blocks them. Table hints that would take locks or change the
+  isolation level again (`HOLDLOCK`, `SERIALIZABLE`, `REPEATABLEREAD`,
+  `READCOMMITTED`, `READCOMMITTEDLOCK`, `READPAST`, `SNAPSHOT`, `TABLOCK`,
+  `TABLOCKX`, `PAGLOCK`, `ROWLOCK`, `UPDLOCK`, `XLOCK`) are refused.
+- **One CPU core**: the bridge ends every query with `OPTION (MAXDOP 1)` (or
+  sets `MAXDOP 1` in the query's own `OPTION (…)`), so one query cannot take
+  your server's other cores.
 - At most 5,000 rows and about 8 MB; larger results are cut and marked.
-- Exclusive locking hints are refused.
 
 ## Setting it up
 

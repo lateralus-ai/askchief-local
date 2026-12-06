@@ -25,8 +25,8 @@ import (
 // ASKCHIEF_COMPAT_TRUST=1, ASKCHIEF_COMPAT_COLLATION): on that SQL Server, the
 // setup's own steps (an admin connection, a new login, grants for a selection
 // with a column-limited table) and then the bridge's own connection as that
-// login (tables, columns, Greek text, the row cap, a refused write, the
-// permission self-check).
+// login (tables, columns, Greek text, the row cap, a refused write, reading
+// without locks at READ UNCOMMITTED, the permission self-check).
 func TestCompatibility(t *testing.T) {
 	server := os.Getenv("ASKCHIEF_COMPAT_SERVER")
 	if server == "" {
@@ -144,6 +144,32 @@ func TestCompatibility(t *testing.T) {
 	}
 	if !big.Truncated || len(big.Rows) != MaxRows {
 		t.Fatalf("row cap: %d rows, truncated %v", len(big.Rows), big.Truncated)
+	}
+	// Without locks: the query's session is READ UNCOMMITTED (a login sees
+	// its own session in sys.dm_exec_sessions), and a row another session
+	// holds an uncommitted write on is read at once, not after the lock
+	// timeout. On one core: its own OPTION (…) gets MAXDOP 1 and still runs.
+	iso, err := m.Query(ctx, "SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID OPTION (RECOMPILE)", nil)
+	if err != nil {
+		t.Fatalf("isolation level: %v", err)
+	}
+	if len(iso.Rows) != 1 || fmt.Sprint(iso.Rows[0][0]) != "1" {
+		t.Fatalf("isolation level %v, want 1 (READ UNCOMMITTED)", iso.Rows)
+	}
+	writer, err := a2.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.ExecContext(ctx, "UPDATE dbo.big SET ID = -ID WHERE ID = 1"); err != nil {
+		t.Fatal(err)
+	}
+	dirty, err := m.Query(ctx, "SELECT ID FROM dbo.big WHERE ID = -1", nil)
+	_ = writer.Rollback()
+	if err != nil {
+		t.Fatalf("a read waited on another session's write: %v", err)
+	}
+	if len(dirty.Rows) != 1 {
+		t.Fatalf("uncommitted row not read without locks: %v", dirty.Rows)
 	}
 	if r := m.SelfCheck(ctx); !r.OK || r.Error != "" {
 		t.Fatalf("self-check: %+v", r)

@@ -28,6 +28,13 @@ var fuzzSeeds = []string{
 	"SELECT 1;;",
 	"WITH x AS (DELETE FROM t OUTPUT deleted.*) SELECT * FROM x",
 	"SELECT * FROM t WITH (UPDLOCK)",
+	"SELECT * FROM t WITH (HOLDLOCK)",
+	"SELECT * FROM t WITH ([SERIALIZABLE])",
+	"SELECT ID FROM t -- trailing",
+	"SELECT ID FROM t; /* trailing */",
+	"SELECT ID FROM t OPTION (RECOMPILE)",
+	"SELECT ID FROM t OPTION (MAXDOP 8, FAST 10);",
+	"SELECT ID FROM a UNION SELECT ID FROM b OPTION ()",
 }
 
 // Tails that start a second statement or a write. Appended after a newline,
@@ -44,9 +51,11 @@ var hostileTails = []string{
 
 // FuzzCheck: Check never panics; it refuses only with ErrRefused; and a query
 // it accepts stays accepted on its own but is refused as soon as a second
-// statement follows it. With ASKCHIEF_FUZZ_SQL set, every accepted query is
-// also run against a real SQL Server as a sysadmin, which must see nothing
-// change (see oracle_test.go).
+// statement follows it. Limit, on a query Check accepts, refuses only with
+// ErrRefused or returns a query Check accepts that ends with MAXDOP 1, which
+// Limit leaves as it is. With ASKCHIEF_FUZZ_SQL set, every accepted query,
+// and its limited form, is also run against a real SQL Server as a sysadmin,
+// which must see nothing change (see oracle_test.go).
 func FuzzCheck(f *testing.F) {
 	for _, s := range fuzzSeeds {
 		f.Add(s)
@@ -68,5 +77,56 @@ func FuzzCheck(f *testing.F) {
 			}
 		}
 		oracle(t, s)
+		limited, err := Limit(s)
+		if err != nil {
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("Limit(%q) = %v: not wrapped in ErrRefused", s, err)
+			}
+			return
+		}
+		if err := Check(limited); err != nil {
+			t.Fatalf("Limit(%q) = %q, which Check refuses: %v", s, limited, err)
+		}
+		if !endsWithMaxDOP1(limited) {
+			t.Fatalf("Limit(%q) = %q: does not end with an OPTION (…) holding MAXDOP 1", s, limited)
+		}
+		if again, err := Limit(limited); err != nil || again != limited {
+			t.Fatalf("Limit(%q) = %q, and again %q, %v", s, limited, again, err)
+		}
+		for _, tail := range hostileTails {
+			if Check(limited+tail) == nil {
+				t.Fatalf("accepted %q followed by %q", limited, tail)
+			}
+		}
+		oracle(t, limited)
 	})
+}
+
+// endsWithMaxDOP1 reports whether sql's last tokens are an OPTION (…) with
+// MAXDOP 1 in it, once, and no other MAXDOP.
+func endsWithMaxDOP1(sql string) bool {
+	toks, err := tokenize(sql)
+	if err != nil || len(toks) == 0 || !isPunct(toks[len(toks)-1], ")") {
+		return false
+	}
+	open := -1
+	for i := len(toks) - 1; i > 0; i-- {
+		if isPunct(toks[i], "(") && matching(toks, i) == len(toks)-1 {
+			open = i
+			break
+		}
+	}
+	if open < 1 || toks[open-1].upper != "OPTION" {
+		return false
+	}
+	n := 0
+	for i := open + 1; i < len(toks)-2; i++ {
+		if toks[i].upper == "MAXDOP" {
+			if toks[i+1].text != "1" {
+				return false
+			}
+			n++
+		}
+	}
+	return n == 1
 }

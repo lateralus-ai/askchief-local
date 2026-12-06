@@ -26,8 +26,15 @@ vulnerability"). Please don't open a public issue for a vulnerability.
 3. **The query check.** Only a single `SELECT` / `WITH … SELECT` is accepted;
    writes, schema changes, procedure calls (`EXEC`, `xp_`, `sp_`), external
    data (`OPENROWSET`, `OPENQUERY`, `OPENDATASOURCE`), session and transaction
-   control, and exclusive locks are refused before anything reaches the
-   database.
+   control, and table hints that take locks are refused before anything
+   reaches the database.
+
+**What keeps a query from slowing your server.** Every query runs at
+`READ UNCOMMITTED` (no shared locks: it neither waits on your users' writes
+nor blocks them), on one CPU core (the bridge adds `OPTION (MAXDOP 1)`),
+with a 10-second lock timeout and a 30-second timeout, and returns at most
+5,000 rows. The bridge sets these itself on its own connection; a query
+cannot change them (`SET` and locking table hints are refused).
 
 **The network.** The bridge only connects out, to the relay over TLS. It
 accepts no connections.

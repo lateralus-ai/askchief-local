@@ -41,6 +41,50 @@ func TestQueryRunsInARolledBackTransaction(t *testing.T) {
 	}
 }
 
+// The relay's two limits, now the bridge's: the transaction reads without
+// locks (READ UNCOMMITTED, set on the query's own connection before it
+// begins) and the query runs on one CPU core (OPTION (MAXDOP 1) at its end,
+// after its trailing comment and semicolon are dropped).
+func TestQueryRunsWithoutLocksOnOneCore(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mock.ExpectExec("SET LOCK_TIMEOUT 10000; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT ID FROM work_orders OPTION (MAXDOP 1)").
+		WillReturnRows(sqlmock.NewRows([]string{"ID"}).AddRow(int64(1)))
+	mock.ExpectRollback()
+
+	if _, err := runQuery(context.Background(), db, "SELECT ID FROM work_orders; -- open ones", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLockingHintNeverReachesTheDatabase(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		"SELECT ID FROM work_orders WITH (HOLDLOCK)",
+		"SELECT ID FROM work_orders WITH (NOLOCK) OPTION (MAXDOP 1) OPTION (RECOMPILE)",
+	} {
+		if _, err := runQuery(context.Background(), db, q, nil); !errors.Is(err, sqlguard.ErrRefused) {
+			t.Errorf("runQuery(%q) = %v, want refused", q, err)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRefusedQueryNeverReachesTheDatabase(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
