@@ -103,7 +103,7 @@ func (r *relay) query(t *testing.T, id, connection, q string) map[string]any {
 	c := r.conn
 	r.mu.Unlock()
 	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call",
-		"params": map[string]any{"name": "query", "arguments": map[string]any{"connection": connection, "sql": q}}})
+		"params": map[string]any{"_meta": map[string]any{"io.modelcontextprotocol/protocolVersion": "2026-07-28"}, "name": "query", "arguments": map[string]any{"connection": connection, "sql": q}}})
 	if err := c.WriteMessage(websocket.TextMessage, b); err != nil {
 		t.Fatal(err)
 	}
